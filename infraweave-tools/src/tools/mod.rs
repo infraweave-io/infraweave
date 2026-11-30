@@ -8,6 +8,7 @@ mod jobs;
 mod modules;
 mod projects;
 mod stacks;
+mod topology;
 
 /// The full curated tool registry used by both the chat backend and the MCP
 /// server. Add new tools here as they're implemented.
@@ -26,6 +27,8 @@ pub fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(jobs::GetJobStatus),
         Box::new(changes::ListChangeRecords),
         Box::new(changes::DescribeChangeRecord),
+        Box::new(topology::GetDeploymentHistory),
+        Box::new(topology::GetDeploymentGraph),
     ]
 }
 
@@ -55,6 +58,8 @@ mod tests {
                 "get_job_status",
                 "list_change_records",
                 "describe_change_record",
+                "get_deployment_history",
+                "get_deployment_graph",
             ]
         );
     }

@@ -150,3 +150,58 @@ pub fn change_record(
         "variables": { "bucket_name": "acme-prod-logs", "db_password": "hunter2" },
     })
 }
+
+/// One `env_defs::Dependency`: an upstream deployment this one depends on.
+pub fn dependency(deployment_id: &str, environment: &str) -> Value {
+    json!({
+        "project_id": PROJECT_ID,
+        "region": REGION,
+        "deployment_id": deployment_id,
+        "environment": environment,
+    })
+}
+
+/// `GET /api/v1/deployment_graph/...`: a serialized `graph::OutputGraph`.
+/// The bucket node carries state values on purpose (the route sends them), so
+/// scenarios can check the tool never forwards them to the model.
+pub fn resource_graph() -> Value {
+    json!({
+        "nodes": [
+            {
+                "type": "group",
+                "id": "module.network",
+                "data": { "label": "network", "type": "module" },
+                "position": { "x": 0, "y": 0 },
+                "style": { "backgroundColor": "#fff", "border": "1px solid", "zIndex": 0 }
+            },
+            {
+                "id": "aws_s3_bucket.logs",
+                "data": {
+                    "label": "aws_s3_bucket.logs",
+                    "type": "resource",
+                    "values": { "bucket": "acme-prod-logs", "secret": "hunter2" }
+                },
+                "position": { "x": 0, "y": 0 }
+            },
+            {
+                "id": "aws_s3_bucket_policy.logs",
+                "data": { "label": "aws_s3_bucket_policy.logs", "type": "resource" },
+                "position": { "x": 0, "y": 0 }
+            },
+            {
+                "id": "var.bucket_name",
+                "data": { "label": "bucket_name", "type": "var" },
+                "position": { "x": 0, "y": 0 }
+            }
+        ],
+        "edges": [
+            { "id": "e_1", "source": "aws_s3_bucket.logs", "target": "aws_s3_bucket_policy.logs" },
+            {
+                "id": "e_2",
+                "source": "var.bucket_name",
+                "target": "aws_s3_bucket.logs",
+                "attributes": ["bucket"]
+            }
+        ]
+    })
+}

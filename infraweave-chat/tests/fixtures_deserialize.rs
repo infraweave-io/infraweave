@@ -5,7 +5,7 @@
 mod support;
 
 use env_defs::{
-    DeploymentResp, EventData, InfraChangeRecord, ProjectData, SanitizedResourceChange,
+    Dependency, DeploymentResp, EventData, InfraChangeRecord, ProjectData, SanitizedResourceChange,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -51,5 +51,85 @@ fn resource_change_fixture_matches_sanitized_resource_change() {
     parses::<SanitizedResourceChange>(
         "resource_change",
         fixtures::resource_change("aws_s3_bucket.logs", "create"),
+    );
+}
+
+#[test]
+fn dependency_fixture_matches_dependency() {
+    parses::<Dependency>("dependency", fixtures::dependency("vpc/main", "aws/prod"));
+}
+
+/// `graph::OutputGraph` is serialize-only, so build the real thing and compare
+/// what it serializes to against the fixture.
+#[test]
+fn graph_fixture_matches_what_output_graph_serializes() {
+    use graph::{
+        OutputEdge, OutputGraph, OutputNode, OutputNodeData, OutputNodePosition, OutputNodeStyle,
+    };
+    use serde_json::json;
+
+    let origin = || OutputNodePosition { x: 0, y: 0 };
+    let data = |label: &str, node_type: &str, values: Option<Value>| OutputNodeData {
+        label: label.to_string(),
+        node_type: node_type.to_string(),
+        action: None,
+        count: None,
+        hcl: None,
+        values,
+    };
+    let resource = |id: &str, node_type: &str, values: Option<Value>| OutputNode::Resource {
+        id: id.to_string(),
+        parent_id: None,
+        data: data(
+            if node_type == "var" {
+                "bucket_name"
+            } else {
+                id
+            },
+            node_type,
+            values,
+        ),
+        position: origin(),
+    };
+    let real = OutputGraph {
+        nodes: vec![
+            OutputNode::Group {
+                id: "module.network".to_string(),
+                data: data("network", "module", None),
+                position: origin(),
+                style: OutputNodeStyle {
+                    background_color: "#fff".to_string(),
+                    border: "1px solid".to_string(),
+                    z_index: 0,
+                },
+                parent_id: None,
+            },
+            resource(
+                "aws_s3_bucket.logs",
+                "resource",
+                Some(json!({ "bucket": "acme-prod-logs", "secret": "hunter2" })),
+            ),
+            resource("aws_s3_bucket_policy.logs", "resource", None),
+            resource("var.bucket_name", "var", None),
+        ],
+        edges: vec![
+            OutputEdge {
+                id: "e_1".to_string(),
+                source: "aws_s3_bucket.logs".to_string(),
+                target: "aws_s3_bucket_policy.logs".to_string(),
+                attributes: None,
+            },
+            OutputEdge {
+                id: "e_2".to_string(),
+                source: "var.bucket_name".to_string(),
+                target: "aws_s3_bucket.logs".to_string(),
+                attributes: Some(vec!["bucket".to_string()]),
+            },
+        ],
+    };
+
+    assert_eq!(
+        serde_json::to_value(&real).unwrap(),
+        fixtures::resource_graph()
     );
 }
