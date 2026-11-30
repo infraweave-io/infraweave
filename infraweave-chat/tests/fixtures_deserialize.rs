@@ -5,7 +5,8 @@
 mod support;
 
 use env_defs::{
-    Dependency, DeploymentResp, EventData, InfraChangeRecord, ProjectData, SanitizedResourceChange,
+    Dependency, DeploymentResp, EventData, InfraChangeRecord, PolicyResp, ProjectData,
+    ProviderResp, SanitizedResourceChange,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -131,5 +132,26 @@ fn graph_fixture_matches_what_output_graph_serializes() {
     assert_eq!(
         serde_json::to_value(&real).unwrap(),
         fixtures::resource_graph()
+    );
+}
+
+#[test]
+fn policy_fixture_matches_policy_resp() {
+    parses::<PolicyResp>(
+        "policy",
+        fixtures::policy(
+            "require-encryption",
+            "1.2.0",
+            "must be encrypted",
+            serde_json::json!({}),
+        ),
+    );
+}
+
+#[test]
+fn provider_fixture_matches_provider_resp() {
+    parses::<ProviderResp>(
+        "provider",
+        fixtures::provider("aws", "5.60.0", "AWS provider"),
     );
 }

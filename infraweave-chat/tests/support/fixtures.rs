@@ -205,3 +205,51 @@ pub fn resource_graph() -> Value {
         ]
     })
 }
+
+/// One `env_defs::PolicyResp`, as the policy routes return it.
+pub fn policy(name: &str, version: &str, description: &str, data: Value) -> Value {
+    json!({
+        "environment": "prod",
+        "environment_version": "1",
+        "version": version,
+        "timestamp": "2026-08-01T00:00:00Z",
+        "policy_name": name,
+        "policy": name,
+        "description": description,
+        "reference": "https://example.invalid/policies/require-encryption",
+        "data": data,
+        "manifest": {
+            "metadata": { "name": name },
+            "apiVersion": "infraweave.io/v1",
+            "kind": "Policy",
+            "spec": {
+                "policyName": name,
+                "version": version,
+                "description": description,
+                "reference": "https://example.invalid/policies/require-encryption",
+                "data": data
+            }
+        },
+        "s3_key": format!("policies/{name}-{version}.zip"),
+    })
+}
+
+/// One `env_defs::ProviderResp`, as `GET /api/v1/providers` returns it.
+pub fn provider(name: &str, version: &str, description: &str) -> Value {
+    json!({
+        "name": name,
+        "version": version,
+        "timestamp": "2026-08-01T00:00:00Z",
+        "description": description,
+        "reference": "",
+        "manifest": {
+            "metadata": { "name": name },
+            "apiVersion": "infraweave.io/v1",
+            "kind": "Provider",
+            "spec": { "provider": name, "description": description, "reference": "" }
+        },
+        "tf_variables": [],
+        "tf_extra_environment_variables": [],
+        "s3_key": format!("providers/{name}-{version}.zip"),
+    })
+}
