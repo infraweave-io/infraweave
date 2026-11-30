@@ -34,4 +34,5 @@ path = "src/main.rs"
 
 [dev-dependencies]
 env_defs = { path = "../defs" }
+graph = { path = "../graph" }
 pretty_assertions = { workspace = true }

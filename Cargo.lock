@@ -3712,6 +3712,7 @@ dependencies = [
  "base64 0.22.1",
  "env_defs",
  "futures",
+ "graph",
  "infraweave-tools",
  "pretty_assertions",
  "serde",
