@@ -1,6 +1,7 @@
 use crate::Tool;
 
 mod archive_diff;
+mod catalog;
 mod changes;
 mod common;
 mod deployments;
@@ -29,6 +30,9 @@ pub fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(changes::DescribeChangeRecord),
         Box::new(topology::GetDeploymentHistory),
         Box::new(topology::GetDeploymentGraph),
+        Box::new(catalog::ListPolicies),
+        Box::new(catalog::DescribePolicy),
+        Box::new(catalog::ListProviders),
     ]
 }
 
@@ -60,6 +64,9 @@ mod tests {
                 "describe_change_record",
                 "get_deployment_history",
                 "get_deployment_graph",
+                "list_policies",
+                "describe_policy",
+                "list_providers",
             ]
         );
     }
