@@ -182,4 +182,121 @@ mod tests {
         let result = get_diff("HEAD~1", "HEAD");
         assert!(result.is_ok());
     }
+
+    /// Test: Renaming a file with a small content change (metadata name) triggers git rename status.
+    /// The diff should still detect both the old file (deleted) and new file (added).
+    #[test]
+    #[serial_test::serial]
+    fn test_rename_status_diff() {
+        use super::get_diff;
+        use std::process::Command;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let repo_path = temp_dir.path();
+
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(repo_path)
+                .output()
+                .expect("git command failed")
+        };
+
+        // Init repo
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@test.com"]);
+        git(&["config", "user.name", "Test"]);
+
+        // 1. Initial commit on main with firstclaim1.yaml
+        std::fs::write(
+            repo_path.join("firstclaim1.yaml"),
+            r#"apiVersion: infraweave.io/v1
+kind: S3Bucket
+metadata:
+  name: firstclaim1
+spec:
+  region: us-east-1
+"#,
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--no-gpg-sign", "-m", "Initial commit"]);
+
+        // 2. Rename to firstclaim2.yaml and change metadata name to firstclaim2
+        //    This small change makes git report it as a rename (R status) rather than D+A
+        std::fs::remove_file(repo_path.join("firstclaim1.yaml")).unwrap();
+        std::fs::write(
+            repo_path.join("firstclaim2.yaml"),
+            r#"apiVersion: infraweave.io/v1
+kind: S3Bucket
+metadata:
+  name: firstclaim2
+spec:
+  region: us-east-1
+"#,
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&[
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "Rename firstclaim1 to firstclaim2",
+        ]);
+
+        // Verify git reports this as a rename (R status)
+        let diff_output = Command::new("git")
+            .args(&["diff", "--name-status", "-M", "HEAD~1", "HEAD"])
+            .current_dir(repo_path)
+            .output()
+            .expect("git diff failed");
+        let diff_stdout = String::from_utf8_lossy(&diff_output.stdout);
+        assert!(
+            diff_stdout.lines().any(|line| line.starts_with("R")),
+            "Expected git to report a rename (R status), but got:\n{}",
+            diff_stdout
+        );
+
+        // 3. Run diff between the two commits on main
+        let original_dir = std::env::current_dir().unwrap();
+        std::env::set_current_dir(repo_path).unwrap();
+
+        let result = get_diff("HEAD~1", "HEAD");
+
+        std::env::set_current_dir(original_dir).unwrap();
+
+        let processed = result.expect("get_diff should succeed");
+
+        // Should detect the new file (firstclaim2.yaml) as active
+        assert_eq!(
+            processed.active_files.len(),
+            1,
+            "Should have 1 active file. Got: {:?}",
+            processed.active_files
+        );
+        assert_eq!(processed.active_files[0].path, "firstclaim2.yaml");
+        assert!(
+            processed.active_files[0]
+                .content
+                .contains("name: firstclaim2"),
+            "Active file should have new metadata name. Got: {}",
+            processed.active_files[0].content
+        );
+
+        // Should detect the old file (firstclaim1.yaml) as deleted
+        assert_eq!(
+            processed.deleted_files.len(),
+            1,
+            "Should have 1 deleted file. Got: {:?}",
+            processed.deleted_files
+        );
+        assert_eq!(processed.deleted_files[0].path, "firstclaim1.yaml");
+        assert!(
+            processed.deleted_files[0]
+                .content
+                .contains("name: firstclaim1"),
+            "Deleted file should have old metadata name. Got: {}",
+            processed.deleted_files[0].content
+        );
+    }
 }

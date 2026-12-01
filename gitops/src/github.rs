@@ -25,6 +25,7 @@ use reqwest::header;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, error::Error};
@@ -658,7 +659,8 @@ pub async fn handle_process_push_event(event: &Value) -> Result<Value, anyhow::E
     let processed = process_webhook_files(owner, repo, &token, &payload).unwrap();
     println!("Processed files: {:?}", processed);
 
-    let grouped = group_files_by_manifest(processed);
+    // TODO: For webhook case, should fetch all current manifests from repo to prevent incorrect destroys
+    let grouped = group_files_by_manifest(processed, HashSet::new());
     println!("Grouped files: {:?}", grouped);
 
     println!(

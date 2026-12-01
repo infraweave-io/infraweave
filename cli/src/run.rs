@@ -24,7 +24,6 @@ pub async fn run_claim_file(
 
     // job_id, deployment_id, environment
     let mut job_ids: Vec<ClaimJobStruct> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
 
     let reference_fallback: String = match hostname::get() {
         Ok(hostname) => hostname.to_string_lossy().to_string(),
@@ -34,6 +33,8 @@ pub async fn run_claim_file(
     };
 
     log::info!("Applying {} claims in file", claims.len());
+    let mut run_errors: Vec<(String, anyhow::Error)> = Vec::new();
+
     for yaml in claims.iter() {
         let flags = if destroy {
             vec!["-destroy".to_string()]
@@ -56,8 +57,8 @@ pub async fn run_claim_file(
             Ok((job_id, deployment_id, _)) => (job_id, deployment_id),
             Err(e) => {
                 let error_msg = format!("Failed to run a manifest in claim {}: {}", claim, e);
-                eprintln!("{}", error_msg);
-                errors.push(error_msg);
+                println!("{}", error_msg);
+                run_errors.push((claim.to_string(), e));
                 continue;
             }
         };
@@ -76,10 +77,20 @@ pub async fn run_claim_file(
         );
     }
 
+    if !run_errors.is_empty() {
+        let error_msg = run_errors
+            .iter()
+            .map(|(claim, err)| format!("  - {}: {}", claim, err))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(anyhow::anyhow!(
+            "Failed to process {} claim(s):\n{}",
+            run_errors.len(),
+            error_msg
+        ));
+    }
+
     if job_ids.is_empty() {
-        if !errors.is_empty() {
-            return Err(anyhow::anyhow!("All claims failed:\n{}", errors.join("\n")));
-        }
         println!("No jobs to run");
         return Ok(());
     }
@@ -120,6 +131,5 @@ pub async fn run_claim_file(
             }
         }
     }
-
     Ok(())
 }

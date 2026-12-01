@@ -41,6 +41,21 @@ pub fn get_changed_files(
         }
 
         let status = parts[0].to_string();
+
+        // Renames have 3 parts: Rnnn\told_path\tnew_path
+        // Decompose into a delete of the old path and an add of the new path
+        if status.starts_with("R") && parts.len() >= 3 {
+            let old_path = parts[1].to_string();
+            let new_path = parts[2].to_string();
+            if old_path.ends_with(".yaml") || old_path.ends_with(".yml") {
+                changes.push(("D".to_string(), old_path));
+            }
+            if new_path.ends_with(".yaml") || new_path.ends_with(".yml") {
+                changes.push(("A".to_string(), new_path));
+            }
+            continue;
+        }
+
         let file_path = parts[1].to_string();
 
         // Only include YAML files
