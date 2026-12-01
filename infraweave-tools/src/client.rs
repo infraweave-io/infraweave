@@ -68,6 +68,34 @@ impl ApiClient {
         resp.json().await.context("invalid JSON response")
     }
 
+    /// Like `get_json`, plus the `x-next-token` response header. The paginated
+    /// routes return one page per call and signal more with that header, so a
+    /// caller that drops it presents a single page as the whole answer.
+    pub async fn get_json_page(&self, path: &str) -> Result<(Value, Option<String>)> {
+        let url = format!("{}{}", self.endpoint, path);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .with_context(|| format!("GET {url} failed"))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("GET {url} -> {status}: {body}"));
+        }
+        let next_token = resp
+            .headers()
+            .get("x-next-token")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp.json().await.context("invalid JSON response")?;
+        Ok((body, next_token))
+    }
+
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         let url = format!("{}{}", self.endpoint, path);
         let resp = self

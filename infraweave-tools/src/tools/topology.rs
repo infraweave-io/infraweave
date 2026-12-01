@@ -11,6 +11,8 @@ use super::common::{
 use crate::{Tool, ToolContext, ToolDef};
 
 const MAX_HISTORY: usize = 15;
+const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 5;
 const MAX_EDGES: usize = 40;
 const MAX_ERROR_CHARS: usize = 200;
 
@@ -80,27 +82,23 @@ impl Tool for GetDeploymentHistory {
         let deployment_filter = opt_str(&args, "deployment_id");
         let environment_filter = opt_str(&args, "environment_id");
 
-        let mut sections: Vec<(&str, Vec<DeploymentResp>, usize)> = Vec::new();
+        let mut sections: Vec<HistorySection> = Vec::new();
         for (kind, title) in kinds {
-            let mut path = format!(
-                "/api/v1/deployments/history/{project}/{region}?type={kind}&limit={MAX_HISTORY}"
+            sections.push(
+                scan_history(
+                    ctx,
+                    &project,
+                    &region,
+                    kind,
+                    title,
+                    environment_filter,
+                    deployment_filter,
+                )
+                .await?,
             );
-            if let Some(env) = environment_filter {
-                let _ = write!(path, "&environment={}", urlencoding::encode(env));
-            }
-            let mut records: Vec<DeploymentResp> =
-                serde_json::from_value(ctx.api.get_json(&path).await?)
-                    .context("could not parse deployment history")?;
-            if let Some(id) = deployment_filter {
-                records.retain(|d| d.deployment_id == id);
-            }
-            records.sort_by(|a, b| b.epoch.cmp(&a.epoch));
-            let total = records.len();
-            records.truncate(MAX_HISTORY);
-            sections.push((title, records, total));
         }
 
-        if sections.iter().all(|(_, records, _)| records.is_empty()) {
+        if sections.iter().all(|s| s.records.is_empty() && s.complete) {
             return Ok(format!(
                 "No deployment history in `{project}` / `{region}`{}.",
                 deployment_filter
@@ -110,20 +108,47 @@ impl Tool for GetDeploymentHistory {
         }
 
         let mut out = format!("## Deployment history in `{project}` / `{region}`\n\n");
-        for (title, records, total) in &sections {
-            let _ = writeln!(out, "### {title}\n");
-            if records.is_empty() {
-                let _ = writeln!(out, "None.\n");
-                continue;
-            }
-            if *total > records.len() {
+        for section in &sections {
+            let _ = writeln!(out, "### {}\n", section.title);
+            if !section.complete {
                 let _ = writeln!(
                     out,
-                    "_Showing the {} most recent of {total}._\n",
-                    records.len()
+                    "_Scanned {} records over {MAX_PAGES} pages and stopped; more exist, so \
+                     this is not necessarily the most recent or the complete set._\n",
+                    section.scanned
                 );
             }
-            for d in records {
+            if section.records.is_empty() {
+                let subject = deployment_filter
+                    .map(|f| format!(" for `{f}`"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "{}\n",
+                    if section.complete {
+                        "None.".to_string()
+                    } else {
+                        format!(
+                            "None{subject} found in the records scanned (not necessarily none overall)."
+                        )
+                    }
+                );
+                continue;
+            }
+            if section.total > section.records.len() {
+                let _ = writeln!(
+                    out,
+                    "_Showing the {} most recent of {} {}._\n",
+                    section.records.len(),
+                    section.total,
+                    if deployment_filter.is_some() {
+                        "matching"
+                    } else {
+                        "scanned"
+                    }
+                );
+            }
+            for d in &section.records {
                 let _ = writeln!(
                     out,
                     "- `{}` - `{}` v{} - **{}** (environment_id: `{}`, by {}, {}){}",
@@ -146,6 +171,73 @@ impl Tool for GetDeploymentHistory {
         }
         Ok(out)
     }
+}
+
+struct HistorySection {
+    title: &'static str,
+    /// Newest first, capped at `MAX_HISTORY`.
+    records: Vec<DeploymentResp>,
+    /// Records that matched the filters, before the cap.
+    total: usize,
+    /// Records read from the API, before filtering.
+    scanned: usize,
+    /// Whether the scan reached the last page.
+    complete: bool,
+}
+
+/// Read up to `MAX_PAGES` pages of one history kind.
+///
+/// The history queries read an index ordered by key, not time, and the server
+/// applies its page limit before its own filter, so one page is neither the
+/// newest records nor the whole set, and can be empty while more exist.
+async fn scan_history(
+    ctx: &ToolContext,
+    project: &str,
+    region: &str,
+    kind: &str,
+    title: &'static str,
+    environment_filter: Option<&str>,
+    deployment_filter: Option<&str>,
+) -> Result<HistorySection> {
+    let mut records: Vec<DeploymentResp> = Vec::new();
+    let mut scanned = 0;
+    let mut token: Option<String> = None;
+    let mut complete = false;
+    for _ in 0..MAX_PAGES {
+        let mut path =
+            format!("/api/v1/deployments/history/{project}/{region}?type={kind}&limit={PAGE_SIZE}");
+        if let Some(env) = environment_filter {
+            let _ = write!(path, "&environment={}", urlencoding::encode(env));
+        }
+        if let Some(t) = token.as_deref() {
+            let _ = write!(path, "&next_token={}", urlencoding::encode(t));
+        }
+        let (body, next) = ctx.api.get_json_page(&path).await?;
+        let page: Vec<DeploymentResp> =
+            serde_json::from_value(body).context("could not parse deployment history")?;
+        scanned += page.len();
+        records.extend(
+            page.into_iter()
+                .filter(|d| deployment_filter.is_none_or(|id| d.deployment_id == id)),
+        );
+        match next {
+            Some(t) if token.as_deref() != Some(t.as_str()) => token = Some(t),
+            _ => {
+                complete = true;
+                break;
+            }
+        }
+    }
+    records.sort_by(|a, b| b.epoch.cmp(&a.epoch));
+    let total = records.len();
+    records.truncate(MAX_HISTORY);
+    Ok(HistorySection {
+        title,
+        records,
+        total,
+        scanned,
+        complete,
+    })
 }
 
 pub struct GetDeploymentGraph;

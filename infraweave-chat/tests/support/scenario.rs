@@ -17,6 +17,7 @@ pub struct Scenario {
     history: Vec<LlmMessage>,
     script: Vec<LlmResponse>,
     routes: Vec<(&'static str, Value)>,
+    next_tokens: Vec<(&'static str, &'static str)>,
     project: Option<String>,
     region: Option<String>,
     environment: Option<String>,
@@ -32,6 +33,7 @@ impl Scenario {
             history: Vec::new(),
             script: Vec::new(),
             routes: Vec::new(),
+            next_tokens: Vec::new(),
             project: None,
             region: None,
             environment: None,
@@ -65,6 +67,12 @@ impl Scenario {
         self
     }
 
+    /// Make an already-registered route also answer with `x-next-token: token`.
+    pub fn with_next_token(mut self, path: &'static str, token: &'static str) -> Self {
+        self.next_tokens.push((path, token));
+        self
+    }
+
     pub fn with_history(mut self, history: Vec<LlmMessage>) -> Self {
         self.history = history;
         self
@@ -91,7 +99,7 @@ impl Scenario {
     pub async fn run(self) -> ScenarioResult {
         let allow_unused_script = self.allow_unused_script;
         let allow_unmatched_requests = self.allow_unmatched_requests;
-        let stub = StubApi::start(self.routes).await;
+        let stub = StubApi::start_with_tokens(self.routes, self.next_tokens).await;
         let api = ApiClient::new(stub.endpoint(), "test-token").expect("api client builds");
 
         let mut ctx = ToolContext::new(api);

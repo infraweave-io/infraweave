@@ -62,3 +62,24 @@ async fn requests_without_a_fixture_are_recorded_as_unmatched() {
         vec!["/api/v1/deployment/p/r/e/d".to_string()]
     );
 }
+
+#[tokio::test]
+async fn get_json_page_returns_the_next_token_header_when_the_route_sends_one() {
+    let stub = StubApi::start_with_tokens(
+        vec![
+            ("/api/v1/things?page=1", json!([1])),
+            ("/api/v1/things?page=2", json!([2])),
+        ],
+        vec![("/api/v1/things?page=1", "f/next")],
+    )
+    .await;
+    let api = ApiClient::new(stub.endpoint(), "test-token").expect("client builds");
+
+    let (first, token) = api.get_json_page("/api/v1/things?page=1").await.unwrap();
+    assert_eq!(first, json!([1]));
+    assert_eq!(token.as_deref(), Some("f/next"));
+
+    let (last, token) = api.get_json_page("/api/v1/things?page=2").await.unwrap();
+    assert_eq!(last, json!([2]));
+    assert_eq!(token, None);
+}

@@ -4,11 +4,14 @@ use env_defs::InfraChangeRecord;
 use serde_json::{json, Value};
 use std::fmt::Write;
 
-use super::common::{environment, opt_str, project, region, validate_project_region};
+use super::common::{
+    environment, head_and_tail, opt_str, project, region, validate_project_region,
+};
 use crate::{Tool, ToolContext, ToolDef};
 
 const MAX_RECORDS: usize = 10;
-const MAX_PLAN_CHARS: usize = 4000;
+const PLAN_HEAD_CHARS: usize = 2500;
+const PLAN_TAIL_CHARS: usize = 1500;
 const MAX_RESOURCE_CHANGES: usize = 50;
 const MAX_CHANGED_ATTRIBUTES: usize = 8;
 
@@ -37,10 +40,26 @@ fn summary_line(output: &str) -> &str {
         .lines()
         .map(str::trim)
         .find(|l| {
-            l.contains("to add") || l.starts_with("Apply complete") || l.starts_with("No changes")
+            l.contains("to add")
+                || l.starts_with("Apply complete")
+                || l.starts_with("Destroy complete")
+                || l.starts_with("No changes")
         })
         .or_else(|| output.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or("")
+}
+
+/// Whether an apply/destroy ran to completion.
+///
+/// The runner records a mutate record even when the apply fails, with no output,
+/// and `InfraChangeRecord` has no status field, so completion is only visible in
+/// Terraform's own closing line.
+fn apply_outcome(output: &str) -> &'static str {
+    if output.contains("Apply complete!") || output.contains("Destroy complete!") {
+        "succeeded"
+    } else {
+        "no completion recorded - likely failed"
+    }
 }
 
 pub struct ListChangeRecords;
@@ -90,7 +109,7 @@ impl Tool for ListChangeRecords {
         let region = region(&args, ctx)?;
         validate_project_region(ctx, &project, &region).await?;
 
-        let mut records: Vec<InfraChangeRecord> = Vec::new();
+        let mut fetched: Vec<(&str, InfraChangeRecord)> = Vec::new();
         for record_type in types {
             let path = format!(
                 "/api/v1/change_records/{project}/{region}/{environment}/{deployment_id}?change_type={record_type}&limit={MAX_RECORDS}"
@@ -98,9 +117,18 @@ impl Tool for ListChangeRecords {
             let page: Vec<InfraChangeRecord> =
                 serde_json::from_value(ctx.api.get_json(&path).await?)
                     .context("could not parse change records")?;
-            records.extend(page);
+            fetched.extend(page.into_iter().map(|r| (record_type, r)));
         }
-        records.sort_by(|a, b| b.epoch.cmp(&a.epoch));
+        // Every apply writes a plan record for its plan phase and a mutate record
+        // for the apply, under one job id. Listing both shows each run twice.
+        let applied_jobs: std::collections::HashSet<String> = fetched
+            .iter()
+            .filter(|(t, _)| *t == "mutate")
+            .map(|(_, r)| r.job_id.clone())
+            .collect();
+        fetched.retain(|(t, r)| !(*t == "plan" && applied_jobs.contains(&r.job_id)));
+        fetched.sort_by(|a, b| b.1.epoch.cmp(&a.1.epoch));
+        let mut records = fetched;
 
         if records.is_empty() {
             return Ok(format!(
@@ -118,10 +146,15 @@ impl Tool for ListChangeRecords {
                 "_Showing the {MAX_RECORDS} most recent of {total} fetched._\n"
             );
         }
-        for r in &records {
+        for (record_type, r) in &records {
+            let outcome = if *record_type == "mutate" {
+                format!(" - {}", apply_outcome(&r.plan_std_output))
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "- `{}` - **{}** of `{}` v{} (job_id: `{}`)",
+                "- `{}` - **{}** of `{}` v{} (job_id: `{}`){outcome}",
                 r.timestamp, r.change_type, r.module, r.module_version, r.job_id
             );
             let summary = summary_line(&r.plan_std_output);
@@ -188,17 +221,17 @@ impl Tool for DescribeChangeRecord {
         let region = region(&args, ctx)?;
         validate_project_region(ctx, &project, &region).await?;
 
-        let mut found = None;
+        let mut found: Option<(&str, Value)> = None;
         for record_type in types {
             let path = format!(
                 "/api/v1/change_record/{project}/{region}/{environment}/{deployment_id}/{job_id}/{record_type}"
             );
             if let Some(value) = ctx.api.get_optional(&path).await? {
-                found = Some(value);
+                found = Some((record_type, value));
                 break;
             }
         }
-        let Some(value) = found else {
+        let Some((found_type, value)) = found else {
             return Ok(format!(
                 "No change record `{job_id}` for deployment `{deployment_id}`."
             ));
@@ -212,6 +245,13 @@ impl Tool for DescribeChangeRecord {
         );
         let _ = writeln!(out, "- **When:** {}", record.timestamp);
         let _ = writeln!(out, "- **Job:** `{}`", record.job_id);
+        if found_type == "mutate" {
+            let _ = writeln!(
+                out,
+                "- **Outcome:** {}",
+                apply_outcome(&record.plan_std_output)
+            );
+        }
         let _ = writeln!(
             out,
             "- **Where:** `{}` / `{}` / `{}`",
@@ -266,14 +306,11 @@ impl Tool for DescribeChangeRecord {
         }
 
         if !record.plan_std_output.trim().is_empty() {
-            let plan: String = record
-                .plan_std_output
-                .chars()
-                .take(MAX_PLAN_CHARS)
-                .collect();
+            let (plan, cut) =
+                head_and_tail(&record.plan_std_output, PLAN_HEAD_CHARS, PLAN_TAIL_CHARS);
             let _ = writeln!(out, "\n### Plan output\n```\n{plan}\n```");
-            if record.plan_std_output.chars().count() > MAX_PLAN_CHARS {
-                let _ = writeln!(out, "_Plan output truncated._");
+            if cut {
+                let _ = writeln!(out, "_Plan output shortened: the start and end are shown._");
             }
         }
         Ok(out)

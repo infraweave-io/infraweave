@@ -104,6 +104,25 @@ pub fn track(args: &Value, ctx: &ToolContext) -> Result<String> {
     )
 }
 
+/// Cut `text` to its first `head` and last `tail` characters, marking the gap.
+/// Returns whether anything was cut.
+///
+/// Terraform puts its outcome (`Plan: 1 to add`, `Apply complete!`, errors) at
+/// the end, so a plain prefix cut drops exactly the part a model needs.
+pub fn head_and_tail(text: &str, head: usize, tail: usize) -> (String, bool) {
+    let total = text.chars().count();
+    if total <= head + tail {
+        return (text.to_string(), false);
+    }
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(total - tail).collect();
+    let omitted = total - head - tail;
+    (
+        format!("{start}\n... [{omitted} characters omitted] ...\n{end}"),
+        true,
+    )
+}
+
 /// Render a Unix epoch in milliseconds as `YYYY-MM-DD HH:MM:SSZ` (UTC).
 ///
 /// Deployment records carry only an epoch, and a model cannot reliably turn a
@@ -150,7 +169,32 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::{latest_by_semver, utc_timestamp};
+    use super::{head_and_tail, latest_by_semver, utc_timestamp};
+
+    #[test]
+    fn head_and_tail_leaves_short_text_alone() {
+        assert_eq!(head_and_tail("short", 10, 10), ("short".to_string(), false));
+    }
+
+    #[test]
+    fn head_and_tail_keeps_both_ends_and_marks_the_gap() {
+        let text = format!("HEAD{}TAIL", "x".repeat(1000));
+        let (out, cut) = head_and_tail(&text, 4, 4);
+        assert!(cut);
+        assert!(out.starts_with("HEAD"), "{out}");
+        assert!(out.ends_with("TAIL"), "{out}");
+        assert!(out.contains("1000 characters omitted"), "{out}");
+        assert!(out.len() < 100, "{out}");
+    }
+
+    #[test]
+    fn head_and_tail_counts_characters_not_bytes() {
+        let text = "é".repeat(50);
+        let (out, cut) = head_and_tail(&text, 10, 10);
+        assert!(cut);
+        assert_eq!(out.matches('é').count(), 20);
+        assert!(out.contains("30 characters omitted"), "{out}");
+    }
 
     #[test]
     fn utc_timestamp_formats_the_unix_epoch() {
