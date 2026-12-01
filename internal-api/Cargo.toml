@@ -42,8 +42,8 @@ tower = "0.4"
 tower-http = { workspace = true, features = ["trace", "cors", "compression-gzip"] }
 urlencoding = { workspace = true }
 
-utoipa = { version = "5.2", optional = true }
-utoipa-swagger-ui = { version = "9", features = ["axum"], optional = true }
+utoipa = { version = "6", optional = true }
+utoipa-swagger-ui = { version = "10", features = ["axum"], optional = true }
 
 # Tracing macros (`#[instrument]`, `Span`); OTel init lives in env_common's
 # `telemetry` module behind the `otel` feature.
