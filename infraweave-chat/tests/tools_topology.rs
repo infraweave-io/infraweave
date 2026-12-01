@@ -7,8 +7,16 @@ use support::fixtures::{
 use support::scenario::Scenario;
 use support::script::{result_sent_on_call, text_response, tool_call};
 
-const DELETED: &str = "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=15";
-const PLANS: &str = "/api/v1/deployments/history/123456789012/us-west-2?type=plans&limit=15";
+const DELETED: &str = "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100";
+const PLANS: &str = "/api/v1/deployments/history/123456789012/us-west-2?type=plans&limit=100";
+const DELETED_PAGE_2: &str =
+    "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100&next_token=t1";
+const DELETED_PAGE_3: &str =
+    "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100&next_token=t2";
+const DELETED_PAGE_4: &str =
+    "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100&next_token=t3";
+const DELETED_PAGE_5: &str =
+    "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100&next_token=t4";
 const DEPLOYMENT: &str = "/api/v1/deployment/123456789012/us-west-2/prod/payments-api";
 const GRAPH: &str =
     "/api/v1/deployment_graph/123456789012/us-west-2/prod/payments-api?job_id=job-77&type=STATE";
@@ -144,7 +152,7 @@ async fn history_filters_to_one_deployment() {
 
 #[tokio::test]
 async fn history_passes_an_environment_filter_to_the_route() {
-    let path = "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=15&environment=aws%2Fprod";
+    let path = "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100&environment=aws%2Fprod";
     let result = scenario("what was deleted in aws/prod?")
         .with_api_route(path, json!([]))
         .with_script(history(
@@ -217,8 +225,201 @@ async fn history_caps_each_section_and_says_so() {
         "the oldest should be cut: {content}"
     );
     assert!(
-        content.contains("20"),
+        content.contains("of 20 scanned"),
         "the total should be reported: {content}"
+    );
+    assert!(
+        !content.contains("not necessarily"),
+        "a complete scan must not hedge: {content}"
+    );
+}
+
+#[tokio::test]
+async fn history_follows_the_next_token_to_the_end() {
+    let result = scenario("what was deleted?")
+        .with_api_route(
+            DELETED,
+            json!([record(
+                "first-api",
+                "1.0.0",
+                "successful",
+                1_755_000_000_000
+            )]),
+        )
+        .with_next_token(DELETED, "t1")
+        .with_api_route(
+            DELETED_PAGE_2,
+            json!([record(
+                "second-api",
+                "1.0.0",
+                "successful",
+                1_756_000_000_000
+            )]),
+        )
+        .with_script(history(json!({ "kind": "deleted" })))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(
+        content.contains("first-api") && content.contains("second-api"),
+        "{content}"
+    );
+    assert!(
+        content.find("second-api").unwrap() < content.find("first-api").unwrap(),
+        "newest first across pages: {content}"
+    );
+    assert!(!content.contains("not necessarily"), "{content}");
+}
+
+#[tokio::test]
+async fn history_filter_finds_a_deployment_that_is_only_on_a_later_page() {
+    // The deleted index is ordered by key, not time, and the server applies its
+    // page limit before filtering. A filter applied to page one alone would
+    // wrongly answer "none".
+    let result = scenario("was payments-api ever deleted?")
+        .with_api_route(
+            DELETED,
+            json!([record(
+                "other-api",
+                "1.0.0",
+                "successful",
+                1_757_000_000_000
+            )]),
+        )
+        .with_next_token(DELETED, "t1")
+        .with_api_route(
+            DELETED_PAGE_2,
+            json!([record(
+                "payments-api",
+                "2.3.0",
+                "successful",
+                1_756_000_000_000
+            )]),
+        )
+        .with_script(history(
+            json!({ "kind": "deleted", "deployment_id": "payments-api" }),
+        ))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    // The version only appears if page two was actually read: an incomplete
+    // scan also names the deployment it was looking for.
+    assert!(content.contains("2.3.0"), "{content}");
+    assert!(content.contains("**successful**"), "{content}");
+    assert!(!content.contains("not necessarily"), "{content}");
+    assert!(content.contains("payments-api"), "{content}");
+    assert!(!content.contains("No deployment history"), "{content}");
+}
+
+#[tokio::test]
+async fn history_keeps_scanning_past_an_empty_page_that_has_a_token() {
+    let result = scenario("what was deleted?")
+        .with_api_route(DELETED, json!([]))
+        .with_next_token(DELETED, "t1")
+        .with_api_route(
+            DELETED_PAGE_2,
+            json!([record("late-api", "1.0.0", "successful", 1_756_000_000_000)]),
+        )
+        .with_script(history(json!({ "kind": "deleted" })))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(content.contains("late-api"), "{content}");
+}
+
+#[tokio::test]
+async fn history_says_so_when_it_stops_scanning_before_the_end() {
+    // Five pages are scanned; a sixth would hit an unregistered route and panic.
+    let result = scenario("what was deleted?")
+        .with_api_route(
+            DELETED,
+            json!([record("a-api", "1.0.0", "successful", 1_755_000_000_001)]),
+        )
+        .with_next_token(DELETED, "t1")
+        .with_api_route(
+            DELETED_PAGE_2,
+            json!([record("b-api", "1.0.0", "successful", 1_755_000_000_002)]),
+        )
+        .with_next_token(DELETED_PAGE_2, "t2")
+        .with_api_route(
+            DELETED_PAGE_3,
+            json!([record("c-api", "1.0.0", "successful", 1_755_000_000_003)]),
+        )
+        .with_next_token(DELETED_PAGE_3, "t3")
+        .with_api_route(
+            DELETED_PAGE_4,
+            json!([record("d-api", "1.0.0", "successful", 1_755_000_000_004)]),
+        )
+        .with_next_token(DELETED_PAGE_4, "t4")
+        .with_api_route(
+            DELETED_PAGE_5,
+            json!([record("e-api", "1.0.0", "successful", 1_755_000_000_005)]),
+        )
+        .with_next_token(DELETED_PAGE_5, "t5")
+        .with_script(history(json!({ "kind": "deleted" })))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(content.contains("e-api"), "{content}");
+    assert!(
+        content.contains("not necessarily"),
+        "must not claim completeness: {content}"
+    );
+}
+
+#[tokio::test]
+async fn history_does_not_say_none_when_the_scan_stopped_early() {
+    let result = scenario("was ghost-api ever deleted?")
+        .with_api_route(DELETED, json!([]))
+        .with_next_token(DELETED, "t1")
+        .with_api_route(DELETED_PAGE_2, json!([]))
+        .with_next_token(DELETED_PAGE_2, "t2")
+        .with_api_route(DELETED_PAGE_3, json!([]))
+        .with_next_token(DELETED_PAGE_3, "t3")
+        .with_api_route(DELETED_PAGE_4, json!([]))
+        .with_next_token(DELETED_PAGE_4, "t4")
+        .with_api_route(DELETED_PAGE_5, json!([]))
+        .with_next_token(DELETED_PAGE_5, "t5")
+        .with_script(history(
+            json!({ "kind": "deleted", "deployment_id": "ghost-api" }),
+        ))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(content.contains("ghost-api"), "{content}");
+    assert!(
+        content.contains("not necessarily") || content.contains("not found in the first"),
+        "an incomplete scan must not read as a definitive none: {content}"
     );
 }
 
@@ -344,6 +545,11 @@ async fn graph_says_what_it_cannot_tell_about_downstream_dependents() {
         .run()
         .await;
 
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert!(content.to_lowercase().contains("downstream"), "{content}");
 }
@@ -424,7 +630,7 @@ async fn graph_caps_the_resource_edges_it_lists() {
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert_eq!(content.matches(" depends on ").count(), 40, "{content}");
     assert!(
-        content.contains("59"),
+        content.contains("of 59 edges"),
         "the total edge count should be reported: {content}"
     );
 }

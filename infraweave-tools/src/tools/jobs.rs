@@ -71,9 +71,10 @@ impl Tool for GetDeploymentLogs {
                 .get("nextForwardToken")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            // CloudWatch signals the end by returning no events, or the same
-            // forward token it was given.
-            if logs.is_empty() || next.is_none() || next == token {
+            // The server marks the end by dropping the token (it does so when
+            // CloudWatch repeats the token it was given). An empty page is not
+            // the end: CloudWatch can return one while more events remain.
+            if next.is_none() || next == token {
                 reached_end = true;
                 break;
             }

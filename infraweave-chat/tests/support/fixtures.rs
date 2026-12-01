@@ -206,32 +206,44 @@ pub fn resource_graph() -> Value {
     })
 }
 
-/// One `env_defs::PolicyResp`, as the policy routes return it.
-pub fn policy(name: &str, version: &str, description: &str, data: Value) -> Value {
+/// One `env_defs::PolicyResp`. `id` is `metadata.name` (the key policy lookups
+/// use) and `display_name` is `spec.policyName`; they are independent fields.
+pub fn policy_named(
+    id: &str,
+    display_name: &str,
+    version: &str,
+    description: &str,
+    data: Value,
+) -> Value {
     json!({
-        "environment": "prod",
-        "environment_version": "1",
+        "environment": "default",
+        "environment_version": "default#1",
         "version": version,
         "timestamp": "2026-08-01T00:00:00Z",
-        "policy_name": name,
-        "policy": name,
+        "policy_name": display_name,
+        "policy": id,
         "description": description,
         "reference": "https://example.invalid/policies/require-encryption",
         "data": data,
         "manifest": {
-            "metadata": { "name": name },
+            "metadata": { "name": id },
             "apiVersion": "infraweave.io/v1",
             "kind": "Policy",
             "spec": {
-                "policyName": name,
+                "policyName": display_name,
                 "version": version,
                 "description": description,
                 "reference": "https://example.invalid/policies/require-encryption",
                 "data": data
             }
         },
-        "s3_key": format!("policies/{name}-{version}.zip"),
+        "s3_key": format!("policies/{id}-{version}.zip"),
     })
+}
+
+/// A policy whose id and display name are the same.
+pub fn policy(name: &str, version: &str, description: &str, data: Value) -> Value {
+    policy_named(name, name, version, description, data)
 }
 
 /// One `env_defs::ProviderResp`, as `GET /api/v1/providers` returns it.

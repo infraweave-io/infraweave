@@ -22,6 +22,7 @@ pub struct StubApi {
 #[derive(Clone)]
 struct StubState {
     routes: Arc<HashMap<String, Value>>,
+    next_tokens: Arc<HashMap<String, String>>,
     requests: Arc<Mutex<Vec<String>>>,
     unmatched: Arc<Mutex<Vec<String>>>,
 }
@@ -31,6 +32,19 @@ impl StubApi {
     /// There is no path-only fallback: a request carrying a query string needs a
     /// route registered with that same query string.
     pub async fn start(routes: Vec<(&str, Value)>) -> Self {
+        Self::start_with_tokens(routes, Vec::new()).await
+    }
+
+    /// Like `start`, and each `(path, token)` makes that route also answer with
+    /// an `x-next-token` header, as the paginated internal-api routes do.
+    pub async fn start_with_tokens(
+        routes: Vec<(&str, Value)>,
+        next_tokens: Vec<(&str, &str)>,
+    ) -> Self {
+        let tokens: HashMap<String, String> = next_tokens
+            .into_iter()
+            .map(|(path, token)| (path.to_string(), token.to_string()))
+            .collect();
         let table: HashMap<String, Value> = routes
             .into_iter()
             .map(|(path, body)| (path.to_string(), body))
@@ -40,6 +54,7 @@ impl StubApi {
 
         let state = StubState {
             routes: Arc::new(table),
+            next_tokens: Arc::new(tokens),
             requests: Arc::clone(&requests),
             unmatched: Arc::clone(&unmatched),
         };
@@ -100,7 +115,16 @@ async fn serve(State(state): State<StubState>, req: Request) -> Response {
         .push(path.clone());
 
     match state.routes.get(&path) {
-        Some(body) => axum::Json(body.clone()).into_response(),
+        Some(body) => {
+            let mut response = axum::Json(body.clone()).into_response();
+            if let Some(token) = state.next_tokens.get(&path) {
+                response.headers_mut().insert(
+                    "x-next-token",
+                    token.parse().expect("token should be a valid header value"),
+                );
+            }
+            response
+        }
         // A missing fixture must look like a missing fixture, not like empty data.
         None => {
             state

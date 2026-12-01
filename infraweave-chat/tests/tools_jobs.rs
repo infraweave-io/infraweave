@@ -90,6 +90,47 @@ async fn get_deployment_logs_follows_forward_tokens_to_the_end_of_the_stream() {
 }
 
 #[tokio::test]
+async fn get_deployment_logs_reads_past_an_empty_page_that_has_a_new_token() {
+    // CloudWatch can return an empty page while more events are available
+    // through the token. Stopping there would show the head of the log as the
+    // whole log, and the failure is at the tail.
+    let result = scenario_for_logs()
+        .with_api_route(LOGS, log_page(&["Initializing Terraform..."], Some("f/1")))
+        .with_api_route(
+            "/api/v1/logs/123456789012/us-west-2/abc-123?next_token=f%2F1",
+            log_page(&[], Some("f/2")),
+        )
+        .with_api_route(
+            "/api/v1/logs/123456789012/us-west-2/abc-123?next_token=f%2F2",
+            log_page(&["Error: BucketAlreadyOwnedByYou"], None),
+        )
+        .with_script(vec![
+            tool_call(
+                "call-1",
+                "get_deployment_logs",
+                json!({ "job_id": "abc-123" }),
+            ),
+            text_response("The bucket already exists."),
+        ])
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(content.contains("BucketAlreadyOwnedByYou"), "{content}");
+}
+
+fn scenario_for_logs() -> Scenario {
+    Scenario::new("show me the logs for job abc-123")
+        .with_session_defaults(PROJECT_ID, "us-west-2", "prod", "stable")
+        .with_api_route(PROJECTS, one_project(&["us-west-2"]))
+}
+
+#[tokio::test]
 async fn get_deployment_logs_keeps_the_tail_of_a_long_log() {
     let lines: Vec<String> = (1..=500).map(|i| format!("line-{i:04}")).collect();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
@@ -117,8 +158,8 @@ async fn get_deployment_logs_keeps_the_tail_of_a_long_log() {
     assert!(content.contains("line-0500"), "the last line must survive");
     assert!(!content.contains("line-0001"), "the head should be dropped");
     assert!(
-        content.contains("500"),
-        "the total line count should be reported"
+        content.contains("of 500 lines"),
+        "the total line count should be reported: {content}"
     );
 }
 

@@ -2,16 +2,20 @@ mod support;
 
 use infraweave_chat::llm::LlmResponse;
 use serde_json::{json, Value};
-use support::fixtures::{policy, provider, PROJECT_ID};
+use support::fixtures::{policy, policy_named, provider, PROJECT_ID};
 use support::scenario::Scenario;
 use support::script::{result_sent_on_call, text_response, tool_call};
 
-const POLICIES: &str = "/api/v1/policies/prod";
-const POLICY: &str = "/api/v1/policy/prod/require-encryption/1.2.0";
+const DEFAULT_POLICIES: &str = "/api/v1/policies/default";
+const STABLE_POLICIES: &str = "/api/v1/policies/stable";
+const DEFAULT_POLICY: &str = "/api/v1/policy/default/require-encryption/1.2.0";
+const STABLE_POLICY: &str = "/api/v1/policy/stable/require-encryption/1.2.0";
 const PROVIDERS: &str = "/api/v1/providers";
 
+/// A session whose deployment environment is namespaced, like real ones. Policy
+/// tools must not take their scope from it.
 fn scenario(message: &str) -> Scenario {
-    Scenario::new(message).with_session_defaults(PROJECT_ID, "us-west-2", "prod", "stable")
+    Scenario::new(message).with_session_defaults(PROJECT_ID, "us-west-2", "cli/prod", "stable")
 }
 
 fn script(tool: &str, input: Value) -> Vec<LlmResponse> {
@@ -28,15 +32,19 @@ fn encryption(data: Value) -> Value {
 }
 
 #[tokio::test]
-async fn list_policies_names_each_policy_with_its_version_and_description() {
-    let result = scenario("what policies apply in prod?")
+async fn list_policies_reads_the_policy_environments_not_the_session_deployment_environment() {
+    // Policies are scoped by a policy environment (`default`, `stable`), never by
+    // a deployment environment like `cli/prod`. Asking for the latter matches
+    // nothing and reads as "no policies".
+    let result = scenario("what policies apply?")
         .with_api_route(
-            POLICIES,
+            DEFAULT_POLICIES,
             json!([
                 encryption(json!({})),
-                policy("allowed-regions", "2.0.1", "", json!({})),
+                policy("allowed-regions", "2.0.1", "", json!({}))
             ]),
         )
+        .with_api_route(STABLE_POLICIES, json!([]))
         .with_script(script("list_policies", json!({})))
         .run()
         .await;
@@ -54,18 +62,72 @@ async fn list_policies_names_each_policy_with_its_version_and_description() {
         "must be encrypted",
         "allowed-regions",
         "2.0.1",
+        "default",
     ] {
         assert!(
             content.contains(expected),
             "missing `{expected}` in {content}"
         );
     }
+    assert_eq!(
+        result.requested_paths,
+        vec![DEFAULT_POLICIES.to_string(), STABLE_POLICIES.to_string()]
+    );
 }
 
 #[tokio::test]
-async fn list_policies_reports_none_without_erroring() {
-    let result = scenario("what policies apply in prod?")
-        .with_api_route(POLICIES, json!([]))
+async fn list_policies_labels_each_policy_environment_that_has_policies() {
+    let result = scenario("what policies apply?")
+        .with_api_route(DEFAULT_POLICIES, json!([encryption(json!({}))]))
+        .with_api_route(
+            STABLE_POLICIES,
+            json!([policy("allowed-regions", "2.0.1", "", json!({}))]),
+        )
+        .with_script(script("list_policies", json!({})))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    let default_at = content.find("`default`").expect("default section");
+    let stable_at = content.find("`stable`").expect("stable section");
+    let encryption_at = content.find("require-encryption").unwrap();
+    let regions_at = content.find("allowed-regions").unwrap();
+    assert!(
+        default_at < encryption_at && encryption_at < stable_at && stable_at < regions_at,
+        "each policy must sit under its own environment: {content}"
+    );
+}
+
+#[tokio::test]
+async fn list_policies_with_a_policy_environment_fetches_only_that_one() {
+    // DEFAULT_POLICIES is not registered: the strict stub would panic if requested.
+    let result = scenario("what policies does stable have?")
+        .with_api_route(STABLE_POLICIES, json!([encryption(json!({}))]))
+        .with_script(script(
+            "list_policies",
+            json!({ "policy_environment": "stable" }),
+        ))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    assert_eq!(result.requested_paths, vec![STABLE_POLICIES.to_string()]);
+}
+
+#[tokio::test]
+async fn list_policies_reports_none_without_erroring_and_names_where_it_looked() {
+    let result = scenario("what policies apply?")
+        .with_api_route(DEFAULT_POLICIES, json!([]))
+        .with_api_route(STABLE_POLICIES, json!([]))
         .with_script(script("list_policies", json!({})))
         .run()
         .await;
@@ -77,7 +139,10 @@ async fn list_policies_reports_none_without_erroring() {
     );
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert!(content.contains("No policies"));
-    assert!(content.contains("prod"));
+    assert!(
+        content.contains("default") && content.contains("stable"),
+        "{content}"
+    );
 }
 
 #[tokio::test]
@@ -85,8 +150,9 @@ async fn list_policies_caps_the_list_and_says_how_many_were_left_out() {
     let many: Vec<Value> = (0..60)
         .map(|i| policy(&format!("policy-{i:02}"), "1.0.0", "", json!({})))
         .collect();
-    let result = scenario("what policies apply in prod?")
-        .with_api_route(POLICIES, Value::Array(many))
+    let result = scenario("what policies apply?")
+        .with_api_route(DEFAULT_POLICIES, Value::Array(many))
+        .with_api_route(STABLE_POLICIES, json!([]))
         .with_script(script("list_policies", json!({})))
         .run()
         .await;
@@ -97,33 +163,68 @@ async fn list_policies_caps_the_list_and_says_how_many_were_left_out() {
         result.tool_result_blocks()
     );
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
-    assert_eq!(content.matches("- **policy-").count(), 50, "{content}");
+    assert_eq!(content.matches("- `policy-").count(), 50, "{content}");
     assert!(
-        content.contains("60"),
+        content.contains("of 60"),
         "the total should be reported: {content}"
     );
 }
 
 #[tokio::test]
-async fn namespaced_environment_ids_are_encoded_into_the_single_policy_path_segment() {
-    // The policy routes take `{environment}` as one segment, so `aws/prod`
-    // would not route unless its slash is percent-encoded.
-    let list = "/api/v1/policies/aws%2Fprod";
-    let one = "/api/v1/policy/aws%2Fprod/require-encryption/1.2.0";
-    let result = scenario("what policies apply in aws/prod?")
+async fn list_policies_shows_the_id_that_describe_policy_needs_when_it_differs_from_the_name() {
+    // The policy routes key on `metadata.name`, not on `spec.policyName`.
+    let result = scenario("what policies apply?")
+        .with_api_route(
+            DEFAULT_POLICIES,
+            json!([policy_named(
+                "require-encryption",
+                "Require Encryption",
+                "1.2.0",
+                "All buckets must be encrypted",
+                json!({})
+            )]),
+        )
+        .with_api_route(STABLE_POLICIES, json!([]))
+        .with_script(script("list_policies", json!({})))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(
+        content.contains("`require-encryption`"),
+        "the id: {content}"
+    );
+    assert!(
+        content.contains("Require Encryption"),
+        "the name: {content}"
+    );
+}
+
+#[tokio::test]
+async fn policy_environments_are_encoded_into_the_single_path_segment() {
+    // The policy routes take `{environment}` as one segment, so a slash in it
+    // would not route unless percent-encoded.
+    let list = "/api/v1/policies/team%2Fa";
+    let one = "/api/v1/policy/team%2Fa/require-encryption/1.2.0";
+    let result = scenario("what policies apply in team/a?")
         .with_api_route(list, json!([encryption(json!({}))]))
         .with_api_route(one, encryption(json!({})))
         .with_script(vec![
             tool_call(
                 "call-1",
                 "list_policies",
-                json!({ "environment_id": "aws/prod" }),
+                json!({ "policy_environment": "team/a" }),
             ),
             tool_call(
                 "call-2",
                 "describe_policy",
                 json!({
-                    "environment_id": "aws/prod",
+                    "policy_environment": "team/a",
                     "policy_name": "require-encryption",
                     "version": "1.2.0"
                 }),
@@ -138,28 +239,19 @@ async fn namespaced_environment_ids_are_encoded_into_the_single_policy_path_segm
         "{:?}",
         result.tool_result_blocks()
     );
-    assert!(result.requested_paths.contains(&list.to_string()));
-    assert!(result.requested_paths.contains(&one.to_string()));
+    assert_eq!(
+        result.requested_paths,
+        vec![list.to_string(), one.to_string()]
+    );
 }
 
 #[tokio::test]
-async fn list_policies_asks_for_an_environment_when_there_is_no_default() {
-    let result = Scenario::new("what policies apply?")
-        .with_script(script("list_policies", json!({})))
-        .run()
-        .await;
-
-    let (content, is_error) = result_sent_on_call(&result.calls, 1, "call-1");
-    assert!(is_error);
-    assert!(content.contains("missing required argument"), "{content}");
-    assert!(content.contains("environment"), "{content}");
-    assert!(result.requested_paths.is_empty());
-}
-
-#[tokio::test]
-async fn describe_policy_includes_the_description_reference_and_rule_data() {
+async fn describe_policy_looks_a_policy_up_by_id_and_finds_it_in_either_environment() {
+    // Published under `stable` only: the `default` lookup 404s, which is the
+    // expected miss, so this scenario opts in to unmatched requests.
     let result = scenario("what does require-encryption do?")
-        .with_api_route(POLICY, encryption(json!({ "min_key_bits": 256 })))
+        .with_api_route(STABLE_POLICY, encryption(json!({ "min_key_bits": 256 })))
+        .allow_unmatched_requests()
         .with_script(script(
             "describe_policy",
             json!({ "policy_name": "require-encryption", "version": "1.2.0" }),
@@ -177,16 +269,51 @@ async fn describe_policy_includes_the_description_reference_and_rule_data() {
     assert!(content.contains("must be encrypted"), "{content}");
     assert!(content.contains("example.invalid"), "{content}");
     assert!(content.contains("min_key_bits"), "{content}");
+    assert!(
+        content.contains("stable"),
+        "say where it was found: {content}"
+    );
+    assert_eq!(
+        result.requested_paths,
+        vec![DEFAULT_POLICY.to_string(), STABLE_POLICY.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn describe_policy_with_a_policy_environment_makes_one_lookup() {
+    let result = scenario("what does require-encryption do in default?")
+        .with_api_route(DEFAULT_POLICY, encryption(json!({})))
+        .with_script(script(
+            "describe_policy",
+            json!({
+                "policy_environment": "default",
+                "policy_name": "require-encryption",
+                "version": "1.2.0"
+            }),
+        ))
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    assert_eq!(result.requested_paths, vec![DEFAULT_POLICY.to_string()]);
 }
 
 #[tokio::test]
 async fn describe_policy_truncates_very_large_rule_data() {
     let big = json!({ "blob": "x".repeat(10_000), "tail": "TAIL-MARKER" });
     let result = scenario("what does require-encryption do?")
-        .with_api_route(POLICY, encryption(big))
+        .with_api_route(DEFAULT_POLICY, encryption(big))
         .with_script(script(
             "describe_policy",
-            json!({ "policy_name": "require-encryption", "version": "1.2.0" }),
+            json!({
+                "policy_environment": "default",
+                "policy_name": "require-encryption",
+                "version": "1.2.0"
+            }),
         ))
         .run()
         .await;
@@ -322,7 +449,7 @@ async fn list_providers_caps_the_list_and_says_how_many_were_left_out() {
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert_eq!(content.matches("- **prov-").count(), 50, "{content}");
     assert!(
-        content.contains("60"),
+        content.contains("of 60"),
         "the total should be reported: {content}"
     );
 }

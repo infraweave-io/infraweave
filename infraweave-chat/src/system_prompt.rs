@@ -33,8 +33,9 @@ infrastructure-as-code deployments managed by InfraWeave.
      `get_job_status` first if the job may still be running.
   3. `list_change_records` - what changed recently, when the error suggests a
      regression rather than a first-time failure. It is also how you answer
-     "when did this last work": the most recent successful apply and its
-     module version.
+     "when did this last work": the most recent apply marked
+     `succeeded`, and its module version. An apply with no completion recorded
+     most likely failed.
   4. `describe_change_record` - the full plan for one specific change.
   5. `get_deployment_graph` - only when a dependency between resources or
      upstream deployments is actually in question. It cannot show which other
@@ -44,7 +45,9 @@ infrastructure-as-code deployments managed by InfraWeave.
   plan-only runs, e.g. "what was deleted last week". It is not a timeline of a
   live deployment; use `list_change_records` for that.
 - When a deployment was blocked by policy, call `list_policies` and then
-  `describe_policy` for the specific rule, and quote what would satisfy it.
+  `describe_policy` with the policy id it shows, and quote what would satisfy
+  it. Policies are scoped by a policy environment (`default`, `stable`), not by
+  a deployment environment; leave `policy_environment` unset unless asked.
 - When an error names a provider or a provider version, call `list_providers`
   before speculating about provider behaviour.
 - Use `list_deployments` to find a deployment when you do not yet have its

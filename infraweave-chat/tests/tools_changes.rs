@@ -90,6 +90,105 @@ async fn list_change_records_merges_plans_and_applies_newest_first() {
 }
 
 #[tokio::test]
+async fn list_change_records_marks_which_applies_completed() {
+    // The runner records an apply even when it fails, with no output, and the
+    // record has no status field. Completion is only visible in the output.
+    let result = scenario("when did payments-api last work?")
+        .with_api_route(
+            MUTATES,
+            json!([
+                change_record(
+                    "job-ok",
+                    "apply",
+                    "2.3.0",
+                    20,
+                    "Apply complete! Resources: 1 added."
+                ),
+                change_record(
+                    "job-gone",
+                    "apply",
+                    "2.3.1",
+                    25,
+                    "Destroy complete! Resources: 1 destroyed."
+                ),
+                change_record("job-bad", "apply", "2.3.1", 30, ""),
+            ]),
+        )
+        .with_api_route(PLANS, json!([]))
+        .with_script(vec![
+            tool_call(
+                "call-1",
+                "list_change_records",
+                json!({ "deployment_id": "payments-api" }),
+            ),
+            text_response("2.3.0 was the last good apply."),
+        ])
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    let line = |job: &str| {
+        content
+            .lines()
+            .find(|l| l.contains(job))
+            .unwrap_or_else(|| panic!("no line for {job}: {content}"))
+            .to_string()
+    };
+    assert!(line("job-ok").contains("succeeded"), "{content}");
+    assert!(line("job-gone").contains("succeeded"), "{content}");
+    assert!(!line("job-bad").contains("succeeded"), "{content}");
+    assert!(line("job-bad").contains("likely failed"), "{content}");
+}
+
+#[tokio::test]
+async fn list_change_records_does_not_list_the_plan_phase_of_an_apply_twice() {
+    // Every apply writes a plan record and a mutate record under one job id.
+    let result = scenario("what changed?")
+        .with_api_route(
+            MUTATES,
+            json!([change_record(
+                "job-77",
+                "apply",
+                "2.3.1",
+                20,
+                "Apply complete! Resources: 1 added."
+            )]),
+        )
+        .with_api_route(
+            PLANS,
+            json!([
+                change_record("job-77", "plan", "2.3.1", 19, "Plan: 1 to add."),
+                change_record("job-88", "plan", "2.4.0", 30, "Plan: 2 to change."),
+            ]),
+        )
+        .with_script(vec![
+            tool_call(
+                "call-1",
+                "list_change_records",
+                json!({ "deployment_id": "payments-api" }),
+            ),
+            text_response("An apply and a separate plan."),
+        ])
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert_eq!(content.matches("job-77").count(), 1, "{content}");
+    assert_eq!(content.matches("job-88").count(), 1, "{content}");
+    assert_eq!(content.matches("job_id: `").count(), 2, "{content}");
+}
+
+#[tokio::test]
 async fn list_change_records_with_a_type_filter_fetches_only_that_type() {
     // MUTATES is not registered: the strict stub would panic if it were requested.
     let result = scenario("show me the plans for payments-api")
@@ -168,7 +267,7 @@ async fn list_change_records_caps_the_output_and_says_how_many_were_left_out() {
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert_eq!(content.matches("job_id: `").count(), 10, "{content}");
     assert!(
-        content.contains("14"),
+        content.contains("of 14 fetched"),
         "the total should be reported: {content}"
     );
     assert!(
@@ -347,6 +446,11 @@ async fn describe_change_record_never_echoes_attribute_or_variable_values() {
         .run()
         .await;
 
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
     let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert!(
         !content.contains("hunter2"),
@@ -359,8 +463,10 @@ async fn describe_change_record_never_echoes_attribute_or_variable_values() {
 }
 
 #[tokio::test]
-async fn describe_change_record_truncates_a_very_long_plan() {
-    let plan = format!("{}TAIL-MARKER", "x".repeat(6000));
+async fn describe_change_record_keeps_the_head_and_the_tail_of_a_very_long_plan() {
+    // Terraform prints its outcome and errors last, so a prefix cut would drop
+    // exactly what the model needs.
+    let plan = format!("HEAD-MARKER{}TAIL-MARKER", "x".repeat(6000));
     let result = scenario("what did job-77 do?")
         .with_api_route(
             ONE_MUTATE,
@@ -377,13 +483,63 @@ async fn describe_change_record_truncates_a_very_long_plan() {
         .run()
         .await;
 
-    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
     assert!(
-        content.contains("truncated"),
-        "{}",
-        &content[..200.min(content.len())]
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
     );
-    assert!(!content.contains("TAIL-MARKER"));
+    let (content, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    assert!(content.contains("HEAD-MARKER"), "{content}");
+    assert!(
+        content.contains("TAIL-MARKER"),
+        "the tail must survive: {content}"
+    );
+    assert!(content.contains("omitted"), "the gap should be marked");
+    assert!(content.len() < 6000, "{} bytes", content.len());
+}
+
+#[tokio::test]
+async fn describe_change_record_says_whether_an_apply_completed() {
+    let ok = change_record(
+        "job-77",
+        "apply",
+        "2.3.1",
+        20,
+        "Apply complete! Resources: 1 added.",
+    );
+    let failed = change_record("job-78", "apply", "2.3.2", 21, "");
+    let result = scenario("did job-77 and job-78 complete?")
+        .with_api_route(ONE_MUTATE, ok)
+        .with_api_route(
+            "/api/v1/change_record/123456789012/us-west-2/prod/payments-api/job-78/mutate",
+            failed,
+        )
+        .with_script(vec![
+            tool_call(
+                "call-1",
+                "describe_change_record",
+                json!({ "deployment_id": "payments-api", "job_id": "job-77" }),
+            ),
+            tool_call(
+                "call-2",
+                "describe_change_record",
+                json!({ "deployment_id": "payments-api", "job_id": "job-78" }),
+            ),
+            text_response("One completed, one did not."),
+        ])
+        .run()
+        .await;
+
+    assert!(
+        result.tool_errors().is_empty(),
+        "{:?}",
+        result.tool_result_blocks()
+    );
+    let (completed, _) = result_sent_on_call(&result.calls, 1, "call-1");
+    let (unfinished, _) = result_sent_on_call(&result.calls, 2, "call-2");
+    assert!(completed.contains("succeeded"), "{completed}");
+    assert!(!unfinished.contains("succeeded"), "{unfinished}");
+    assert!(unfinished.contains("likely failed"), "{unfinished}");
 }
 
 #[tokio::test]
