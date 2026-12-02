@@ -1,5 +1,5 @@
 use env_defs::DeploymentManifest;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::defs::{FileChange, GroupKey, GroupedFile, ManifestChange, ProcessedFiles};
 
@@ -50,7 +50,10 @@ fn extract_manifest_changes(file: &FileChange) -> Vec<ManifestChange> {
     changes
 }
 
-pub fn group_files_by_manifest(processed: ProcessedFiles) -> Vec<GroupedFile> {
+pub fn group_files_by_manifest(
+    processed: ProcessedFiles,
+    existing_group_keys: HashSet<GroupKey>,
+) -> Vec<GroupedFile> {
     let mut active_changes: HashMap<GroupKey, ManifestChange> = HashMap::new();
     for file in &processed.active_files {
         for change in extract_manifest_changes(file) {
@@ -144,7 +147,7 @@ pub fn group_files_by_manifest(processed: ProcessedFiles) -> Vec<GroupedFile> {
 
     // Anything left only in deleted_changes is a pure deletion - DELETE
     for (key, deleted_change) in deleted_changes.into_iter() {
-        if !active_changes.contains_key(&key) {
+        if !active_changes.contains_key(&key) && !existing_group_keys.contains(&key) {
             groups.push(GroupedFile {
                 key,
                 active: None,
@@ -161,7 +164,7 @@ pub fn group_files_by_manifest(processed: ProcessedFiles) -> Vec<GroupedFile> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     // Helper: standard YAML content for a minimal InfraWeave claim.
     fn valid_manifest(
@@ -206,7 +209,7 @@ spec:
             active_files: vec![active.clone()],
             deleted_files: vec![],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         assert_eq!(groups.len(), 1);
 
         let group = &groups[0];
@@ -238,7 +241,7 @@ spec:
             active_files: vec![],
             deleted_files: vec![deleted.clone()],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         assert_eq!(groups.len(), 1);
 
         let group = &groups[0];
@@ -277,7 +280,7 @@ spec:
             active_files: vec![active.clone()],
             deleted_files: vec![deleted.clone()],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // Only renamed files should be present.
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].active.is_none(), true);
@@ -318,7 +321,7 @@ spec:
             active_files: vec![active.clone()],
             deleted_files: vec![deleted.clone()],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
 
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].active.is_some(), true);
@@ -356,7 +359,7 @@ spec:
             active_files: vec![active.clone()],
             deleted_files: vec![deleted.clone()],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // We expect two separate groups now.
         assert_eq!(groups.len(), 2);
 
@@ -423,7 +426,7 @@ spec:
             deleted_files: vec![deleted.clone()],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // We expect three separate groups.
         assert_eq!(groups.len(), 3);
         // Verify each group's manifest identity.
@@ -454,7 +457,7 @@ spec:
             deleted_files: vec![],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // Expect no group to be created since YAML parsing fails.
         assert_eq!(groups.len(), 0);
     }
@@ -483,7 +486,7 @@ spec:
             deleted_files: vec![],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // Expect one group to be created since YAML parsing fails for the first document and succeeds for the second.
         assert_eq!(groups.len(), 1);
     }
@@ -520,7 +523,7 @@ spec:
             active_files: vec![active],
             deleted_files: vec![],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // Expect 2 groups: one for "doc1" and one for "doc2"
         assert_eq!(groups.len(), 2);
         let names: Vec<_> = groups.iter().map(|g| g.key.name.clone()).collect();
@@ -561,7 +564,7 @@ spec:
             active_files: vec![active],
             deleted_files: vec![deleted],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
 
         // Only renamed files should be present.
         assert_eq!(groups.len(), 2);
@@ -640,7 +643,7 @@ spec:
             active_files: vec![active],
             deleted_files: vec![deleted],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // For "doc1": content differs => upgrade => expect one group (active only)
         // For "doc2": pure rename => expect no group.
         assert_eq!(groups.len(), 1);
@@ -683,7 +686,7 @@ spec:
             active_files: vec![active],
             deleted_files: vec![deleted],
         };
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // For doc1: pure rename (active and deleted identical) => drop it.
         // For doc2: active only => one group.
         assert_eq!(groups.len(), 1);
@@ -719,7 +722,7 @@ spec:
             deleted_files: vec![],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // The invalid file should be skipped; only the valid manifest should be grouped.
         assert_eq!(groups.len(), 1);
         let group = &groups[0];
@@ -782,7 +785,7 @@ spec:
             deleted_files: vec![deleted_file],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
         // We expect two groups:
         //  - One group for the manifest "minimal2" found only in the deleted (before) state => should trigger a deletion.
         //  - One group for the manifest "minimal3" found only in the active (after) state => should trigger an apply.
@@ -841,7 +844,7 @@ spec:
             deleted_files: vec![deleted.clone()],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
 
         // Expected behavior: since the manifest content differs due to the region change,
         // we want to see the active file (with eu-central-1) and the deleted file (with us-west-2)
@@ -895,7 +898,7 @@ spec:
             deleted_files: vec![deleted.clone()],
         };
 
-        let groups = group_files_by_manifest(processed);
+        let groups = group_files_by_manifest(processed, HashSet::new());
 
         // Expected behavior: since the manifest content differs due to the region change,
         // we want to see both the active file (with eu-central-1) and the deleted file (with us-west-2)

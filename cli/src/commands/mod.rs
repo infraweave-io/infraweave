@@ -3,6 +3,8 @@ pub mod auth;
 pub mod claim;
 pub mod deployment;
 pub mod gitops;
+#[cfg(test)]
+mod gitops_test;
 pub mod mcp;
 pub mod module;
 pub mod policy;

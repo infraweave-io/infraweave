@@ -6,7 +6,7 @@ mod gitops;
 mod project;
 mod secret;
 
-pub use defs::{FileChange, ProcessedFiles};
+pub use defs::{FileChange, GroupKey, ProcessedFiles};
 pub use diff::get_diff;
 pub use git_utils::{get_changed_files, get_file_content};
 pub use github::{
