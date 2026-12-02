@@ -82,32 +82,38 @@ jobs:
 
       - name: Comment PR with preview link
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const runId = context.runId;
-            const repo = context.repo;
-            const artifactUrl = `https://github.com/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-            
-            const body = `## Documentation Preview
-            
-            The documentation has been built successfully!
-            
-            **Preview artifact:** Download from [workflow run](${artifactUrl})
-            
-            To view the preview:
-            1. Download the \`docs-preview\` artifact from the workflow run
-            2. Extract the zip file
-            3. Open \`index.html\` in your browser or serve it with \`python -m http.server\`
-            
-            _Note: The live site will be updated automatically when this PR is merged to main._`;
-            
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: repo.owner,
-              repo: repo.repo,
-              body: body
-            });
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # Sticky comment: update the previous preview comment instead of adding a new one per run
+          marker='<!-- docs-preview -->'
+          cat > preview-comment.md <<EOF
+          ${marker}
+          ## Documentation Preview
+
+          The documentation has been built successfully!
+
+          **Preview artifact:** Download from [workflow run](${RUN_URL})
+
+          To view the preview:
+          1. Download the \`docs-preview\` artifact from the workflow run
+          2. Extract the zip file
+          3. Open \`index.html\` in your browser or serve it with \`python -m http.server\`
+
+          _Note: The live site is updated on the next release._
+          EOF
+
+          comment_id=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" \
+            | head -n1)
+
+          if [ -n "${comment_id}" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" -F body=@preview-comment.md
+          else
+            gh pr comment "${PR}" --repo "${GITHUB_REPOSITORY}" --body-file preview-comment.md
+          fi
 
   deploy-docs:
     needs: build-docs
