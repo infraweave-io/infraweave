@@ -13,6 +13,7 @@ pub async fn run_claim_file(
     store_files: bool,
     destroy: bool,
     follow: bool,
+    extra_flags: Vec<String>,
 ) -> Result<(), anyhow::Error> {
     // Read claim yaml file:
     let file_content = std::fs::read_to_string(claim).expect("Failed to read claim file");
@@ -36,11 +37,12 @@ pub async fn run_claim_file(
     let mut run_errors: Vec<(String, anyhow::Error)> = Vec::new();
 
     for yaml in claims.iter() {
-        let flags = if destroy {
+        let mut flags = if destroy {
             vec!["-destroy".to_string()]
         } else {
             vec![]
         };
+        flags.extend(extra_flags.clone());
         let deployment_manifest: DeploymentManifest = serde_yaml::from_value(yaml.clone())?;
         let region = &deployment_manifest.spec.region;
         let (job_id, deployment_id) = match run_claim(

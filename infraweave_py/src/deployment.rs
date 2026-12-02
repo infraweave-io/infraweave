@@ -719,6 +719,7 @@ async fn run_job(
                 &deployment.namespace,
                 ExtraData::None,
                 None,
+                vec![],
             )
             .await
         }

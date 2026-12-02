@@ -334,6 +334,7 @@ pub async fn destroy_infra(
     environment: &str,
     extra_data: ExtraData,
     override_version: Option<&str>,
+    flags: Vec<String>,
 ) -> Result<String, anyhow::Error> {
     let name = "".to_string();
 
@@ -389,7 +390,7 @@ pub async fn destroy_infra(
 
     let payload = ApiInfraPayload {
         command: command.clone(),
-        flags: vec![],
+        flags: flags.clone(),
         module: module.clone().to_lowercase(),
         module_version: module_version.clone(),
         module_type: deployment.module_type.clone(),

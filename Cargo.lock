@@ -2436,6 +2436,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "hcl-rs",
+ "log",
  "pretty_assertions",
  "serde",
  "serde_json",

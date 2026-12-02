@@ -4,7 +4,35 @@ use cli::{
     resolve_environment_id_for_new_deployment,
 };
 use env_common::interface::initialize_project_id_and_region;
+use env_defs::validate_flags;
 use env_utils::setup_logging;
+
+/// Build extra terraform flags from CLI arguments
+fn build_extra_flags(
+    no_refresh: bool,
+    targets: &[String],
+    replaces: &[String],
+    parallelism: Option<usize>,
+) -> Vec<String> {
+    let mut flags = Vec::new();
+    if no_refresh {
+        flags.push("-refresh=false".to_string());
+    }
+    for t in targets {
+        flags.push(format!("-target={}", t));
+    }
+    for r in replaces {
+        flags.push(format!("-replace={}", r));
+    }
+    if let Some(p) = parallelism {
+        flags.push(format!("-parallelism={}", p));
+    }
+    if let Err(e) = validate_flags(&flags) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+    flags
+}
 
 /// Get the default branch from the remote repository
 fn get_default_branch() -> String {
@@ -83,6 +111,18 @@ enum Commands {
         /// Flag to plan a destroy operation
         #[arg(long)]
         destroy: bool,
+        /// Disable Terraform refresh during plan (equivalent to -refresh=false)
+        #[arg(long)]
+        no_refresh: bool,
+        /// Target specific resources (can be specified multiple times, e.g. --target aws_instance.foo)
+        #[arg(long)]
+        target: Vec<String>,
+        /// Force replacement of specific resources (can be specified multiple times, e.g. --replace helm_release.istio)
+        #[arg(long)]
+        replace: Vec<String>,
+        /// Limit the number of concurrent operations (e.g. --parallelism 5)
+        #[arg(long)]
+        parallelism: Option<usize>,
     },
     /// Check drift of a deployment in a specific environment
     Driftcheck {
@@ -117,6 +157,18 @@ enum Commands {
         /// Do not stream progress; return immediately after the job is submitted
         #[arg(long)]
         no_follow: bool,
+        /// Disable Terraform refresh during apply (equivalent to -refresh=false)
+        #[arg(long)]
+        no_refresh: bool,
+        /// Target specific resources (can be specified multiple times, e.g. --target aws_instance.foo)
+        #[arg(long)]
+        target: Vec<String>,
+        /// Force replacement of specific resources (can be specified multiple times, e.g. --replace helm_release.istio)
+        #[arg(long)]
+        replace: Vec<String>,
+        /// Limit the number of concurrent operations (e.g. --parallelism 5)
+        #[arg(long)]
+        parallelism: Option<usize>,
     },
     /// Delete resources in cloud
     Destroy {
@@ -140,6 +192,15 @@ enum Commands {
         /// Do not stream progress; return immediately after the job is submitted
         #[arg(long)]
         no_follow: bool,
+        /// Disable Terraform refresh during destroy (equivalent to -refresh=false)
+        #[arg(long)]
+        no_refresh: bool,
+        /// Target specific resources (can be specified multiple times, e.g. --target aws_instance.foo)
+        #[arg(long)]
+        target: Vec<String>,
+        /// Limit the number of concurrent operations (e.g. --parallelism 5)
+        #[arg(long)]
+        parallelism: Option<usize>,
     },
     /// Get YAML claim from a deployment
     GetClaim {
@@ -876,10 +937,15 @@ async fn main() {
             project: _,
             store_files,
             destroy,
+            no_refresh,
+            target,
+            replace,
+            parallelism,
         } => {
             let environment_id = resolve_environment_id_for_new_deployment(environment_id).await;
             let env = get_environment(&environment_id);
-            commands::claim::handle_plan(&env, &claim, store_files, destroy).await;
+            let extra_flags = build_extra_flags(no_refresh, &target, &replace, parallelism);
+            commands::claim::handle_plan(&env, &claim, store_files, destroy, extra_flags).await;
         }
         Commands::Driftcheck {
             environment_id,
@@ -899,10 +965,15 @@ async fn main() {
             project: _,
             store_files,
             no_follow,
+            no_refresh,
+            target,
+            replace,
+            parallelism,
         } => {
             let environment_id = resolve_environment_id_for_new_deployment(environment_id).await;
             let env = get_environment(&environment_id);
-            commands::claim::handle_apply(&env, &claim, store_files, !no_follow).await;
+            let extra_flags = build_extra_flags(no_refresh, &target, &replace, parallelism);
+            commands::claim::handle_apply(&env, &claim, store_files, !no_follow, extra_flags).await;
         }
         Commands::Destroy {
             environment_id,
@@ -912,16 +983,21 @@ async fn main() {
             version,
             store_files,
             no_follow,
+            no_refresh,
+            target,
+            parallelism,
         } => {
             let (environment_id, deployment_id) =
                 resolve_environment_and_deployment(environment_id, deployment_id).await;
             let env = get_environment(&environment_id);
+            let extra_flags = build_extra_flags(no_refresh, &target, &[], parallelism);
             commands::claim::handle_destroy(
                 &deployment_id,
                 &env,
                 version.as_deref(),
                 store_files,
                 !no_follow,
+                extra_flags,
             )
             .await;
         }

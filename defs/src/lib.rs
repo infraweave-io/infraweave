@@ -41,7 +41,10 @@ pub use gitprovider::{
     CheckRun, CheckRunOutput, ExtraData, GitHubCheckRun, Installation, JobDetails, Owner,
     Repository, User,
 };
-pub use infra::{ApiInfraPayload, ApiInfraPayloadWithVariables};
+pub use infra::{
+    filter_allowed_flags, is_allowed_flag, validate_flags, ApiInfraPayload,
+    ApiInfraPayloadWithVariables,
+};
 pub use infra_change_record::{get_change_record_identifier, InfraChangeRecord};
 pub use log::LogData;
 pub use module::{
