@@ -4,7 +4,6 @@
         "targets": [
             "linux-amd64-musl",
             "linux-arm64-musl",
-            "macos-amd64",
             "macos-arm64",
             "windows-amd64"
         ]

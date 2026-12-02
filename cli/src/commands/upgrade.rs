@@ -8,7 +8,7 @@ fn get_target_name() -> &'static str {
             _ => panic!("Unsupported architecture"),
         },
         "macos" => match std::env::consts::ARCH {
-            "x86_64" => "macos-amd64",
+            "x86_64" => panic!("Intel macOS builds are no longer published"),
             "aarch64" => "macos-arm64",
             _ => panic!("Unsupported architecture"),
         },
