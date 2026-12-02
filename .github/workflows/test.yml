@@ -44,12 +44,20 @@ jobs:
         if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
         uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
         with:
-          shared-key: "test"
-          save-if: false
+          shared-key: "lint"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
+      # -q: this workflow sets CARGO_TERM_VERBOSE, which would print every compiler call.
       - name: Run clippy
         if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
-        run: bash .github/scripts/lint_clippy-2-md.sh ALL
+        run: cargo clippy --locked --workspace -q --no-deps --all-targets
+
+      # The workspace run turns on env_azure/test-mode, because integration-tests
+      # asks for it. Check env_azure again with its own features, so that clippy
+      # also checks the production code path.
+      - name: Run clippy on env_azure without test-mode
+        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
+        run: cargo clippy --locked -p env_azure -q --no-deps --all-targets
 
   build-tests:
     runs-on: ubuntu-latest
