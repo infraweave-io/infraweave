@@ -137,11 +137,15 @@ jobs:
           rm -f Cargo.toml.bak
           cargo update --workspace --offline
 
+      # Windows/macOS build on the host into the same target dir as binaries.yml,
+      # so restore its deps-* cache instead of saving another one. The CARGO_* env
+      # above must match binaries.yml, as rust-cache hashes it into the key.
+      # Linux builds in a manylinux container, so it keeps its own cache.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
         with:
-          shared-key: "wheels-${{ matrix.rust_target }}"
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          shared-key: ${{ matrix.runner == 'ubuntu-latest' && format('wheels-{0}', matrix.rust_target) || format('deps-{0}', matrix.rust_target) }}
+          save-if: ${{ matrix.runner == 'ubuntu-latest' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       
       - name: Update pyproject.toml
         shell: bash
