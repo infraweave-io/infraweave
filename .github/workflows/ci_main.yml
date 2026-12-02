@@ -38,6 +38,8 @@ jobs:
       id-token: write
       pull-requests: write
     uses: ./.github/workflows/docs.yml
+    with:
+      publish: ${{ github.ref == 'refs/heads/main' && inputs.mode == 'release' }}
 
   merge-gate:
     name: Ok to Auto-merge

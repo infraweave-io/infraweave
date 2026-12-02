@@ -5,18 +5,19 @@ name: Build & Deploy Documentation
 on:
   workflow_call:
     secrets: {}
+    inputs:
+      publish:
+        description: "Deploy the built site to GitHub Pages"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-docs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
       pull-requests: write
-    concurrency:
-      group: "pages"
-      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -66,14 +67,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload docs as Pages artifact
-        if: github.ref == 'refs/heads/main'
+        if: inputs.publish
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
-
-      - name: Deploy to GitHub Pages
-        if: github.ref == 'refs/heads/main'
-        uses: actions/deploy-pages@v4
 
       - name: Upload preview artifact
         if: github.event_name == 'pull_request'
@@ -111,3 +108,21 @@ jobs:
               repo: repo.repo,
               body: body
             });
+
+  deploy-docs:
+    needs: build-docs
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
