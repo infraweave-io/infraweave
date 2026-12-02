@@ -105,8 +105,6 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
 | **image_mirror_setup-matrix.sh** | Builds image-mirror matrix from default + JSON in `DOCKER_IMAGE_MIRROR`. |
-| **lint_clippy-2-md.sh** | Runs `cargo clippy` (all crates or one), converts output to markdown for GITHUB_STEP_SUMMARY. |
-| **jq-to-markdown.jq** | jq script used for formatting. |
 
 Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`).
 
