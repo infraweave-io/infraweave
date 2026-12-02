@@ -44,12 +44,21 @@ impl TfInputResolver {
             )),
             serde_yaml::Value::Mapping(map) => Ok(Expression::Object(hcl::Object::from_iter(
                 map.iter().map(|(key, val)| {
-                    (
-                        hcl::ObjectKey::Identifier(
-                            Identifier::new(key.as_str().unwrap().to_string()).unwrap(),
-                        ),
-                        self.resolve(val.clone()).unwrap(),
-                    )
+                    let key_str = key.as_str().unwrap().to_string();
+                    // Choose the appropriate ObjectKey type based on whether the key is a valid HCL identifier.
+                    // - ObjectKey::Identifier produces idiomatic Terraform: `valid_key = "value"`
+                    // - ObjectKey::Expression produces quoted keys: `"valid_key" = "value"`
+                    // Both are functionally equivalent, but unquoted is preferred for readability and follows
+                    // Terraform conventions. Only use quoted keys when necessary (e.g., "/launcher", "key.with.dots").
+                    let object_key = match Identifier::new(key_str.clone()) {
+                        Ok(identifier) => hcl::ObjectKey::Identifier(identifier),
+                        Err(_) => {
+                            // If the key is not a valid HCL identifier (e.g., contains /, ., :),
+                            // use ObjectKey::Expression with a quoted string instead
+                            hcl::ObjectKey::Expression(Expression::String(key_str))
+                        }
+                    };
+                    (object_key, self.resolve(val.clone()).unwrap())
                 }),
             ))),
             serde_yaml::Value::Tagged(tagged) => self.resolve(tagged.value),
@@ -477,5 +486,227 @@ mod tests {
             .map(|input|tf_input_resolver.resolve(serde_yaml::Value::String(input.clone())))
             .all(|result| matches!(result, Err(err) if matches!(err, ModuleError::InvalidReference(_, _))))
         )
+    }
+
+    #[test]
+    fn complex_nested_structure_with_multiple_stack_variables() {
+        // Simulates a complex manifest structure with:
+        // - Nested mappings (e.g., an "endpoints" or "routes" object with multiple keys)
+        // - Multiple Stack::variables references in single strings
+        // - Mix of Stack variables, module outputs, and plain values
+        //
+        // Note: HCL identifiers must follow specific naming rules. According to the HCL spec,
+        // identifiers can only contain letters, digits, underscores (_), and hyphens (-).
+        // They cannot contain special characters like slashes (/), dots (.), or colons (:).
+        // When YAML keys contain these characters (like "/api/v1"), the resolver automatically
+        // uses ObjectKey::Expression with a quoted string instead of ObjectKey::Identifier,
+        // which produces valid HCL: `"/api/v1" = "value"` instead of invalid `/api/v1 = "value"`
+
+        let tf_input_resolver = TfInputResolver::new(
+            vec![
+                String::from("stack__region"),
+                String::from("stack__environment"),
+                String::from("stack__project_name"),
+                String::from("stack__tenant_id"),
+            ],
+            vec![
+                String::from("network__vpc_id"),
+                String::from("network__private_subnet_ids"),
+            ],
+        );
+
+        // Create the nested endpoints structure with keys that aren't valid HCL identifiers
+        let routes_mapping = serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter(vec![
+            (
+                serde_yaml::Value::String("/api/v1".to_string()),
+                serde_yaml::Value::String(
+                    "{{Stack::variables::projectName}}-api.{{ Stack::variables::region }}-{{ Stack::variables::environment }}.example.com".to_string(),
+                ),
+            ),
+            (
+                serde_yaml::Value::String("/api/v2".to_string()),
+                serde_yaml::Value::String(
+                    "{{Stack::variables::projectName}}-api.{{ Stack::variables::region }}-{{ Stack::variables::environment }}.example.com".to_string(),
+                ),
+            ),
+        ]));
+
+        let full_structure = serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter(vec![
+            (
+                serde_yaml::Value::String("name".to_string()),
+                serde_yaml::Value::String("{{Stack::variables::projectName}}-service".to_string()),
+            ),
+            (
+                serde_yaml::Value::String("vpcId".to_string()),
+                serde_yaml::Value::String("{{ Network::network::vpcId }}".to_string()),
+            ),
+            (
+                serde_yaml::Value::String("privateSubnetIds".to_string()),
+                serde_yaml::Value::String("{{ Network::network::privateSubnetIds }}".to_string()),
+            ),
+            (
+                serde_yaml::Value::String("tenantId".to_string()),
+                serde_yaml::Value::String("{{ Stack::variables::tenantId }}".to_string()),
+            ),
+            (
+                serde_yaml::Value::String("routes".to_string()),
+                routes_mapping,
+            ),
+            (
+                serde_yaml::Value::String("instanceCount".to_string()),
+                serde_yaml::Value::Number(serde_yaml::Number::from(3)),
+            ),
+        ]));
+
+        let expr = tf_input_resolver.resolve(full_structure);
+
+        assert!(expr.is_ok(), "Didn't return a result");
+
+        if let Expression::Object(root_map) = expr.unwrap() {
+            // Check the name field with Stack variable interpolation
+            if let Expression::TemplateExpr(template_expr) = root_map
+                .get(&hcl::ObjectKey::Identifier(
+                    Identifier::new("name").unwrap(),
+                ))
+                .unwrap()
+            {
+                assert_eq!(
+                    hcl::format::to_string(template_expr.as_ref()).unwrap(),
+                    "\"${var.stack__project_name}-service\""
+                );
+            } else {
+                assert!(false, "name field didn't return a TemplateExpr");
+            }
+
+            // Check the vpcId field with module reference
+            if let Expression::Traversal(traversal) = root_map
+                .get(&hcl::ObjectKey::Identifier(
+                    Identifier::new("vpcId").unwrap(),
+                ))
+                .unwrap()
+            {
+                assert_eq!(
+                    hcl::format::to_string(traversal.as_ref()).unwrap(),
+                    "module.network.vpc_id"
+                );
+            } else {
+                assert!(false, "vpcId field didn't return a Traversal");
+            }
+
+            // Check the privateSubnetIds field
+            if let Expression::Traversal(traversal) = root_map
+                .get(&hcl::ObjectKey::Identifier(
+                    Identifier::new("privateSubnetIds").unwrap(),
+                ))
+                .unwrap()
+            {
+                assert_eq!(
+                    hcl::format::to_string(traversal.as_ref()).unwrap(),
+                    "module.network.private_subnet_ids"
+                );
+            } else {
+                assert!(false, "privateSubnetIds field didn't return a Traversal");
+            }
+
+            // Check the tenantId field with direct Stack variable
+            if let Expression::Traversal(traversal) = root_map
+                .get(&hcl::ObjectKey::Identifier(
+                    Identifier::new("tenantId").unwrap(),
+                ))
+                .unwrap()
+            {
+                assert_eq!(
+                    hcl::format::to_string(traversal.as_ref()).unwrap(),
+                    "var.stack__tenant_id"
+                );
+            } else {
+                assert!(false, "tenantId field didn't return a Traversal");
+            }
+
+            // Check the routes nested object with multiple Stack variables in each value
+            if let Expression::Object(routes_map) = root_map
+                .get(&hcl::ObjectKey::Identifier(
+                    Identifier::new("routes").unwrap(),
+                ))
+                .unwrap()
+            {
+                // Check /api/v1 route (key with slash - not a valid identifier)
+                if let Expression::TemplateExpr(template_expr) = routes_map
+                    .get(&hcl::ObjectKey::Expression(Expression::String(
+                        "/api/v1".to_string(),
+                    )))
+                    .unwrap()
+                {
+                    let result = hcl::format::to_string(template_expr.as_ref()).unwrap();
+                    assert_eq!(
+                        result,
+                        "\"${var.stack__project_name}-api.${var.stack__region}-${var.stack__environment}.example.com\""
+                    );
+                } else {
+                    assert!(false, "/api/v1 route didn't return a TemplateExpr");
+                }
+
+                // Check /api/v2 route
+                if let Expression::TemplateExpr(template_expr) = routes_map
+                    .get(&hcl::ObjectKey::Expression(Expression::String(
+                        "/api/v2".to_string(),
+                    )))
+                    .unwrap()
+                {
+                    let result = hcl::format::to_string(template_expr.as_ref()).unwrap();
+                    assert_eq!(
+                        result,
+                        "\"${var.stack__project_name}-api.${var.stack__region}-${var.stack__environment}.example.com\""
+                    );
+                } else {
+                    assert!(false, "/api/v2 route didn't return a TemplateExpr");
+                }
+            } else {
+                assert!(false, "routes field didn't return an Object");
+            }
+
+            // Check the instanceCount number field
+            if let Expression::Number(num) = root_map
+                .get(&hcl::ObjectKey::Identifier(
+                    Identifier::new("instanceCount").unwrap(),
+                ))
+                .unwrap()
+            {
+                assert_eq!(hcl::format::to_string(num).unwrap(), "3");
+            } else {
+                assert!(false, "instanceCount field didn't return a Number");
+            }
+        } else {
+            assert!(false, "Didn't return Expression::Object for root structure");
+        }
+    }
+
+    #[test]
+    fn test_hcl_output_with_slash_keys() {
+        // This test demonstrates that keys with slashes (/) work correctly
+        // in the resulting HCL by using ObjectKey::Expression instead of ObjectKey::Identifier
+        let tf_input_resolver =
+            TfInputResolver::new(vec![String::from("stack__region")], Vec::with_capacity(0));
+
+        let endpoints_mapping = serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter(vec![(
+            serde_yaml::Value::String("/api/health".to_string()),
+            serde_yaml::Value::String("{{Stack::variables::region}}-healthcheck".to_string()),
+        )]));
+
+        let expr = tf_input_resolver.resolve(endpoints_mapping).unwrap();
+        let hcl_output = hcl::format::to_string(&expr).unwrap();
+        println!("HCL Output:\n{}", hcl_output);
+
+        // The HCL output should have "/api/health" as a quoted key
+        assert!(
+            hcl_output.contains("\"/api/health\""),
+            "Expected HCL output to contain quoted key \"/api/health\", got: {}",
+            hcl_output
+        );
+        assert!(
+            hcl_output.contains("${var.stack__region}"),
+            "Expected HCL output to contain variable reference, got: {}",
+            hcl_output
+        );
     }
 }
