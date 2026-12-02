@@ -125,20 +125,19 @@ pub async fn handle_list(track: &str) {
     }
 }
 
-pub async fn handle_get(module: &str, version: &str) {
-    let track = "dev";
+pub async fn handle_get(module: &str, version: &str, track: &str) {
     let module = exit_on_none(
         exit_on_err(fetch_module_version(track, module, version).await),
         "Module not found",
     );
     println!(
-        "Module: {}",
+        "{}",
         serde_json::to_string_pretty(&module).unwrap_or_else(|_| "Failed to serialize".to_string())
     );
     if module.deprecated {
-        println!("\n⚠️  WARNING: This module version is DEPRECATED");
+        eprintln!("\n⚠️  WARNING: This module version is DEPRECATED");
         if let Some(msg) = &module.deprecated_message {
-            println!("   Reason: {}", msg);
+            eprintln!("   Reason: {}", msg);
         }
     }
 }

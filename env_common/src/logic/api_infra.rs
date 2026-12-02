@@ -374,12 +374,12 @@ pub async fn destroy_infra(
     let annotations: serde_json::Value = serde_json::from_str("{}").unwrap();
     let dependencies = deployment.dependencies;
 
-    let module_version = match override_version {
-        Some(override_version) => {
-            verify_module_version(handler, &module, override_version).await?;
-            override_version.to_string()
-        }
-        None => deployment.module_version.clone(),
+    let (module_version, module_track) = match override_version {
+        Some(override_version) => verify_module_version(handler, &module, override_version).await?,
+        None => (
+            deployment.module_version.clone(),
+            deployment.module_track.clone(),
+        ),
     };
 
     info!("Tearing down deployment: {}", deployment_id);
@@ -392,9 +392,9 @@ pub async fn destroy_infra(
         command: command.clone(),
         flags: flags.clone(),
         module: module.clone().to_lowercase(),
-        module_version: module_version.clone(),
+        module_version: module_version,
         module_type: deployment.module_type.clone(),
-        module_track: deployment.module_track.clone(),
+        module_track: module_track,
         name: name.clone(),
         environment: environment.clone(),
         deployment_id: deployment_id.to_string(),
@@ -421,7 +421,7 @@ async fn verify_module_version(
     handler: &GenericCloudHandler,
     module: &str,
     module_version: &str,
-) -> Result<(), anyhow::Error> {
+) -> Result<(String, String), anyhow::Error> {
     info!("Verifying that version override exists: {}", module_version);
     let module_version_track = get_version_track(module_version)
         .map_err(|e| anyhow::anyhow!("Failed to get track from version: {}", e))?;
@@ -435,13 +435,13 @@ async fn verify_module_version(
                     e
                 )
             })?;
-        Ok(())
+        Ok((module_version.to_string(), module_version_track.to_string()))
     } else {
         match handler
             .get_module_version(module, &module_version_track, module_version)
             .await
         {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(_)) => Ok((module_version.to_string(), module_version_track.to_string())),
             Ok(None) => Err(anyhow::anyhow!(
                 "Module version {} does not exist",
                 module_version

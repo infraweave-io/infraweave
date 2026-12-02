@@ -127,17 +127,16 @@ pub async fn handle_list(track: &str) {
     }
 }
 
-pub async fn handle_get(stack: &str, version: &str) {
-    let track = "dev";
+pub async fn handle_get(stack: &str, version: &str, track: &str) {
     let stack = exit_on_none(
         exit_on_err(fetch_stack_version(track, stack, version).await),
         "Stack not found",
     );
-    println!("Stack: {}", serde_json::to_string_pretty(&stack).unwrap());
+    println!("{}", serde_json::to_string_pretty(&stack).unwrap());
     if stack.deprecated {
-        println!("\n⚠️  WARNING: This stack version is DEPRECATED");
+        eprintln!("\n⚠️  WARNING: This stack version is DEPRECATED");
         if let Some(msg) = &stack.deprecated_message {
-            println!("   Reason: {}", msg);
+            eprintln!("   Reason: {}", msg);
         }
     }
 }
