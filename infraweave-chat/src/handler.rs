@@ -66,7 +66,7 @@ pub async fn chat(
 
     let api = match ApiClient::new(&state.api_endpoint, token) {
         Ok(c) => c,
-        Err(e) => return sse_error(format!("could not build API client: {e}")),
+        Err(e) => return sse_error(format!("could not build API client: {e}")).into_response(),
     };
 
     let mut tool_ctx = ToolContext::new(api);
@@ -120,7 +120,9 @@ pub async fn chat(
         agent::run(llm.as_ref(), tool_ctx, tools.as_ref(), req, tx).await;
     });
 
-    Sse::new(EventStream { rx }).keep_alive(KeepAlive::default())
+    Sse::new(EventStream { rx })
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 pub async fn not_found(method: Method, uri: Uri) -> impl IntoResponse {
