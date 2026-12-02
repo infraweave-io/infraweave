@@ -1558,7 +1558,16 @@ impl App {
 
             if let Some(detail) = deployment_detail {
                 // Get the module details
-                let module = if is_http_mode_enabled() {
+                let module = if is_http_mode_enabled() && detail.module_type == "stack" {
+                    http_client::http_get_stack_version(
+                        &detail.module_track,
+                        &detail.module,
+                        &detail.module_version,
+                    )
+                    .await
+                    .map(Some)
+                    .unwrap_or(None)
+                } else if is_http_mode_enabled() {
                     http_client::http_get_module_version(
                         &detail.module_track,
                         &detail.module,
@@ -1567,6 +1576,14 @@ impl App {
                     .await
                     .map(Some)
                     .unwrap_or(None)
+                } else if detail.module_type == "stack" {
+                    handler
+                        .get_stack_version(
+                            &detail.module,
+                            &detail.module_track,
+                            &detail.module_version,
+                        )
+                        .await?
                 } else {
                     handler
                         .get_module_version(
