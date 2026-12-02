@@ -29,6 +29,16 @@ jobs:
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
 
+  docs:
+    name: Docs
+    needs: run-ci
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/docs.yml
+
   merge-gate:
     name: Ok to Auto-merge
     if: always()

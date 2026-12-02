@@ -1,29 +1,22 @@
 name: Build & Deploy Documentation
 
+# Called from ci_main.yml after CI; consumes the CLI binary and Python wheel
+# built there instead of compiling Rust (and keeping a separate cache) here.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-permissions:
-  contents: write
-  pages: write
-  id-token: write
-  pull-requests: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
-env:
-  # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
-  CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: always
+  workflow_call:
+    secrets: {}
 
 jobs:
   build-docs:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      pull-requests: write
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,21 +28,17 @@ jobs:
         with:
           python-version: 3.12
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          rustc -vV
-
-      - name: Check Cargo.lock up to date
-        run: cargo update --workspace --locked --quiet
-      
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+      - name: Download CLI binary
+        uses: actions/download-artifact@v4
         with:
-          shared-key: "docs"
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          name: binaries-linux-amd64-musl
+          path: bin
+
+      - name: Download Python wheels
+        uses: actions/download-artifact@v4
+        with:
+          name: wheels-maturin-action-linux-amd64
+          path: wheels
 
       - name: Create virtual environment
         run: python -m venv .venv
@@ -58,22 +47,14 @@ jobs:
         run: |
           source .venv/bin/activate
           pip install --upgrade pip
-          pip install maturin==1.7.5 mkdocs-material griffe
+          pip install mkdocs-material griffe
           pip install -e .
-
-      - name: Build & install the extension
-        run: |
-          source .venv/bin/activate
-          cd infraweave_py
-          maturin develop --release
-        env:
-          PROVIDER: none
-          PDOC_BUILD: "1"
+          pip install --no-index --find-links wheels infraweave
 
       - name: Generate CLI documentation
         run: |
-          cargo build --bin cli --release
-          PROVIDER=none ./target/release/cli generate-docs > docs/cli-reference.md
+          chmod +x bin/cli-linux-amd64-musl
+          PROVIDER=none ./bin/cli-linux-amd64-musl generate-docs > docs/cli-reference.md
 
       - name: Build MkDocs site
         run: |
