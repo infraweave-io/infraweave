@@ -132,6 +132,9 @@ pub async fn resolve_environment_and_deployment(
     environment_id: Option<String>,
     deployment_id: Option<String>,
 ) -> (String, String) {
+    // deployment_id should be lowercased
+    let deployment_id = deployment_id.map(|id| id.to_lowercase());
+
     match (deployment_id, environment_id) {
         // Both provided - use them directly
         (Some(dep_id), Some(env_id)) => (env_id, dep_id),
@@ -152,7 +155,7 @@ pub async fn resolve_environment_and_deployment(
         (None, Some(env_id)) => {
             let env = get_environment(&env_id);
             let dep_id = match prompt_select_deployment(&env).await {
-                Ok(dep) => dep,
+                Ok(dep) => dep.to_lowercase(),
                 Err(e) => {
                     eprintln!("Error selecting deployment: {}", e);
                     std::process::exit(1);
@@ -172,7 +175,7 @@ pub async fn resolve_environment_and_deployment(
             };
             let env = get_environment(&env_id);
             let dep_id = match prompt_select_deployment(&env).await {
-                Ok(dep) => dep,
+                Ok(dep) => dep.to_lowercase(),
                 Err(e) => {
                     eprintln!("Error selecting deployment: {}", e);
                     std::process::exit(1);

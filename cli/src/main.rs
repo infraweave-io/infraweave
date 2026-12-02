@@ -265,7 +265,7 @@ rdspostgres      v1.0.0
     /// List information about specific version of a module
     #[command(after_help = r#"Example:
 ```
-$ infraweave module get s3bucket 0.1.4
+$ infraweave module get s3bucket dev 0.1.4
 Name: s3bucket
 Version: 0.1.4
 Track: dev
@@ -274,6 +274,8 @@ Created: 2025-10-15 14:30:00
     Get {
         /// Module name to get, e.g. s3bucket
         module: String,
+        /// Track to get from, e.g. dev, beta, stable
+        track: String,
         /// Version to get, e.g. 0.1.4
         version: String,
     },
@@ -372,7 +374,7 @@ networkstack      v0.2.5
     /// List information about specific version of a stack
     #[command(after_help = r#"Example:
 ```
-$ infraweave stack get bucketcollection 0.1.0
+$ infraweave stack get bucketcollection dev 0.1.0
 Name: bucketcollection
 Version: 0.1.0
 Track: dev
@@ -381,6 +383,8 @@ Created: 2025-10-15 14:30:00
     Get {
         /// Stack name to get, e.g. bucketcollection
         stack: String,
+        /// Track to get from, e.g. dev, beta, stable
+        track: String,
         /// Version to get, e.g. 0.1.0
         version: String,
     },
@@ -734,8 +738,12 @@ async fn main() {
             ModuleCommands::List { track } => {
                 commands::module::handle_list(&track).await;
             }
-            ModuleCommands::Get { module, version } => {
-                commands::module::handle_get(&module, &version).await;
+            ModuleCommands::Get {
+                module,
+                version,
+                track,
+            } => {
+                commands::module::handle_get(&module, &version, &track).await;
             }
             ModuleCommands::Versions { module, track } => {
                 commands::module::handle_versions(&module, &track).await;
@@ -769,8 +777,12 @@ async fn main() {
             StackCommands::List { track } => {
                 commands::stack::handle_list(&track).await;
             }
-            StackCommands::Get { stack, version } => {
-                commands::stack::handle_get(&stack, &version).await;
+            StackCommands::Get {
+                stack,
+                version,
+                track,
+            } => {
+                commands::stack::handle_get(&stack, &version, &track).await;
             }
             StackCommands::Versions { stack, track } => {
                 commands::stack::handle_versions(&stack, &track).await;
