@@ -10,8 +10,24 @@ use crate::run::run_claim_file;
 use crate::utils::current_region_handler;
 use crate::{follow_driftcheck, follow_execution, ClaimJobStruct};
 
-pub async fn handle_plan(environment: &str, claim: &str, store_files: bool, destroy: bool) {
-    match run_claim_file(environment, claim, "plan", store_files, destroy, true).await {
+pub async fn handle_plan(
+    environment: &str,
+    claim: &str,
+    store_files: bool,
+    destroy: bool,
+    extra_flags: Vec<String>,
+) {
+    match run_claim_file(
+        environment,
+        claim,
+        "plan",
+        store_files,
+        destroy,
+        true,
+        extra_flags,
+    )
+    .await
+    {
         Ok(_) => {}
         Err(e) => {
             eprintln!("Plan failed: {}", e);
@@ -87,8 +103,24 @@ pub async fn handle_driftcheck(deployment_id: &str, environment: &str, remediate
     }
 }
 
-pub async fn handle_apply(environment: &str, claim: &str, store_files: bool, follow: bool) {
-    match run_claim_file(environment, claim, "apply", store_files, false, follow).await {
+pub async fn handle_apply(
+    environment: &str,
+    claim: &str,
+    store_files: bool,
+    follow: bool,
+    extra_flags: Vec<String>,
+) {
+    match run_claim_file(
+        environment,
+        claim,
+        "apply",
+        store_files,
+        false,
+        follow,
+        extra_flags,
+    )
+    .await
+    {
         Ok(_) => {
             info!("Successfully applied claim");
         }
@@ -105,6 +137,7 @@ pub async fn handle_destroy(
     version: Option<&str>,
     store_files: bool,
     follow: bool,
+    extra_flags: Vec<String>,
 ) {
     let region_handler = current_region_handler().await;
 
@@ -168,6 +201,7 @@ pub async fn handle_destroy(
             environment,
             ExtraData::None,
             version,
+            extra_flags.clone(),
         )
         .await
         {

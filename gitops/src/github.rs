@@ -922,7 +922,7 @@ pub async fn handle_process_push_event(event: &Value) -> Result<Value, anyhow::E
                             // This is changed because destroy infra function takes the latest known claim with valid variables.
                             // Terrform can not destroy infra with a manifest that has the wrong variables.
                             if command == "destroy" {
-                                match destroy_infra(&handler, deployment_id.as_str(), environment.as_str(), extra_data.clone(), None).await
+                                match destroy_infra(&handler, deployment_id.as_str(), environment.as_str(), extra_data.clone(), None, vec![]).await
                                 {
                                     Ok(job_id) => {
                                         println!("Destroy job completed with job_id: {job_id}");

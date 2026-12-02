@@ -2,11 +2,12 @@ use env_common::logic::insert_infra_change_record;
 use env_common::DeploymentStatusHandler;
 use env_common::{interface::GenericCloudHandler, logic::upload_file_to_change_records};
 use env_defs::{
-    sanitize_resource_changes_from_plan, ApiInfraPayload, CloudProvider, DeploymentStatus,
-    InfraChangeRecord, TfLockProvider,
+    is_allowed_flag, sanitize_resource_changes_from_plan, validate_flags, ApiInfraPayload,
+    CloudProvider, DeploymentStatus, InfraChangeRecord, TfLockProvider,
 };
 use env_utils::{get_epoch, get_extra_environment_variables, get_provider_url_key, get_timestamp};
 use futures::stream::{self, StreamExt};
+use log::info;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -31,9 +32,6 @@ use crate::{post_webhook, run_generic_command, CommandResult};
 ))]
 pub async fn run_terraform_command(
     command: &str,
-    refresh_only: bool,
-    no_lock_flag: bool,
-    destroy_flag: bool,
     auto_approve_flag: bool,
     no_input_flag: bool,
     json_flag: bool,
@@ -44,6 +42,7 @@ pub async fn run_terraform_command(
     environment: &str,
     max_output_lines: usize,
     extra_environment_variables: Option<&std::collections::HashMap<String, String>>,
+    additional_args: &[String],
 ) -> Result<CommandResult, anyhow::Error> {
     let mut exec = tokio::process::Command::new("terraform");
     exec.arg(command)
@@ -59,10 +58,6 @@ pub async fn run_terraform_command(
         }
     }
 
-    if refresh_only {
-        exec.arg("-refresh-only");
-    }
-
     if no_input_flag {
         exec.arg("-input=false");
     }
@@ -71,28 +66,35 @@ pub async fn run_terraform_command(
         exec.arg("-auto-approve");
     }
 
-    if destroy_flag {
-        exec.arg("-destroy");
-    }
-
     if json_flag {
         exec.arg("-json");
-    }
-
-    if plan_in {
-        exec.arg("planfile");
     }
 
     if plan_out {
         exec.arg("-out=planfile");
     }
 
-    if no_lock_flag {
-        // Allow multiple plans to be run in parallel, without locking the state
-        exec.arg("-lock=false");
+    // Validate and apply additional args (e.g. -destroy, -refresh-only,
+    // -lock=false, -refresh=false, -target=..., -parallelism=N)
+    if let Err(e) = validate_flags(additional_args) {
+        return Err(anyhow!("{}", e));
+    }
+    for arg in additional_args {
+        exec.arg(arg);
     }
 
-    log::info!("Running terraform command: terraform {}", command);
+    // planfile must be last (positional argument)
+    if plan_in {
+        exec.arg("planfile");
+    }
+
+    // Log the full command with all flags
+    let args: Vec<String> = exec
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    info!("Running: terraform {}", args.join(" "));
 
     if init {
         GenericCloudHandler::default()
@@ -162,14 +164,12 @@ pub async fn terraform_init(
         false,
         false,
         false,
-        false,
-        false,
-        false,
         true,
         deployment_id,
         environment,
         50,
         None,
+        &[],
     )
     .await
     {
@@ -209,13 +209,11 @@ pub async fn terraform_validate(
         false,
         false,
         false,
-        false,
-        false,
-        false,
         deployment_id,
         environment,
         50,
         None,
+        &[],
     )
     .await
     {
@@ -257,13 +255,11 @@ pub async fn terraform_graph(
         false,
         false,
         false,
-        false,
-        false,
-        false,
         deployment_id,
         environment,
         usize::MAX,
         None,
+        &[],
     )
     .await
     {
@@ -324,15 +320,20 @@ pub async fn terraform_plan(
     let environment = &payload.environment;
 
     let command = &payload.command;
-    let refresh_only = payload.flags.iter().any(|e| e == "-refresh-only");
-    let destroy_flag = payload.flags.iter().any(|e| e == "-destroy");
-    let no_lock_flag = payload.flags.iter().any(|e| e == "-no-lock");
+
+    // Build full flags list: start with payload flags, add contextual flags.
+    // Plan is read-only and doesn't need to hold the state lock.
+    let mut all_flags = payload.flags.clone();
+    if command == "plan" && !all_flags.contains(&"-lock=false".to_string()) {
+        all_flags.push("-lock=false".to_string());
+    }
+    if command == "destroy" && !all_flags.contains(&"-destroy".to_string()) {
+        all_flags.push("-destroy".to_string());
+    }
+    let additional_args = filter_plan_flags(&all_flags);
 
     match run_terraform_command(
         "plan",
-        refresh_only,
-        no_lock_flag || command == "plan",
-        destroy_flag || command == "destroy",
         false,
         true,
         false,
@@ -343,6 +344,7 @@ pub async fn terraform_plan(
         environment,
         500,
         Some(&get_extra_environment_variables(payload)),
+        &additional_args,
     )
     .await
     {
@@ -388,9 +390,6 @@ pub async fn terraform_show(
         cmd,
         false,
         false,
-        false,
-        false,
-        false,
         true,
         false,
         use_planfile,
@@ -399,6 +398,7 @@ pub async fn terraform_show(
         environment,
         5000,
         None,
+        &[],
     )
     .await
     {
@@ -614,21 +614,25 @@ pub async fn terraform_apply_destroy<'a>(
 
     status_handler.set_command(cmd);
 
+    // When applying a saved planfile, only -parallelism is valid.
+    // Flags like -target, -destroy, -refresh-only are baked into the planfile.
+    let additional_args = filter_apply_flags(&payload.flags);
+
+    // Always use "apply" when applying a planfile, even for destroy.
+    // The -destroy flag is already encoded in the saved plan.
     match run_terraform_command(
-        cmd,
+        "apply",
         false,
+        true,
         false,
         false,
         true,
-        true,
-        false,
-        false,
-        false,
         false,
         deployment_id,
         environment,
         50,
         Some(&get_extra_environment_variables(payload)),
+        &additional_args,
     )
     .await
     {
@@ -688,9 +692,6 @@ pub async fn terraform_output(
         cmd,
         false,
         false,
-        false,
-        false,
-        false,
         true,
         false,
         false,
@@ -699,6 +700,7 @@ pub async fn terraform_output(
         environment,
         10000,
         None,
+        &[],
     )
     .await
     {
@@ -930,5 +932,193 @@ mod tests {
 
         assert_eq!(sanitized["resource_name"]["value"], "some-name-here");
         assert_eq!(sanitized["secret_password"]["value"], "(output sanitized)");
+    }
+}
+
+// ── Plan vs Apply flag partitioning ──────────────────────────────────────────
+// When using a saved planfile, `terraform apply planfile` only accepts
+// `-parallelism=N`.  All other flags (-target, -destroy, -refresh-only, etc.)
+// are baked into the planfile during `terraform plan -out=planfile`.
+
+/// Flags accepted by `terraform apply planfile`.
+const APPLY_PREFIXES: &[&str] = &["-parallelism="];
+
+fn is_apply_flag(flag: &str) -> bool {
+    APPLY_PREFIXES.iter().any(|prefix| flag.starts_with(prefix))
+}
+
+/// Return only flags that are valid for `terraform plan`.
+/// All allowlisted flags are valid during planning.
+pub fn filter_plan_flags(flags: &[String]) -> Vec<String> {
+    flags
+        .iter()
+        .filter(|f| {
+            let allowed = is_allowed_flag(f);
+            if !allowed {
+                eprintln!("Dropping flag not valid for plan: {}", f);
+            }
+            allowed
+        })
+        .cloned()
+        .collect()
+}
+
+/// Return only flags that are valid for `terraform apply planfile`.
+/// When applying a saved planfile, only `-parallelism=N` is accepted.
+/// Flags like `-target`, `-destroy`, `-refresh-only` are already encoded
+/// in the planfile and must NOT be passed again.
+pub fn filter_apply_flags(flags: &[String]) -> Vec<String> {
+    flags
+        .iter()
+        .filter(|f| {
+            let allowed = is_apply_flag(f);
+            if !allowed && is_allowed_flag(f) {
+                println!("Flag {} is encoded in planfile, not passing to apply", f);
+            } else if !allowed {
+                eprintln!("Dropping flag not valid for apply: {}", f);
+            }
+            allowed
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod flag_partition_tests {
+    use super::*;
+
+    #[test]
+    fn test_filter_plan_flags_passes_all_allowed() {
+        let flags = vec![
+            "-destroy".to_string(),
+            "-refresh-only".to_string(),
+            "-refresh=false".to_string(),
+            "-target=aws_s3_bucket.my_bucket".to_string(),
+            "-replace=helm_release.istio".to_string(),
+            "-parallelism=10".to_string(),
+            "-lock=false".to_string(),
+        ];
+        let plan = filter_plan_flags(&flags);
+        assert_eq!(plan.len(), 7, "plan should accept all allowlisted flags");
+        assert_eq!(plan, flags);
+    }
+
+    #[test]
+    fn test_filter_plan_flags_drops_unknown() {
+        let flags = vec![
+            "-target=module.foo".to_string(),
+            "-var=secret=hack".to_string(),
+        ];
+        let plan = filter_plan_flags(&flags);
+        assert_eq!(plan, vec!["-target=module.foo".to_string()]);
+    }
+
+    #[test]
+    fn test_filter_apply_flags_only_parallelism() {
+        let flags = vec![
+            "-destroy".to_string(),
+            "-refresh-only".to_string(),
+            "-refresh=false".to_string(),
+            "-target=aws_s3_bucket.my_bucket".to_string(),
+            "-replace=helm_release.istio".to_string(),
+            "-parallelism=10".to_string(),
+            "-lock=false".to_string(),
+        ];
+        let apply = filter_apply_flags(&flags);
+        assert_eq!(
+            apply,
+            vec!["-parallelism=10".to_string()],
+            "apply with planfile should only pass -parallelism"
+        );
+    }
+
+    #[test]
+    fn test_filter_apply_flags_empty_when_no_parallelism() {
+        let flags = vec![
+            "-destroy".to_string(),
+            "-target=module.foo".to_string(),
+            "-lock=false".to_string(),
+        ];
+        let apply = filter_apply_flags(&flags);
+        assert!(
+            apply.is_empty(),
+            "apply with planfile should have no flags when no parallelism is set"
+        );
+    }
+
+    #[test]
+    fn test_plan_apply_partition_is_consistent() {
+        let all_flags = vec![
+            "-destroy".to_string(),
+            "-refresh-only".to_string(),
+            "-refresh=false".to_string(),
+            "-target=module.vpc".to_string(),
+            "-replace=aws_eks_node_group.workers".to_string(),
+            "-parallelism=4".to_string(),
+            "-lock=false".to_string(),
+        ];
+
+        let plan = filter_plan_flags(&all_flags);
+        let apply = filter_apply_flags(&all_flags);
+
+        // All original flags should appear in plan
+        assert_eq!(plan.len(), all_flags.len());
+
+        // Only parallelism should appear in apply
+        assert_eq!(apply.len(), 1);
+        assert!(apply[0].starts_with("-parallelism="));
+
+        // Plan-only flags = plan minus apply
+        let plan_only: Vec<&String> = plan.iter().filter(|f| !apply.contains(f)).collect();
+        assert_eq!(plan_only.len(), 6, "6 flags should be plan-only");
+        for f in &plan_only {
+            assert!(
+                !f.starts_with("-parallelism="),
+                "parallelism should not be plan-only"
+            );
+        }
+    }
+
+    #[test]
+    fn test_destroy_command_plan_gets_destroy_flag() {
+        let mut flags = vec!["-target=module.foo".to_string()];
+        if !flags.contains(&"-destroy".to_string()) {
+            flags.push("-destroy".to_string());
+        }
+        let plan = filter_plan_flags(&flags);
+        assert!(plan.contains(&"-destroy".to_string()));
+        assert!(plan.contains(&"-target=module.foo".to_string()));
+
+        let apply = filter_apply_flags(&flags);
+        assert!(!apply.contains(&"-destroy".to_string()));
+    }
+
+    #[test]
+    fn test_refresh_only_plan_not_in_apply() {
+        let flags = vec!["-refresh-only".to_string(), "-lock=false".to_string()];
+        let plan = filter_plan_flags(&flags);
+        assert!(plan.contains(&"-refresh-only".to_string()));
+        assert!(plan.contains(&"-lock=false".to_string()));
+
+        let apply = filter_apply_flags(&flags);
+        assert!(
+            apply.is_empty(),
+            "refresh-only drift checks should pass nothing to apply"
+        );
+    }
+
+    #[test]
+    fn test_targeted_apply_flags_partitioned_correctly() {
+        let flags = vec![
+            "-target=aws_instance.web".to_string(),
+            "-target=aws_s3_bucket.data".to_string(),
+            "-parallelism=2".to_string(),
+        ];
+
+        let plan = filter_plan_flags(&flags);
+        assert_eq!(plan.len(), 3, "plan gets all three flags");
+
+        let apply = filter_apply_flags(&flags);
+        assert_eq!(apply, vec!["-parallelism=2".to_string()]);
     }
 }

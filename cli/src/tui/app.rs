@@ -1677,7 +1677,8 @@ impl App {
                 &deployment_id,
                 &environment,
                 ExtraData::None,
-                None, // version
+                None,   // version
+                vec![], // flags
             )
             .await
             {
