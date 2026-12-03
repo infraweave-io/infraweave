@@ -620,6 +620,7 @@ fn initiate_deployment_status_handler<'a>(
         payload.cpu.clone(),
         payload.memory.clone(),
         payload.reference.clone(),
+        payload.extra_data.clone(),
     )
 }
 

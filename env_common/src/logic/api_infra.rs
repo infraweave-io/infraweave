@@ -612,6 +612,7 @@ pub async fn insert_request_event(
         payload.cpu.clone(),
         payload.memory.clone(),
         payload.reference.clone(),
+        payload.extra_data.clone(),
     );
     status_handler.send_event(handler).await;
     status_handler.send_deployment(handler).await?;

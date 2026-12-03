@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+use crate::ExtraData;
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum DeploymentStatus {
@@ -227,6 +229,8 @@ pub struct DeploymentResp {
     pub memory: String,
     pub reference: String,
     pub tf_resources: Option<Vec<String>>,
+    #[serde(default)]
+    pub extra_data: ExtraData,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
