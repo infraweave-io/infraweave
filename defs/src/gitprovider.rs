@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Installation {
     pub id: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Repository {
     pub owner: Owner,
@@ -12,11 +14,13 @@ pub struct Repository {
     pub full_name: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Owner {
     pub login: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CheckRun {
     pub head_sha: String,
@@ -34,6 +38,7 @@ pub struct CheckRun {
     pub output: Option<CheckRunOutput>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CheckRunOutput {
     pub title: String,
@@ -45,6 +50,7 @@ pub struct CheckRunOutput {
 }
 
 // TODO: Could be used to highlight e.g. a typo in a file
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CheckRunAnnotation {
     pub path: String,
@@ -54,6 +60,7 @@ pub struct CheckRunAnnotation {
     pub message: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct JobDetails {
     pub region: String,
@@ -66,6 +73,7 @@ pub struct JobDetails {
     pub error_text: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct User {
     pub email: String,
@@ -74,6 +82,7 @@ pub struct User {
     pub profile_url: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GitHubCheckRun {
     pub installation: Installation,
@@ -84,7 +93,8 @@ pub struct GitHubCheckRun {
     pub user: User,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(untagged)] // Used for trying to deserialize into one of the variants
 #[allow(clippy::large_enum_variant)]
 pub enum ExtraData {
@@ -94,9 +104,11 @@ pub enum ExtraData {
     GitLab(GitLabCheckRun),
     // SEE: https://gitlab.com/-/user_settings/applications
     //      https://developers.cloudflare.com/pages/configuration/git-integration/gitlab-integration/
+    #[default]
     None,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GitLabCheckRun {
     pub project: GitLabProject,
@@ -104,6 +116,7 @@ pub struct GitLabCheckRun {
     pub job_details: JobDetails,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GitLabProject {
     pub id: i64,
@@ -111,6 +124,7 @@ pub struct GitLabProject {
     pub path_with_namespace: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GitLabPipeline {
     pub id: i64,

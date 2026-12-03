@@ -1,7 +1,7 @@
 use env_common::interface::{initialize_project_id_and_region, GenericCloudHandler};
 use env_common::logic::driftcheck_infra;
 use env_common::telemetry;
-use env_defs::{CloudProvider, ExtraData};
+use env_defs::CloudProvider;
 use futures::future::join_all;
 use lambda_runtime::{service_fn, Error, LambdaEvent};
 use log::{error, info};
@@ -58,7 +58,7 @@ async fn func(event: LambdaEvent<Value>) -> Result<Value, Error> {
                 &deployment_id,
                 &environment,
                 remediate,
-                ExtraData::None,
+                deployment.extra_data.clone(),
             )
             .await
             {

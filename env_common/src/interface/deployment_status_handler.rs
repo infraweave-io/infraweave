@@ -1,5 +1,6 @@
 use env_defs::{
-    Dependency, DeploymentResp, DeploymentStatus, DriftDetection, EventData, PolicyResult,
+    Dependency, DeploymentResp, DeploymentStatus, DriftDetection, EventData, ExtraData,
+    PolicyResult,
 };
 use env_utils::{get_epoch, get_timestamp};
 use humantime::parse_duration;
@@ -40,6 +41,7 @@ pub struct DeploymentStatusHandler<'a> {
     memory: String,
     reference: String,
     tf_resources: Option<Vec<String>>,
+    extra_data: ExtraData,
 }
 
 impl<'a> DeploymentStatusHandler<'a> {
@@ -70,6 +72,7 @@ impl<'a> DeploymentStatusHandler<'a> {
         cpu: String,
         memory: String,
         reference: String,
+        extra_data: ExtraData,
     ) -> Self {
         DeploymentStatusHandler {
             command,
@@ -101,6 +104,7 @@ impl<'a> DeploymentStatusHandler<'a> {
             memory,
             reference,
             tf_resources: None,
+            extra_data,
         }
     }
 
@@ -278,6 +282,7 @@ impl<'a> DeploymentStatusHandler<'a> {
             memory: self.memory.to_string(),
             reference: self.reference.to_string(),
             tf_resources: self.tf_resources.clone(),
+            extra_data: self.extra_data.clone(),
         };
 
         match set_deployment(handler, &deployment, self.is_plan()).await {

@@ -678,6 +678,7 @@ impl ClaimBuilderState {
             memory: String::new(),
             reference: String::new(),
             tf_resources: None,
+            extra_data: env_defs::ExtraData::None,
         };
 
         // Use the existing generate_deployment_claim function
