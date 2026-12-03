@@ -15,14 +15,67 @@ pub fn get_file_content(file_path: &str, git_ref: &str) -> Result<String, String
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+/// Get the merge-base of two git references
+pub fn get_merge_base(ref1: &str, ref2: &str) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(&["merge-base", ref1, ref2])
+        .output()
+        .map_err(|e| format!("Failed to run git merge-base: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Git merge-base failed: {}", stderr));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Check if a file has updates on the default branch that haven't been rebased onto the current branch.
+/// Compares from merge_base to before_ref to see if main modified the file after we branched.
+/// Returns an error if the file has pending changes on the default branch.
+pub fn has_updates_on_default(
+    file: String,
+    merge_base: String,
+    before_ref: String,
+) -> Result<(), anyhow::Error> {
+    let diff_arg = format!("{}..{}", merge_base, before_ref);
+    let output = Command::new("git")
+        .args(&["diff", "--name-only", &diff_arg, "--", &file])
+        .output()?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(anyhow::anyhow!("Git diff failed: {}", stderr));
+    }
+
+    let diff_output = String::from_utf8_lossy(&output.stdout);
+    let changed_files: Vec<&str> = diff_output.lines().collect();
+
+    if !changed_files.is_empty() {
+        return Err(anyhow::anyhow!(
+            "'{}': file has been modified on the default branch. Please rebase your branch.",
+            file
+        ));
+    }
+
+    Ok(())
+}
+
 /// Get list of changed files between two git references
 /// Returns a list of (status, file_path) tuples where status is one of: A (added), M (modified), D (deleted)
 pub fn get_changed_files(
     before_ref: &str,
     after_ref: &str,
+    use_merge_base: bool,
 ) -> Result<Vec<(String, String)>, String> {
+    let separator = match use_merge_base {
+        true => "...",
+        false => "..",
+    };
+
+    let diff_arg = format!("{}{}{}", before_ref, separator, after_ref);
     let output = Command::new("git")
-        .args(["diff", "--name-status", before_ref, after_ref])
+        .args(["diff", "--name-status", &diff_arg])
         .output()
         .map_err(|e| format!("Failed to run git diff: {}", e))?;
 
@@ -140,7 +193,7 @@ mod tests {
     fn test_get_changed_files_integration() {
         // This test requires an actual git repo
         // Run with: cargo test -- --ignored
-        let result = get_changed_files("HEAD~1", "HEAD");
+        let result = get_changed_files("HEAD~1", "HEAD", true);
         assert!(result.is_ok());
     }
 }

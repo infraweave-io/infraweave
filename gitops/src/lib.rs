@@ -1,5 +1,7 @@
 mod defs;
 pub mod diff;
+#[cfg(test)]
+mod diff_test;
 pub mod git_utils;
 mod github;
 mod gitops;
