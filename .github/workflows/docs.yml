@@ -5,18 +5,19 @@ name: Build & Deploy Documentation
 on:
   workflow_call:
     secrets: {}
+    inputs:
+      publish:
+        description: "Deploy the built site to GitHub Pages"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-docs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
       pull-requests: write
-    concurrency:
-      group: "pages"
-      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -66,14 +67,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload docs as Pages artifact
-        if: github.ref == 'refs/heads/main'
+        if: inputs.publish
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
-
-      - name: Deploy to GitHub Pages
-        if: github.ref == 'refs/heads/main'
-        uses: actions/deploy-pages@v4
 
       - name: Upload preview artifact
         if: github.event_name == 'pull_request'
@@ -85,29 +82,53 @@ jobs:
 
       - name: Comment PR with preview link
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const runId = context.runId;
-            const repo = context.repo;
-            const artifactUrl = `https://github.com/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-            
-            const body = `## Documentation Preview
-            
-            The documentation has been built successfully!
-            
-            **Preview artifact:** Download from [workflow run](${artifactUrl})
-            
-            To view the preview:
-            1. Download the \`docs-preview\` artifact from the workflow run
-            2. Extract the zip file
-            3. Open \`index.html\` in your browser or serve it with \`python -m http.server\`
-            
-            _Note: The live site will be updated automatically when this PR is merged to main._`;
-            
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: repo.owner,
-              repo: repo.repo,
-              body: body
-            });
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # Sticky comment: update the previous preview comment instead of adding a new one per run
+          marker='<!-- docs-preview -->'
+          cat > preview-comment.md <<EOF
+          ${marker}
+          ## Documentation Preview
+
+          The documentation has been built successfully!
+
+          **Preview artifact:** Download from [workflow run](${RUN_URL})
+
+          To view the preview:
+          1. Download the \`docs-preview\` artifact from the workflow run
+          2. Extract the zip file
+          3. Open \`index.html\` in your browser or serve it with \`python -m http.server\`
+
+          _Note: The live site is updated on the next release._
+          EOF
+
+          comment_id=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" \
+            | head -n1)
+
+          if [ -n "${comment_id}" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" -F body=@preview-comment.md
+          else
+            gh pr comment "${PR}" --repo "${GITHUB_REPOSITORY}" --body-file preview-comment.md
+          fi
+
+  deploy-docs:
+    needs: build-docs
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
