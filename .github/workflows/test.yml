@@ -30,6 +30,10 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Run fmt
@@ -75,6 +79,10 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Check Cargo.lock up to date
@@ -124,6 +132,10 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Rust Cache
@@ -218,6 +230,10 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Rust Cache
