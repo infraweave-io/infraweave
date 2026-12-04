@@ -442,9 +442,8 @@ else
 fi
 
 # Report the tags the bake file actually produced. They don't always match
-# "$REGISTRY/$BIN:$VERSION" — the runner emits one tag per terraform/tofu
-# variant, and some targets rename the image (internal-api-aws-unified is
-# published as internal-api-aws).
+# "$REGISTRY/$BIN:$VERSION" — some targets rename the image (terraform_runner
+# is published as runner, internal-api-aws-unified as internal-api-aws).
 docker buildx bake --file "$BAKE_FILE" --print 2>/dev/null \
     | jq -r '.target[].tags[]? | "  " + .' 2>/dev/null \
     || echo "  ${REGISTRY}/${BIN}:${VERSION}"
