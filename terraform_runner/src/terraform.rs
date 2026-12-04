@@ -44,7 +44,7 @@ pub async fn run_terraform_command(
     extra_environment_variables: Option<&std::collections::HashMap<String, String>>,
     additional_args: &[String],
 ) -> Result<CommandResult, anyhow::Error> {
-    let mut exec = tokio::process::Command::new("terraform");
+    let mut exec = tokio::process::Command::new("tofu");
     exec.arg(command)
         .arg("-no-color")
         .current_dir(Path::new("./"))
@@ -94,7 +94,7 @@ pub async fn run_terraform_command(
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    info!("Running: terraform {}", args.join(" "));
+    info!("Running: tofu {}", args.join(" "));
 
     if init {
         GenericCloudHandler::default()
@@ -174,11 +174,11 @@ pub async fn terraform_init(
     .await
     {
         Ok(_) => {
-            log::info!("Terraform init successful");
+            log::info!("Tofu init successful");
             Ok(())
         }
         Err(e) => {
-            log::info!("Error running \"terraform {}\" command: {:?}", cmd, e);
+            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
             let error_text = e.to_string();
             let status = DeploymentStatus::FailedInit;
             status_handler.set_status(status);
@@ -186,7 +186,7 @@ pub async fn terraform_init(
             status_handler.set_error_text(error_text);
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
-            Err(anyhow!("Error running terraform init: {}", e))
+            Err(anyhow!("Error running tofu init: {}", e))
         }
     }
 }
@@ -218,11 +218,11 @@ pub async fn terraform_validate(
     .await
     {
         Ok(_) => {
-            log::info!("Terraform {} successful", cmd);
+            log::info!("Tofu {} successful", cmd);
             Ok(())
         }
         Err(e) => {
-            log::info!("Error running \"terraform {}\" command: {:?}", cmd, e);
+            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
             let error_text: String = e.to_string();
             let status = DeploymentStatus::FailedValidate;
             status_handler.set_status(status);
@@ -231,7 +231,7 @@ pub async fn terraform_validate(
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
             status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running terraform validate: {}", e))
+            Err(anyhow!("Error running tofu validate: {}", e))
         }
     }
 }
@@ -264,7 +264,7 @@ pub async fn terraform_graph(
     .await
     {
         Ok(command_result) => {
-            log::info!("Terraform graph successful");
+            log::info!("Tofu graph successful");
 
             let graph_dot = "./graph.dot";
             let graph_dot_file_path = Path::new(graph_dot);
@@ -292,7 +292,7 @@ pub async fn terraform_graph(
             Ok(())
         }
         Err(e) => {
-            log::info!("Error running \"terraform {}\" command: {:?}", cmd, e);
+            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
             let error_text: String = e.to_string();
             let status = DeploymentStatus::FailedGraph;
             status_handler.set_status(status);
@@ -301,11 +301,7 @@ pub async fn terraform_graph(
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
             status_handler.set_error_text("".to_string());
-            Err(anyhow!(
-                "Error running \"terraform {}\" command: {}",
-                cmd,
-                e
-            ))
+            Err(anyhow!("Error running \"tofu {}\" command: {}", cmd, e))
         }
     }
 }
@@ -349,11 +345,11 @@ pub async fn terraform_plan(
     .await
     {
         Ok(command_result) => {
-            log::info!("Terraform plan successful");
+            log::info!("Tofu plan successful");
             Ok(command_result.stdout)
         }
         Err(e) => {
-            log::info!("Error running \"terraform plan\" command: {:?}", e);
+            log::info!("Error running \"tofu plan\" command: {:?}", e);
             let error_text = e.to_string();
             let status = DeploymentStatus::FailedPlan;
             status_handler.set_status(status);
@@ -362,7 +358,7 @@ pub async fn terraform_plan(
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
             status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running terraform plan: {}", e))
+            Err(anyhow!("Error running tofu plan: {}", e))
         }
     }
 }
@@ -403,7 +399,7 @@ pub async fn terraform_show(
     .await
     {
         Ok(command_result) => {
-            log::info!("Terraform {} successful", cmd);
+            log::info!("Tofu {} successful", cmd);
 
             let (output_filename, upload_suffix) = if use_planfile {
                 ("tf_plan.json", "plan_output.json")
@@ -519,7 +515,7 @@ pub async fn terraform_show(
             Ok(())
         }
         Err(e) => {
-            log::info!("Error running \"terraform {}\" command: {:?}", cmd, e);
+            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
             let error_text = e.to_string();
             let status = DeploymentStatus::FailedShowPlan;
             status_handler.set_status(status);
@@ -528,7 +524,7 @@ pub async fn terraform_show(
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
             status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running terraform show: {}", e))
+            Err(anyhow!("Error running tofu show: {}", e))
         }
     }
 }
@@ -637,7 +633,7 @@ pub async fn terraform_apply_destroy<'a>(
     .await
     {
         Ok(command_result) => {
-            log::info!("Terraform {} successful", cmd);
+            log::info!("Tofu {} successful", cmd);
 
             if cmd == "destroy" {
                 status_handler.set_deleted(true);
@@ -646,7 +642,7 @@ pub async fn terraform_apply_destroy<'a>(
             Ok(command_result.stdout)
         }
         Err(e) => {
-            log::info!("Error running \"terraform {}\" command: {:?}", cmd, e);
+            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
             let error_text = e.to_string();
             let status = DeploymentStatus::Error;
             status_handler.set_status(status);
@@ -655,7 +651,7 @@ pub async fn terraform_apply_destroy<'a>(
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
             status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running terraform {}: {}", cmd, e))
+            Err(anyhow!("Error running tofu {}: {}", cmd, e))
         }
     }
 }
@@ -705,13 +701,13 @@ pub async fn terraform_output(
     .await
     {
         Ok(command_result) => {
-            log::info!("Terraform {} successful", cmd);
+            log::info!("Tofu {} successful", cmd);
 
             let output = match serde_json::from_str(command_result.stdout.as_str()) {
                 Ok(json) => sanitize_terraform_output(json),
                 Err(e) => {
                     return Err(anyhow!(
-                        "Could not parse the terraform output json from stdout: {:?}\nString was:'{}'",
+                        "Could not parse the tofu output json from stdout: {:?}\nString was:'{}'",
                         e,
                         command_result.stdout.as_str()
                     ));
@@ -733,7 +729,7 @@ pub async fn terraform_output(
             status_handler.set_error_text(error_text);
             status_handler.send_event(handler).await;
             status_handler.send_deployment(handler).await?;
-            return Err(anyhow!("Error running terraform output: {}", e));
+            return Err(anyhow!("Error running tofu output: {}", e));
         }
     }
 
@@ -742,7 +738,7 @@ pub async fn terraform_output(
 
 #[tracing::instrument(skip_all)]
 pub async fn terraform_state_list() -> Result<Option<Vec<String>>, anyhow::Error> {
-    let mut exec = tokio::process::Command::new("terraform");
+    let mut exec = tokio::process::Command::new("tofu");
     exec.arg("state")
         .arg("list")
         .arg("-no-color")
@@ -751,11 +747,11 @@ pub async fn terraform_state_list() -> Result<Option<Vec<String>>, anyhow::Error
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    log::info!("Running terraform state list...");
+    log::info!("Running tofu state list...");
 
     match run_generic_command(&mut exec, 10000, false).await {
         Ok(command_result) => {
-            log::info!("Terraform state list successful");
+            log::info!("Tofu state list successful");
 
             let resources: Vec<String> = command_result
                 .stdout
@@ -771,7 +767,7 @@ pub async fn terraform_state_list() -> Result<Option<Vec<String>>, anyhow::Error
             }
         }
         Err(e) => {
-            log::info!("Error getting terraform state list: {:?}", e);
+            log::info!("Error getting tofu state list: {:?}", e);
             // Don't fail the entire deployment if we can't get the state list
             // Just return None and log the error
             Ok(None)
