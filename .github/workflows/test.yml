@@ -30,6 +30,10 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Run fmt
@@ -42,7 +46,7 @@ jobs:
 
       - name: Rust Cache
         if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "lint"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
@@ -75,13 +79,17 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Check Cargo.lock up to date
         run: cargo update --workspace --locked --quiet
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "test"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
@@ -124,10 +132,14 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "test"
           save-if: false
@@ -218,10 +230,14 @@ jobs:
         run: |
           rustup set profile minimal
           rustup toolchain install
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "test"
           save-if: false
