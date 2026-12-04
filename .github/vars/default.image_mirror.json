@@ -8,8 +8,8 @@
         "to": "azure-functions-python:4.0"
     },
     {
-        "from": "mcr.microsoft.com/azure-functions/python:4-python3.11",
-        "to": "azure-functions-python:4-python3.11"
+        "from": "mcr.microsoft.com/azure-functions/python:4-python3.13",
+        "to": "azure-functions-python:4-python3.13"
     },
     {
         "from": "mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview",
@@ -58,5 +58,13 @@
     {
         "from": "ghcr.io/opentofu/opentofu:1",
         "to": "opentofu:1"
+    },
+    {
+        "from": "floci/floci:2.5.0",
+        "to": "floci:2.5.0"
+    },
+    {
+        "from": "floci/floci-az:0.17.0",
+        "to": "floci-az:0.17.0"
     }
 ]
