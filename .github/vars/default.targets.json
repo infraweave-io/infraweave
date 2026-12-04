@@ -20,10 +20,5 @@
         "rust_target": "aarch64-apple-darwin",
         "runner": "macos-latest",
         "cross": false
-    },
-    "windows-amd64": {
-        "rust_target": "x86_64-pc-windows-msvc",
-        "runner": "windows-latest",
-        "cross": false
     }
 }
