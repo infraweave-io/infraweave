@@ -147,6 +147,26 @@ pub async fn run_terraform_command(
     result
 }
 
+/// Records a failed tofu command on the deployment and returns the error to propagate.
+async fn report_tofu_failure(
+    cmd: &str,
+    status: DeploymentStatus,
+    error: anyhow::Error,
+    handler: &GenericCloudHandler,
+    status_handler: &mut DeploymentStatusHandler<'_>,
+) -> anyhow::Error {
+    log::info!("Error running \"tofu {}\" command: {:?}", cmd, error);
+    status_handler.set_status(status);
+    status_handler.set_event_duration();
+    status_handler.set_error_text(error.to_string());
+    status_handler.send_event(handler).await;
+    if let Err(send_error) = status_handler.send_deployment(handler).await {
+        return send_error;
+    }
+    status_handler.set_error_text("".to_string());
+    anyhow!("Error running tofu {}: {}", cmd, error)
+}
+
 #[tracing::instrument(skip_all, fields(cmd = %payload.command, module = %payload.module, version = %payload.module_version))]
 pub async fn terraform_init(
     payload: &ApiInfraPayload,
@@ -221,18 +241,14 @@ pub async fn terraform_validate(
             log::info!("Tofu {} successful", cmd);
             Ok(())
         }
-        Err(e) => {
-            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
-            let error_text: String = e.to_string();
-            let status = DeploymentStatus::FailedValidate;
-            status_handler.set_status(status);
-            status_handler.set_event_duration();
-            status_handler.set_error_text(error_text);
-            status_handler.send_event(handler).await;
-            status_handler.send_deployment(handler).await?;
-            status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running tofu validate: {}", e))
-        }
+        Err(e) => Err(report_tofu_failure(
+            cmd,
+            DeploymentStatus::FailedValidate,
+            e,
+            handler,
+            status_handler,
+        )
+        .await),
     }
 }
 
@@ -291,18 +307,14 @@ pub async fn terraform_graph(
 
             Ok(())
         }
-        Err(e) => {
-            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
-            let error_text: String = e.to_string();
-            let status = DeploymentStatus::FailedGraph;
-            status_handler.set_status(status);
-            status_handler.set_event_duration();
-            status_handler.set_error_text(error_text);
-            status_handler.send_event(handler).await;
-            status_handler.send_deployment(handler).await?;
-            status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running \"tofu {}\" command: {}", cmd, e))
-        }
+        Err(e) => Err(report_tofu_failure(
+            cmd,
+            DeploymentStatus::FailedGraph,
+            e,
+            handler,
+            status_handler,
+        )
+        .await),
     }
 }
 
@@ -348,18 +360,14 @@ pub async fn terraform_plan(
             log::info!("Tofu plan successful");
             Ok(command_result.stdout)
         }
-        Err(e) => {
-            log::info!("Error running \"tofu plan\" command: {:?}", e);
-            let error_text = e.to_string();
-            let status = DeploymentStatus::FailedPlan;
-            status_handler.set_status(status);
-            status_handler.set_event_duration();
-            status_handler.set_error_text(error_text);
-            status_handler.send_event(handler).await;
-            status_handler.send_deployment(handler).await?;
-            status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running tofu plan: {}", e))
-        }
+        Err(e) => Err(report_tofu_failure(
+            "plan",
+            DeploymentStatus::FailedPlan,
+            e,
+            handler,
+            status_handler,
+        )
+        .await),
     }
 }
 
@@ -514,18 +522,14 @@ pub async fn terraform_show(
 
             Ok(())
         }
-        Err(e) => {
-            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
-            let error_text = e.to_string();
-            let status = DeploymentStatus::FailedShowPlan;
-            status_handler.set_status(status);
-            status_handler.set_event_duration();
-            status_handler.set_error_text(error_text);
-            status_handler.send_event(handler).await;
-            status_handler.send_deployment(handler).await?;
-            status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running tofu show: {}", e))
-        }
+        Err(e) => Err(report_tofu_failure(
+            cmd,
+            DeploymentStatus::FailedShowPlan,
+            e,
+            handler,
+            status_handler,
+        )
+        .await),
     }
 }
 
@@ -642,16 +646,7 @@ pub async fn terraform_apply_destroy<'a>(
             Ok(command_result.stdout)
         }
         Err(e) => {
-            log::info!("Error running \"tofu {}\" command: {:?}", cmd, e);
-            let error_text = e.to_string();
-            let status = DeploymentStatus::Error;
-            status_handler.set_status(status);
-            status_handler.set_event_duration();
-            status_handler.set_error_text(error_text);
-            status_handler.send_event(handler).await;
-            status_handler.send_deployment(handler).await?;
-            status_handler.set_error_text("".to_string());
-            Err(anyhow!("Error running tofu {}: {}", cmd, e))
+            Err(report_tofu_failure(cmd, DeploymentStatus::Error, e, handler, status_handler).await)
         }
     }
 }
