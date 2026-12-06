@@ -47,10 +47,9 @@ jobs:
       - name: Activate venv & install deps
         run: |
           source .venv/bin/activate
-          pip install --upgrade pip
-          pip install mkdocs-material griffe
-          pip install -e .
-          pip install --no-index --find-links wheels infraweave
+          pip install --require-hashes --only-binary :all: -r docs/requirements.txt
+          pip install --no-deps --no-build-isolation -e .
+          pip install --no-deps --no-index --only-binary :all: --find-links wheels infraweave
 
       - name: Generate CLI documentation
         run: |

@@ -1,0 +1,9 @@
+# Direct dependencies for building the documentation site.
+# Regenerate docs/requirements.txt after editing:
+#   uv pip compile docs/requirements.in --universal --python-version 3.12 --generate-hashes -o docs/requirements.txt
+mkdocs-material
+griffe
+mkdocs>=1.0
+mkdocstrings[python]>=0.24.0
+# Build backend for the local plugin package (setup.py), installed without build isolation.
+setuptools
