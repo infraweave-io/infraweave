@@ -36,11 +36,11 @@ fi
 if [ "$SET_IMAGE_MIRROR" = "true" ] || [ "$SET_IMAGE_MIRROR" = "t" ] || [ "$SET_IMAGE_MIRROR" = "yes" ] || [ "$SET_IMAGE_MIRROR" = "y" ]; then
     SET_IMAGE_MIRROR="true"
     # Set a test DOCKER_IMAGE_MIRROR value that will override one entry and add a new one
-    # This will override the minio entry and add a new test entry
+    # This will override the floci entry and add a new test entry
     export DOCKER_IMAGE_MIRROR='[
         {
-            "from": "minio/minio:latest",
-            "to": "minio:overridden"
+            "from": "floci/floci:2.5.0",
+            "to": "floci:overridden"
         },
         {
             "from": "test/image:latest",

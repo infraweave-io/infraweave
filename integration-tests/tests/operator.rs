@@ -6,6 +6,7 @@ mod operator_tests {
     use super::*;
     use dirs;
     use env_defs::{CloudProvider, CloudProviderCommon, DeploymentStatus};
+    use integration_tests::scaffold::{get_image_name, K3S_IMAGE, K3S_TAG};
     use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
     use kube::{
         api::{Api, ApiResource, DynamicObject, GroupVersionKind, PostParams},
@@ -33,9 +34,11 @@ mod operator_tests {
                 .expect("Failed to create config directory");
 
             integration_tests::reaper::ensure_reaper().await;
+            let (k3s_name, k3s_tag) = get_image_name(K3S_IMAGE, K3S_TAG);
             let k3s = K3s::default()
                 .with_conf_mount(conf_dir.path())
-                .with_tag("v1.31.5-k3s1")
+                .with_name(k3s_name)
+                .with_tag(k3s_tag)
                 .with_privileged(true)
                 .with_userns_mode("host")
                 .with_labels(integration_tests::scaffold::container_labels());
