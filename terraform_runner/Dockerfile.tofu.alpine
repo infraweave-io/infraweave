@@ -3,9 +3,12 @@ ARG TARGETARCH
 
 ENV TOFU_VERSION=1.11.4
 
-RUN apk add --no-cache wget unzip
+RUN apk add --no-cache curl unzip
 
-RUN wget https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip && \
+RUN curl --proto "=https" --tlsv1.2 -fsSLO https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip && \
     unzip tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip && \
     mv tofu /usr/local/bin/tofu && \
     chmod +x /usr/local/bin/tofu
+
+# Build-only stage: the runner image copies the binary out of it.
+USER nobody

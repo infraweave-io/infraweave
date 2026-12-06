@@ -14,4 +14,7 @@ ENV CLOUD_PROVIDER=aws
 
 EXPOSE 8080
 
+# Run as the unprivileged user that ships with distroless images.
+USER nonroot:nonroot
+
 ENTRYPOINT ["/usr/local/bin/bootstrap"]
