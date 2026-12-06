@@ -263,7 +263,8 @@ async fn save_main_artifact(
     let manifest_size = manifest_bytes.len() as u64;
 
     /* ---- start tar.gz --------------------------------------------------- */
-    let enc = GzEncoder::new(File::create(output_path)?, Compression::default());
+    // Build the archive in memory and write it to disk asynchronously at the end
+    let enc = GzEncoder::new(Vec::new(), Compression::default());
     let mut tar = Builder::new(enc);
 
     let layout_bytes = serde_json::to_vec(&LayoutFile {
@@ -366,7 +367,8 @@ async fn save_main_artifact(
     let enc = tar
         .into_inner()
         .context("failed to retrieve encoder after finishing tar")?;
-    enc.finish().context("failed to finish gzip encoder")?;
+    let archive_bytes = enc.finish().context("failed to finish gzip encoder")?;
+    tokio::fs::write(output_path, archive_bytes).await?;
 
     println!("✓ Saved main artifact to {}", output_path);
     Ok(())

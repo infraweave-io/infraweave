@@ -57,7 +57,7 @@ tempfile = { workspace = true }
 bollard = { workspace = true }
 uuid = { workspace = true }
 futures-util = "0"
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "fs"] }
 tokio-util = "0.7.16"
 deunicode = "1.6"
 
