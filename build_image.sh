@@ -100,12 +100,12 @@ if ! docker buildx bake --help &> /dev/null; then
 fi
 
 # Read the Docker images configuration
-if [ ! -f "$DOCKER_JSON" ]; then
+if [[ ! -f "$DOCKER_JSON" ]]; then
     echo "Error: $DOCKER_JSON not found" >&2
     exit 1
 fi
 
-if [ ! -f "$TARGETS_JSON" ]; then
+if [[ ! -f "$TARGETS_JSON" ]]; then
     echo "Error: $TARGETS_JSON not found" >&2
     exit 1
 fi
@@ -190,7 +190,7 @@ select_combination() {
     echo -n "Select binary (1-${#bins[@]}): " >&2
     read bin_selection
 
-    if ! [[ "$bin_selection" =~ ^[0-9]+$ ]] || [ "$bin_selection" -lt 1 ] || [ "$bin_selection" -gt "${#bins[@]}" ]; then
+    if ! [[ "$bin_selection" =~ ^[0-9]+$ ]] || [[ "$bin_selection" -lt 1 ]] || [[ "$bin_selection" -gt "${#bins[@]}" ]]; then
         echo "Error: Invalid selection" >&2
         exit 1
     fi
@@ -202,7 +202,7 @@ select_combination() {
     done < <(get_platforms_for_bin "$bin")
 
     local platform
-    if [ "${#platforms[@]}" -gt 1 ]; then
+    if [[ "${#platforms[@]}" -gt 1 ]]; then
         echo "" >&2
         echo "Select platform for $bin:" >&2
         echo "" >&2
@@ -215,7 +215,7 @@ select_combination() {
         echo -n "Select platform (1-${#platforms[@]}): " >&2
         read platform_selection
 
-        if ! [[ "$platform_selection" =~ ^[0-9]+$ ]] || [ "$platform_selection" -lt 1 ] || [ "$platform_selection" -gt "${#platforms[@]}" ]; then
+        if ! [[ "$platform_selection" =~ ^[0-9]+$ ]] || [[ "$platform_selection" -lt 1 ]] || [[ "$platform_selection" -gt "${#platforms[@]}" ]]; then
             echo "Error: Invalid selection" >&2
             exit 1
         fi
@@ -242,9 +242,9 @@ build_binary() {
     local binary_dest="binaries/${bin}-linux-${platform_arch}-musl"
 
     # Check if binary already exists and is up-to-date
-    if [ "$FORCE_REBUILD" = "false" ] && [ -f "$binary_dest" ] && [ -f "$binary_path" ]; then
+    if [[ "$FORCE_REBUILD" = "false" ]] && [[ -f "$binary_dest" ]] && [[ -f "$binary_path" ]]; then
         # If source is not newer than destination, skip rebuild
-        if [ ! "$binary_path" -nt "$binary_dest" ]; then
+        if [[ ! "$binary_path" -nt "$binary_dest" ]]; then
             echo "Binary already exists and is up-to-date: $binary_dest"
             echo "  Use --force to rebuild"
             return 0
@@ -273,7 +273,7 @@ build_binary() {
     fi
 
     # Verify binary was built
-    if [ ! -f "$binary_path" ]; then
+    if [[ ! -f "$binary_path" ]]; then
         echo "Error: Binary not found at $binary_path" >&2
         exit 1
     fi
@@ -294,17 +294,17 @@ build_binary() {
 }
 
 # Main logic
-if [ "$LIST_ONLY" = "true" ]; then
+if [[ "$LIST_ONLY" = "true" ]]; then
     list_combinations
     exit 0
 fi
 
-if [ $# -eq 2 ]; then
+if [[ $# -eq 2 ]]; then
     # Arguments provided
     BIN=$1
     PLATFORM=$2
     TARGET=$TARGET_DEFAULT
-elif [ $# -eq 0 ]; then
+elif [[ $# -eq 0 ]]; then
     # Interactive selection
     SELECTED=$(select_combination)
     IFS='|' read -r BIN PLATFORM <<< "$SELECTED"
@@ -322,7 +322,7 @@ VALID_COMBO=$(jq -r --arg bin "$BIN" --arg platform "$PLATFORM" \
     '[.[] | select(.bin == $bin and (.platforms | index($platform)))] | length' \
     "$DOCKER_JSON")
 
-if [ "$VALID_COMBO" -eq 0 ]; then
+if [[ "$VALID_COMBO" -eq 0 ]]; then
     echo "Error: Invalid combination: bin=$BIN, platform=$PLATFORM" >&2
     exit 1
 fi
@@ -332,13 +332,13 @@ BAKE_FILE=$(jq -r --arg bin "$BIN" --arg platform "$PLATFORM" \
     '[.[] | select(.bin == $bin and (.platforms | index($platform)))] | .[0]."bake-file"' \
     "$DOCKER_JSON")
 
-if [ -z "$BAKE_FILE" ] || [ "$BAKE_FILE" = "null" ]; then
+if [[ -z "$BAKE_FILE" ]] || [[ "$BAKE_FILE" = "null" ]]; then
     echo "Error: Could not find bake-file for combination" >&2
     exit 1
 fi
 
 # Validate bake file exists
-if [ ! -f "${SCRIPT_DIR}/${BAKE_FILE}" ]; then
+if [[ ! -f "${SCRIPT_DIR}/${BAKE_FILE}" ]]; then
     echo "Error: Bake file not found: ${SCRIPT_DIR}/${BAKE_FILE}" >&2
     exit 1
 fi
@@ -349,7 +349,7 @@ TARGET_KEY=$(platform_to_target_key "$PLATFORM")
 # Get rust_target from targets.json
 RUST_TARGET=$(jq -r --arg key "$TARGET_KEY" '.[$key].rust_target' "$TARGETS_JSON")
 
-if [ -z "$RUST_TARGET" ] || [ "$RUST_TARGET" = "null" ]; then
+if [[ -z "$RUST_TARGET" ]] || [[ "$RUST_TARGET" = "null" ]]; then
     echo "Error: Could not find rust_target for key: $TARGET_KEY" >&2
     exit 1
 fi
@@ -376,7 +376,7 @@ export VERSION="${VERSION_BASE}-${PLATFORM_ARCH}"
 #
 # Pushing to the default local-only prefix would otherwise fail inside buildx
 # with a less obvious error.
-if [ "$PUSH" = "true" ] && [ "$REGISTRY" = "localhost" ]; then
+if [[ "$PUSH" = "true" ]] && [[ "$REGISTRY" = "localhost" ]]; then
     echo "Error: --push requires REGISTRY to point at a real registry." >&2
     echo "" >&2
     echo "For example:" >&2
@@ -387,7 +387,7 @@ fi
 
 # --load and --push are mutually exclusive in buildx: one imports the result
 # into the local daemon, the other sends it straight to the registry.
-if [ "$PUSH" = "true" ]; then
+if [[ "$PUSH" = "true" ]]; then
     BAKE_OUTPUT_FLAG="--push"
 else
     BAKE_OUTPUT_FLAG="--load"
@@ -398,7 +398,7 @@ echo "Building Linux binary with cross"
 cd "$SCRIPT_DIR"
 
 # Build the binary (unless skipped)
-if [ "$SKIP_BINARY" = "false" ]; then
+if [[ "$SKIP_BINARY" = "false" ]]; then
     build_binary "$BIN" "$RUST_TARGET" "$PLATFORM_ARCH"
 else
     echo "Skipping binary build (--skip-binary flag set)"
@@ -421,7 +421,7 @@ if ! docker buildx bake \
     "$BAKE_OUTPUT_FLAG"; then
     echo "" >&2
     echo "Error: Docker buildx bake failed" >&2
-    if [ "$PUSH" = "true" ]; then
+    if [[ "$PUSH" = "true" ]]; then
         echo "" >&2
         echo "When pushing, check that you are authenticated to $REGISTRY" >&2
         echo "and that the target repository exists." >&2
@@ -435,7 +435,7 @@ if ! docker buildx bake \
 fi
 
 echo ""
-if [ "$PUSH" = "true" ]; then
+if [[ "$PUSH" = "true" ]]; then
     echo "Build completed and pushed:"
 else
     echo "Build completed successfully:"

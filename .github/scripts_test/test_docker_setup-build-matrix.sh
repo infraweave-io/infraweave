@@ -33,7 +33,7 @@ if [[ ! "$SET_DOCKER_IMAGES" =~ ^(true|false|t|f|yes|no|y|n)$ ]]; then
 fi
 
 # Normalize to true/false
-if [ "$SET_DOCKER_IMAGES" = "true" ] || [ "$SET_DOCKER_IMAGES" = "t" ] || [ "$SET_DOCKER_IMAGES" = "yes" ] || [ "$SET_DOCKER_IMAGES" = "y" ]; then
+if [[ "$SET_DOCKER_IMAGES" = "true" ]] || [[ "$SET_DOCKER_IMAGES" = "t" ]] || [[ "$SET_DOCKER_IMAGES" = "yes" ]] || [[ "$SET_DOCKER_IMAGES" = "y" ]]; then
     SET_DOCKER_IMAGES="true"
     # Set a test DOCKER_IMAGES value that will override the default
     # This will use a subset of the default images for testing
@@ -64,7 +64,7 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "📋 Configuration:"
 echo "  SET_DOCKER_IMAGES: $SET_DOCKER_IMAGES"
-if [ "$SET_DOCKER_IMAGES" = "true" ]; then
+if [[ "$SET_DOCKER_IMAGES" = "true" ]]; then
     echo ""
     echo "  DOCKER_IMAGES is set to:"
     echo "$DOCKER_IMAGES" | jq '.'

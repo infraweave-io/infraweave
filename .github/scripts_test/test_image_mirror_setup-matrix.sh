@@ -33,7 +33,7 @@ if [[ ! "$SET_IMAGE_MIRROR" =~ ^(true|false|t|f|yes|no|y|n)$ ]]; then
 fi
 
 # Normalize to true/false
-if [ "$SET_IMAGE_MIRROR" = "true" ] || [ "$SET_IMAGE_MIRROR" = "t" ] || [ "$SET_IMAGE_MIRROR" = "yes" ] || [ "$SET_IMAGE_MIRROR" = "y" ]; then
+if [[ "$SET_IMAGE_MIRROR" = "true" ]] || [[ "$SET_IMAGE_MIRROR" = "t" ]] || [[ "$SET_IMAGE_MIRROR" = "yes" ]] || [[ "$SET_IMAGE_MIRROR" = "y" ]]; then
     SET_IMAGE_MIRROR="true"
     # Set a test DOCKER_IMAGE_MIRROR value that will override one entry and add a new one
     # This will override the minio entry and add a new test entry
@@ -57,7 +57,7 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "📋 Configuration:"
 echo "  SET_IMAGE_MIRROR: $SET_IMAGE_MIRROR"
-if [ "$SET_IMAGE_MIRROR" = "true" ]; then
+if [[ "$SET_IMAGE_MIRROR" = "true" ]]; then
     echo ""
     echo "  DOCKER_IMAGE_MIRROR is set to:"
     echo "$DOCKER_IMAGE_MIRROR" | jq '.'

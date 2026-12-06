@@ -5,12 +5,12 @@ set -euo pipefail
 # This script creates a build matrix JSON from TARGETS and BINARIES variables
 
 # If TARGETS is empty or unset, use default.targets.json
-if [ -z "${TARGETS:-}" ]; then
+if [[ -z "${TARGETS:-}" ]]; then
   TARGETS=$(cat .github/vars/default.targets.json)
 fi
 
 # If BINARIES is empty or unset, use default.binaries.json
-if [ -z "${BINARIES:-}" ]; then
+if [[ -z "${BINARIES:-}" ]]; then
   BINARIES=$(cat .github/vars/default.binaries.json)
 fi
 

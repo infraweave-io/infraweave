@@ -7,7 +7,7 @@ set -euo pipefail
 # - Commits since last tag (analyzing for breaking changes, features, patches)
 # - Context (PR, branch, release status)
 
-if [ -z "${IS_FORK:-}" ]; then
+if [[ -z "${IS_FORK:-}" ]]; then
   IS_FORK=false
 fi
 
@@ -15,13 +15,13 @@ echo "::group::🔍 Finding base tag"
 # With fetch-depth: 0 and fetch-tags: true, all tags and history are available.
 # Get the OSS stable release tag "v[n].[n].[n]"
 OSS_TAG=$(git tag --merged HEAD --sort=-creatordate 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' -m 1)
-if [ -z "$OSS_TAG" ]; then
+if [[ -z "$OSS_TAG" ]]; then
   echo "⚠️  No OSS tags found in repository, using v0.0.0 as baseline"
   OSS_TAG="v0.0.0"
 fi
 OSS_VERSION=${OSS_TAG#v}
 BASE_TAG=$(git tag --merged HEAD --sort=-creatordate 2>/dev/null | grep -E 'v[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+\.[0-9]+\.[0-9]+$' -m 1 || echo "$OSS_TAG")
-if [ -z "$BASE_TAG" ]; then
+if [[ -z "$BASE_TAG" ]]; then
   BASE_TAG=$OSS_TAG
 fi
 echo "✅ Found base tag: $BASE_TAG"
@@ -29,7 +29,7 @@ echo "::endgroup::"
 
 echo "::group::📊 Analyzing commits"
 # Get all commit messages since last tag (subject and body)
-if [ "$BASE_TAG" = "v0.0.0" ]; then
+if [[ "$BASE_TAG" = "v0.0.0" ]]; then
   # If no tags exist, get all commits
   echo "📝 Retrieving all commits (no previous tag found)"
   COMMITS=$(git log --pretty=format:"%s%n%b" --no-merges)
@@ -41,7 +41,7 @@ fi
 
 # Count commits (handle empty case)
 # Use git rev-list for accurate commit counting
-if [ "$BASE_TAG" = "v0.0.0" ]; then
+if [[ "$BASE_TAG" = "v0.0.0" ]]; then
   # If no tags exist, count all commits
   COMMIT_COUNT=$(git rev-list --count HEAD --no-merges 2>/dev/null || echo "0")
 else
@@ -53,7 +53,7 @@ echo "📈 Total commits since ${BASE_TAG}: $COMMIT_COUNT"
 echo "::endgroup::"
 
 # If no commits, return the same version
-if [ "$COMMIT_COUNT" -eq 0 ]; then
+if [[ "$COMMIT_COUNT" -eq 0 ]]; then
   echo "commit_count=$COMMIT_COUNT" >> $GITHUB_OUTPUT
   echo "base_tag=$BASE_TAG" >> $GITHUB_OUTPUT
   echo "version=${BASE_TAG#v}" >> $GITHUB_OUTPUT
@@ -87,7 +87,7 @@ if [ "$COMMIT_COUNT" -eq 0 ]; then
 fi
 
 echo "::group::🏷️  Extracting base version"
-if [ "$IS_FORK" = "true" ]; then
+if [[ "$IS_FORK" = "true" ]]; then
   # Extract version from buildmetadata
   if [[ "$BASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+\+([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
     MAJOR="${BASH_REMATCH[1]}"
@@ -129,14 +129,14 @@ trap "rm -f '$TEMP_COMMITS'" EXIT
 HAS_BREAKING=0
 HAS_FEAT=0
 
-if [ "$COMMIT_COUNT" -gt 0 ]; then
+if [[ "$COMMIT_COUNT" -gt 0 ]]; then
   echo "Checking commits for breaking changes and features..."
   echo ""
   
   # Get commit data with null byte separator between commits
   # Format: <hash>\0<subject>\0<full_message>\0
   # Using separate fields to avoid issues with | in commit messages
-  if [ "$BASE_TAG" = "v0.0.0" ]; then
+  if [[ "$BASE_TAG" = "v0.0.0" ]]; then
     git log --no-merges --pretty=format:"%H%x00%s%x00%B%x00" > "$TEMP_COMMITS"
   else
     git log ${BASE_TAG}..HEAD --no-merges --pretty=format:"%H%x00%s%x00%B%x00" > "$TEMP_COMMITS"
@@ -147,7 +147,7 @@ if [ "$COMMIT_COUNT" -gt 0 ]; then
   while IFS= read -r -d '' COMMIT_HASH && \
         IFS= read -r -d '' COMMIT_SUBJECT && \
         IFS= read -r -d '' COMMIT_MSG; do
-    if [ -z "$COMMIT_HASH" ]; then
+    if [[ -z "$COMMIT_HASH" ]]; then
       continue
     fi
     
@@ -155,7 +155,7 @@ if [ "$COMMIT_COUNT" -gt 0 ]; then
     COMMIT_HASH=$(echo -n "$COMMIT_HASH" | tr -d '\n\r')
     COMMIT_SUBJECT=$(echo "$COMMIT_SUBJECT" | head -n1 | tr -d '\n\r')
     # Use hash as fallback if subject is empty
-    if [ -z "$COMMIT_SUBJECT" ]; then
+    if [[ -z "$COMMIT_SUBJECT" ]]; then
       COMMIT_SUBJECT="(no subject)"
     fi
     
@@ -166,11 +166,11 @@ if [ "$COMMIT_COUNT" -gt 0 ]; then
     BODY=$(echo "$COMMIT_MSG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     
     # Remove subject from body if it appears at the start (to avoid duplication)
-    if [ -n "$BODY" ] && [ -n "$COMMIT_SUBJECT" ]; then
+    if [[ -n "$BODY" ]] && [[ -n "$COMMIT_SUBJECT" ]]; then
       # Check if body starts with subject (case-insensitive, allowing for whitespace)
       BODY_FIRST_LINE=$(echo "$BODY" | head -n1 | sed 's/^[[:space:]]*//')
       SUBJECT_CLEAN=$(echo "$COMMIT_SUBJECT" | sed 's/^[[:space:]]*//')
-      if [ "$BODY_FIRST_LINE" = "$SUBJECT_CLEAN" ]; then
+      if [[ "$BODY_FIRST_LINE" = "$SUBJECT_CLEAN" ]]; then
         # Remove first line from body
         BODY=$(echo "$BODY" | sed '1d' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
       fi
@@ -178,7 +178,7 @@ if [ "$COMMIT_COUNT" -gt 0 ]; then
     
     # Build full message: subject + body (if present)
     FULL_MSG="$COMMIT_SUBJECT"
-    if [ -n "$BODY" ]; then
+    if [[ -n "$BODY" ]]; then
       FULL_MSG="$COMMIT_SUBJECT"$'\n'"$BODY"
     fi
     
@@ -194,7 +194,7 @@ if [ "$COMMIT_COUNT" -gt 0 ]; then
     fi
     
     # Check for features (only if not already marked as breaking)
-    if [ "$IS_BREAKING" -eq 0 ]; then
+    if [[ "$IS_BREAKING" -eq 0 ]]; then
       if echo "$COMMIT_MSG" | grep -qiE "^feat" 2>/dev/null; then
         HAS_FEAT=1
         printf "🟢 %s - Feature\n" "$SHORT_HASH"
@@ -212,12 +212,12 @@ fi
 rm -f "$TEMP_COMMITS"
 trap - EXIT
 
-if [ "$HAS_BREAKING" -eq 0 ] && [ "$HAS_FEAT" -eq 0 ]; then
+if [[ "$HAS_BREAKING" -eq 0 ]] && [[ "$HAS_FEAT" -eq 0 ]]; then
   echo "No breaking changes or features detected"
 fi
 
-echo "Breaking changes: $([ "$HAS_BREAKING" -eq 1 ] && echo "Yes" || echo "No")"
-echo "Features:         $([ "$HAS_FEAT" -eq 1 ] && echo "Yes" || echo "No")"
+echo "Breaking changes: $([[ "$HAS_BREAKING" -eq 1 ]] && echo "Yes" || echo "No")"
+echo "Features:         $([[ "$HAS_FEAT" -eq 1 ]] && echo "Yes" || echo "No")"
 echo "::endgroup::"
 
 echo "::group::📈 Calculating version increment"
@@ -227,8 +227,8 @@ echo "  VERSION_STABLE: $VERSION_STABLE"
 
 # Calculate new version based on rules
 VERSION_REASON=""
-if [ "$HAS_BREAKING" -eq 1 ]; then
-  if [ "$VERSION_STABLE" = "false" ]; then
+if [[ "$HAS_BREAKING" -eq 1 ]]; then
+  if [[ "$VERSION_STABLE" = "false" ]]; then
     # Breaking change but VERSION_STABLE=false: treat as minor increment
     NEW_MAJOR=$MAJOR
     NEW_MINOR=$((MINOR + 1))
@@ -248,7 +248,7 @@ if [ "$HAS_BREAKING" -eq 1 ]; then
     echo "   Incrementing MAJOR version: ${MAJOR} → ${NEW_MAJOR}"
     echo "   Resetting MINOR and PATCH to 0"
   fi
-elif [ "$HAS_FEAT" -eq 1 ]; then
+elif [[ "$HAS_FEAT" -eq 1 ]]; then
   # Feature: increment minor, reset patch
   NEW_MAJOR=$MAJOR
   NEW_MINOR=$((MINOR + 1))
@@ -274,7 +274,7 @@ echo "::endgroup::"
 echo "::group::🏷️  Determining version suffix"
 # Determine the scenario and apply appropriate suffix
 SHORT_SHA=$(git rev-parse --short HEAD)
-if [ "$IS_FORK" = "true" ]; then
+if [[ "$IS_FORK" = "true" ]]; then
   BASE_VERSION=$OSS_VERSION
   FORK_VERSION="${CALCULATED_VERSION}."
 else
@@ -284,7 +284,7 @@ fi
 
 echo "  Is fork:         $IS_FORK"
 echo "  Is pull request: $IS_PULL_REQUEST"
-if [ "$IS_PULL_REQUEST" = "true" ]; then
+if [[ "$IS_PULL_REQUEST" = "true" ]]; then
   echo "  PR number:       $PR_NUMBER"
 fi
 echo "  Current branch:  $CURRENT_BRANCH"
@@ -295,20 +295,20 @@ echo "  Short SHA:       $SHORT_SHA"
 
 SUFFIX_REASON=""
 # Scenario 1: Pull Request (check first, as PRs are typically on non-default branches)
-if [ "$IS_PULL_REQUEST" = "true" ]; then
+if [[ "$IS_PULL_REQUEST" = "true" ]]; then
   NEW_VERSION="${BASE_VERSION}-dev${COMMIT_COUNT}+pr${PR_NUMBER}.${FORK_VERSION}${SHORT_SHA}"
   SUFFIX_REASON="Pull request build (PR #$PR_NUMBER)"
   echo "  ✅ Scenario: Pull request"
 
 # Scenario 2: Non-release branch (ignore release input)
-elif [ "$CURRENT_BRANCH" != "$RELEASE_BRANCH" ]; then
+elif [[ "$CURRENT_BRANCH" != "$RELEASE_BRANCH" ]]; then
   NEW_VERSION="${BASE_VERSION}-dev${COMMIT_COUNT}+br.${FORK_VERSION}${SHORT_SHA}"
   SUFFIX_REASON="Non-release branch build ($CURRENT_BRANCH)"
   echo "  ✅ Scenario: Non-release branch"
 
 # Scenario 3: Release (release branch, is_release=true, is_pre_release=false)
-elif [ "$IS_RELEASE" = "true" ] && [ "$IS_PRE_RELEASE" != "true" ]; then
-  if [ "$IS_FORK" = "true" ]; then
+elif [[ "$IS_RELEASE" = "true" ]] && [[ "$IS_PRE_RELEASE" != "true" ]]; then
+  if [[ "$IS_FORK" = "true" ]]; then
     NEW_VERSION="${BASE_VERSION}+${CALCULATED_VERSION}"
   else
     NEW_VERSION="$BASE_VERSION"
@@ -317,8 +317,8 @@ elif [ "$IS_RELEASE" = "true" ] && [ "$IS_PRE_RELEASE" != "true" ]; then
   echo "  ✅ Scenario: Release build"
 
 # Scenario 4: Pre-release (release branch, is_release=true, is_pre_release=true)
-elif [ "$IS_RELEASE" = "true" ] && [ "$IS_PRE_RELEASE" = "true" ]; then
-  if [ "$IS_FORK" = "true" ]; then
+elif [[ "$IS_RELEASE" = "true" ]] && [[ "$IS_PRE_RELEASE" = "true" ]]; then
+  if [[ "$IS_FORK" = "true" ]]; then
     NEW_VERSION="${BASE_VERSION}-rc${COMMIT_COUNT}+${CALCULATED_VERSION}"
   else
     NEW_VERSION="${BASE_VERSION}-rc${COMMIT_COUNT}"
