@@ -203,9 +203,6 @@ jobs:
         with:
           tofu_version: 1.11.4
 
-      - name: Alias tofu as terraform
-        run: sudo ln -sf $(which tofu) /usr/local/bin/terraform
-
       - name: Docker Login
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
