@@ -286,7 +286,9 @@ pub async fn terraform_graph(
             let graph_dot_file_path = Path::new(graph_dot);
             let graph_json = &command_result.stdout;
             // Write the stdout content to the file without parsing to be uploaded later
-            std::fs::write(graph_dot_file_path, graph_json).expect("Unable to write to file");
+            fs::write(graph_dot_file_path, graph_json)
+                .await
+                .expect("Unable to write to file");
 
             let graph_raw_json_key = format!(
                 "{}{}/{}/{}_graph.dot",
@@ -420,7 +422,9 @@ pub async fn terraform_show(
             let output_json = &command_result.stdout;
 
             // Write the stdout content to the file without parsing to be used for OPA policy checks
-            std::fs::write(tf_output_file_path, output_json).expect("Unable to write to file");
+            fs::write(tf_output_file_path, output_json)
+                .await
+                .expect("Unable to write to file");
 
             let content: Value = serde_json::from_str(output_json).unwrap();
 

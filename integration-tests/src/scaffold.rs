@@ -474,7 +474,8 @@ pub async fn upload_file(
     use base64::engine::general_purpose::STANDARD as base64_engine;
     use base64::Engine;
 
-    let file_content = std::fs::read(file_path)
+    let file_content = tokio::fs::read(file_path)
+        .await
         .map_err(|e| anyhow::anyhow!("Failed to read file {}: {}", file_path, e))?;
     let zip_base64 = base64_engine.encode(file_content);
 

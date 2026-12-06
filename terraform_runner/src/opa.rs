@@ -62,7 +62,7 @@ pub async fn download_policy(policy: &env_defs::PolicyResp) {
         }
     }
 
-    let metadata = std::fs::metadata("policy.zip").unwrap();
+    let metadata = tokio::fs::metadata("policy.zip").await.unwrap();
     log::info!("Size of policy.zip: {:?} bytes", metadata.len());
 
     match env_utils::unzip_file(Path::new("policy.zip"), Path::new("./")) {
@@ -120,8 +120,10 @@ pub async fn run_opa_policy_checks(
         // Store policy input in a JSON file
         let policy_input_file = "./policy_input.json";
         let policy_input_file_path = Path::new(policy_input_file);
-        let policy_input_file = File::create(policy_input_file_path).unwrap();
-        serde_json::to_writer(policy_input_file, &policy.data).unwrap();
+        let policy_input = serde_json::to_vec(&policy.data).unwrap();
+        tokio::fs::write(policy_input_file_path, policy_input)
+            .await
+            .unwrap();
 
         let rego_files: Vec<String> = get_all_rego_filenames_in_cwd();
 
@@ -197,7 +199,7 @@ pub async fn run_opa_policy_checks(
 
         // Delete rego files after each policy check to avoid conflicts
         for rego_file in &rego_files {
-            std::fs::remove_file(rego_file).unwrap();
+            tokio::fs::remove_file(rego_file).await.unwrap();
         }
     }
 

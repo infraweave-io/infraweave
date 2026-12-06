@@ -6,7 +6,6 @@ use rustls::pki_types::CertificateDer;
 use rustls::ServerConfig;
 use rustls_pemfile::certs;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,8 +157,8 @@ pub async fn start_webhook_server(
         println!("Starting webhook server with TLS on {}", addr);
 
         // Load certificates
-        let cert_pem = fs::read(&cert_path)?;
-        let key_pem = fs::read(&key_path)?;
+        let cert_pem = tokio::fs::read(&cert_path).await?;
+        let key_pem = tokio::fs::read(&key_path).await?;
 
         // Parse certificates
         let certs: Vec<CertificateDer> =
