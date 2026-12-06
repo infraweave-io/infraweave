@@ -2954,7 +2954,6 @@ impl App {
 
     /// Save the claim builder's generated YAML to a file
     pub async fn save_claim_to_file(&mut self) -> Result<()> {
-        use std::fs;
         use std::path::PathBuf;
 
         // Validate the form first
@@ -2980,7 +2979,7 @@ impl App {
         filepath.push(&filename);
 
         // Write to file
-        match fs::write(&filepath, &self.claim_builder_state.generated_yaml) {
+        match tokio::fs::write(&filepath, &self.claim_builder_state.generated_yaml).await {
             Ok(_) => {
                 self.detail_state
                     .show_message(format!("Claim saved to: {}", filepath.display()));

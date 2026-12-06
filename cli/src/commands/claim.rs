@@ -157,7 +157,7 @@ pub async fn handle_destroy(
 
     let path = Path::new(deployment_id_or_path);
     if path.exists() && path.is_file() {
-        if let Ok(content) = std::fs::read_to_string(path) {
+        if let Ok(content) = tokio::fs::read_to_string(path).await {
             let docs: Vec<serde_yaml::Value> = serde_yaml::Deserializer::from_str(&content)
                 .filter_map(|doc| match serde_yaml::Value::deserialize(doc) {
                     Ok(v) => Some(v),
@@ -240,11 +240,13 @@ pub async fn handle_destroy(
                 info!("Successfully followed destroy operation");
 
                 if store_files {
-                    std::fs::write("overview.txt", tables.overview)
+                    tokio::fs::write("overview.txt", tables.overview)
+                        .await
                         .expect("Failed to write overview file");
                     println!("Overview written to overview.txt");
 
-                    std::fs::write("std_output.txt", tables.std_output)
+                    tokio::fs::write("std_output.txt", tables.std_output)
+                        .await
                         .expect("Failed to write std output file");
                     println!("Std output written to std_output.txt");
                 }

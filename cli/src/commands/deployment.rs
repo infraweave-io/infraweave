@@ -175,7 +175,8 @@ pub async fn handle_get_logs(job_id: &str, output_path: Option<&str>) {
 
     if let Some(path) = output_path {
         exit_on_err(
-            std::fs::write(path, &log_content)
+            tokio::fs::write(path, &log_content)
+                .await
                 .map_err(|e| anyhow::anyhow!("Failed to write to {}: {}", path, e)),
         );
         println!("Logs successfully written to: {}", path);
