@@ -1447,24 +1447,24 @@ mod tests {
                 "actions": ["update"],
                 "before": {
                     "engine": "postgres",
-                    "old_password": "old-secret",
+                    "old_sensitive_attr": "old-value",
                     "tags": {
                         "public": "value"
                     }
                 },
                 "after": {
                     "engine": "postgres",
-                    "new_password": "new-secret",
+                    "new_sensitive_attr": "new-value",
                     "tags": {
                         "public": "value",
                         "secret_key": "secret-value"
                     }
                 },
                 "before_sensitive": {
-                    "old_password": true
+                    "old_sensitive_attr": true
                 },
                 "after_sensitive": {
-                    "new_password": true,
+                    "new_sensitive_attr": true,
                     "tags": {
                         "secret_key": true
                     }
@@ -1477,7 +1477,7 @@ mod tests {
 
         // Sensitive field deletion
         assert_eq!(
-            changes.get("old_password").unwrap(),
+            changes.get("old_sensitive_attr").unwrap(),
             &serde_json::json!({
                 "before": "[REDACTED]",
                 "after": null,
@@ -1487,7 +1487,7 @@ mod tests {
 
         // Sensitive field addition
         assert_eq!(
-            changes.get("new_password").unwrap(),
+            changes.get("new_sensitive_attr").unwrap(),
             &serde_json::json!({
                 "before": null,
                 "after": "[REDACTED]",
