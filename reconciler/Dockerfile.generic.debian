@@ -6,4 +6,7 @@ COPY --chmod=+x binaries/reconciler-${TARGETOS}-${TARGETARCH}-musl /usr/local/bi
 
 WORKDIR /app
 
+# Run as the unprivileged user that ships with distroless images.
+USER nonroot:nonroot
+
 CMD ["reconciler"]

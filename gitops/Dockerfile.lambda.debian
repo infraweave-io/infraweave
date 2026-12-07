@@ -10,5 +10,8 @@ ENV AWS_LAMBDA_RUNTIME_API="aws-runtime-interface.emulator"
 # Expose the Lambda runtime port
 EXPOSE 8080
 
+# Run as the unprivileged user that ships with distroless images.
+USER nonroot:nonroot
+
 # Entry point to the Lambda runtime API
 ENTRYPOINT ["/usr/local/bin/bootstrap"]
