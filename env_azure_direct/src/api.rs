@@ -14,6 +14,62 @@ use serde_json::{json, Value};
 
 use crate::custom::CustomImdsCredential;
 
+// Helper function to provide user-friendly error messages for Azure credential issues
+fn format_credential_error(e: &anyhow::Error) -> anyhow::Error {
+    let error_display = format!("{}", e);
+
+    // Build a string representation of the entire error chain
+    let mut error_chain = error_display.clone();
+    let mut current_error: Option<&dyn std::error::Error> = e.source();
+    while let Some(source) = current_error {
+        error_chain.push_str(&format!(" -> {}", source));
+        current_error = source.source();
+    }
+
+    if error_chain.contains("CredentialUnavailable")
+        || error_chain.contains("No credential provider succeeded")
+    {
+        return anyhow::anyhow!(
+            "Authentication error: No Azure credential source available.\n\
+            Please authenticate (e.g., run 'az login') or set up a service principal.\n\
+            Tip: Run with --verbose flag to see detailed logs"
+        );
+    }
+
+    if error_chain.contains("AuthorizationFailed")
+        || error_chain.contains("403")
+        || error_chain.contains("Forbidden")
+    {
+        return anyhow::anyhow!(
+            "Authentication error: Access denied by Azure. Your session may have expired.\n\
+            Please refresh your credentials (e.g., run 'az login')\n\
+            Tip: Run with --verbose flag to see detailed logs"
+        );
+    }
+
+    if error_chain.contains("ExpiredToken")
+        || error_chain.contains("InvalidAuthenticationToken")
+        || error_chain.contains("TokenExpired")
+    {
+        return anyhow::anyhow!(
+            "Authentication error: Azure session has expired.\n\
+            Please refresh your credentials (e.g., run 'az login')\n\
+            Tip: Run with --verbose flag to see detailed logs"
+        );
+    }
+
+    if error_chain.contains("401") || error_chain.contains("Unauthorized") {
+        return anyhow::anyhow!(
+            "Authentication error: Unauthorized. Please ensure you are logged in to Azure.\n\
+            Run 'az login' or check your service principal credentials.\n\
+            Tip: Run with --verbose flag to see detailed logs"
+        );
+    }
+
+    // Return original error if it's not credential-related
+    anyhow::anyhow!("{}", e)
+}
+
 pub async fn get_project_id() -> Result<String, anyhow::Error> {
     let subscription_id =
         std::env::var("AZURE_SUBSCRIPTION_ID").expect("AZURE_SUBSCRIPTION_ID not set");
@@ -82,21 +138,20 @@ pub async fn run_function(
         let credential = CustomImdsCredential::new();
         credential
             .get_token(&[&scope], None)
-            .await?
+            .await
+            .map_err(|e| format_credential_error(&anyhow::anyhow!("{}", e)))?
             .token
             .secret()
             .to_string()
     } else {
-        match DeveloperToolsCredential::new(None)?
+        DeveloperToolsCredential::new(None)
+            .map_err(|e| format_credential_error(&anyhow::anyhow!("{}", e)))?
             .get_token(&[&scope], None)
             .await
-        {
-            Ok(token) => token.token.secret().to_owned(),
-            Err(e) => {
-                error!("Failed to get token for scope {}: {}", scope, e);
-                "error".to_string()
-            }
-        }
+            .map_err(|e| format_credential_error(&anyhow::anyhow!("{}", e)))?
+            .token
+            .secret()
+            .to_owned()
     };
 
     // Convert payload to a JSON string and log sanitized payload
