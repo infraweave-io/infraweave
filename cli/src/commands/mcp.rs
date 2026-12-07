@@ -6,8 +6,8 @@
 //! subcommand and writes IDE/Claude Desktop config files.
 
 use serde_json::{json, Value};
-use std::fs;
 use std::path::PathBuf;
+use tokio::fs;
 
 /// Run the MCP server on stdio. Blocks until the client disconnects.
 ///
@@ -55,11 +55,13 @@ pub async fn setup_vscode() -> anyhow::Result<()> {
 
     let mut config: Value = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
+            .await
             .map_err(|e| anyhow::anyhow!("Failed to read mcp.json: {}", e))?;
         serde_json::from_str(&content).unwrap_or_else(|_| json!({}))
     } else {
         if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent)
+                .await
                 .map_err(|e| anyhow::anyhow!("Failed to create settings directory: {}", e))?;
         }
         json!({})
@@ -79,6 +81,7 @@ pub async fn setup_vscode() -> anyhow::Result<()> {
     let serialized = serde_json::to_string_pretty(&config)
         .map_err(|e| anyhow::anyhow!("Failed to serialize MCP config: {}", e))?;
     fs::write(&config_path, serialized)
+        .await
         .map_err(|e| anyhow::anyhow!("Failed to write mcp.json: {}", e))?;
 
     println!("\nSuccessfully configured InfraWeave MCP server in VS Code.");
@@ -113,11 +116,13 @@ pub async fn setup_claude() -> anyhow::Result<()> {
 
     let mut config: Value = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
+            .await
             .map_err(|e| anyhow::anyhow!("Failed to read claude_desktop_config.json: {}", e))?;
         serde_json::from_str(&content).unwrap_or_else(|_| json!({}))
     } else {
         if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent)
+                .await
                 .map_err(|e| anyhow::anyhow!("Failed to create config directory: {}", e))?;
         }
         json!({})
@@ -137,6 +142,7 @@ pub async fn setup_claude() -> anyhow::Result<()> {
     let serialized = serde_json::to_string_pretty(&config)
         .map_err(|e| anyhow::anyhow!("Failed to serialize config: {}", e))?;
     fs::write(&config_path, serialized)
+        .await
         .map_err(|e| anyhow::anyhow!("Failed to write claude_desktop_config.json: {}", e))?;
 
     println!("\nSuccessfully configured InfraWeave MCP server in Claude Desktop.");

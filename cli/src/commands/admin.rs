@@ -1,5 +1,3 @@
-use std::fs::remove_file;
-
 use env_defs::{CloudProvider, ExtraData};
 use env_utils::{
     create_temp_dir, download_zip, get_extra_environment_variables_all, store_backend_file,
@@ -73,7 +71,7 @@ pub async fn handle_setup_workspace(deployment_id: &str, environment_id: &str) {
     let zip_path = new_dir.join("temp-module.zip");
     download_zip(&url, &zip_path).await.unwrap();
     unzip_file(&zip_path, &new_dir).unwrap();
-    remove_file(&zip_path).unwrap();
+    tokio::fs::remove_file(&zip_path).await.unwrap();
 
     let extra_vars_values = get_extra_environment_variables_all(
         &deployment.deployment_id,
