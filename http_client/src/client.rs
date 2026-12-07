@@ -341,6 +341,71 @@ fn check_token_expiry(token: &str) -> Result<()> {
 
 /// Make an authenticated HTTP GET request using JWT token
 async fn http_get(path: &str) -> Result<Value> {
+    http_get_with_next_token(path, &[])
+        .await
+        .map(|(body, _)| body)
+}
+
+/// Response header carrying the cursor for the next page of a list endpoint.
+const NEXT_TOKEN_HEADER: &str = "x-next-token";
+
+/// Upper bound on pages followed for one list, so a server that keeps handing back
+/// fresh tokens cannot keep the client looping forever.
+const MAX_LIST_PAGES: usize = 1000;
+
+/// GET a list endpoint and follow its `x-next-token` header until the list is complete.
+///
+/// List endpoints return one database page per request; the rest of the list is only
+/// reachable by sending the token back as `?next_token=`. A page can be empty and
+/// still carry a token, so the loop continues until the token is absent.
+async fn http_get_all_pages(path: &str) -> Result<Vec<Value>> {
+    collect_pages(|token| async move {
+        let query: Vec<(&str, &str)> = token
+            .as_deref()
+            .map(|t| vec![("next_token", t)])
+            .unwrap_or_default();
+        http_get_with_next_token(path, &query).await
+    })
+    .await
+    .with_context(|| format!("Failed to list {}", path))
+}
+
+/// Concatenate the array pages `fetch` returns, passing each page's token to the
+/// next call. Stops when a page has no token, or repeats the token it was asked
+/// with, which would otherwise loop on the same page.
+async fn collect_pages<F, Fut>(mut fetch: F) -> Result<Vec<Value>>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<(Value, Option<String>)>>,
+{
+    let mut items = Vec::new();
+    let mut token: Option<String> = None;
+
+    for _ in 0..MAX_LIST_PAGES {
+        let (body, next) = fetch(token.clone()).await?;
+        match body {
+            Value::Array(page) => items.extend(page),
+            other => return Err(anyhow!("Expected array response, got: {}", other)),
+        }
+
+        match next {
+            Some(next) if !next.is_empty() && Some(&next) != token.as_ref() => token = Some(next),
+            _ => return Ok(items),
+        }
+    }
+
+    Err(anyhow!(
+        "List did not finish within {} pages",
+        MAX_LIST_PAGES
+    ))
+}
+
+/// Make an authenticated HTTP GET request with query parameters, returning the JSON
+/// body and the `x-next-token` response header if the server sent one.
+async fn http_get_with_next_token(
+    path: &str,
+    query: &[(&str, &str)],
+) -> Result<(Value, Option<String>)> {
     let endpoint = get_api_endpoint()?;
     let token = get_id_token().await?;
     let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
@@ -349,6 +414,7 @@ async fn http_get(path: &str) -> Result<Value> {
 
     let request = client
         .get(&url)
+        .query(query)
         .header("Authorization", format!("Bearer {}", token))
         .header("Content-Type", "application/json")
         .header("Accept-Encoding", "gzip, deflate, br, zstd");
@@ -379,10 +445,18 @@ async fn http_get(path: &str) -> Result<Value> {
         ));
     }
 
-    response
+    let next_token = response
+        .headers()
+        .get(NEXT_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let body = response
         .json()
         .await
-        .context("Failed to parse JSON response")
+        .context("Failed to parse JSON response")?;
+
+    Ok((body, next_token))
 }
 
 /// Make an authenticated HTTP GET request returning the raw response body bytes.
@@ -487,17 +561,11 @@ pub async fn http_get_all_latest_modules(_track: &str) -> Result<Vec<ModuleResp>
     // Note: The HTTP API doesn't filter by track, it returns all latest modules
     // Track filtering happens client-side
     let path = "/api/v1/modules";
-    let response = http_get(path).await?;
-
-    // Parse the response - it should be an array of modules
-    if let Some(items) = response.as_array() {
-        items
-            .iter()
-            .map(|item| serde_json::from_value(item.clone()).context("Failed to parse module"))
-            .collect()
-    } else {
-        Err(anyhow!("Expected array response from modules endpoint"))
-    }
+    http_get_all_pages(path)
+        .await?
+        .into_iter()
+        .map(|item| serde_json::from_value(item).context("Failed to parse module"))
+        .collect()
 }
 
 /// Get all latest stacks via HTTP API
@@ -505,31 +573,21 @@ pub async fn http_get_all_latest_stacks(_track: &str) -> Result<Vec<ModuleResp>>
     // Note: The HTTP API doesn't filter by track, it returns all latest stacks
     // Track filtering happens client-side
     let path = "/api/v1/stacks";
-    let response = http_get(path).await?;
-
-    if let Some(items) = response.as_array() {
-        items
-            .iter()
-            .map(|item| serde_json::from_value(item.clone()).context("Failed to parse stack"))
-            .collect()
-    } else {
-        Err(anyhow!("Expected array response from stacks endpoint"))
-    }
+    http_get_all_pages(path)
+        .await?
+        .into_iter()
+        .map(|item| serde_json::from_value(item).context("Failed to parse stack"))
+        .collect()
 }
 
 /// Get all latest providers via HTTP API
 pub async fn http_get_all_latest_providers() -> Result<Vec<ProviderResp>> {
     let path = "/api/v1/providers";
-    let response = http_get(path).await?;
-
-    if let Some(items) = response.as_array() {
-        items
-            .iter()
-            .map(|item| serde_json::from_value(item.clone()).context("Failed to parse provider"))
-            .collect()
-    } else {
-        Err(anyhow!("Expected array response from providers endpoint"))
-    }
+    http_get_all_pages(path)
+        .await?
+        .into_iter()
+        .map(|item| serde_json::from_value(item).context("Failed to parse provider"))
+        .collect()
 }
 
 /// Get a specific module version via HTTP API
@@ -552,20 +610,11 @@ pub async fn http_get_all_versions_for_module(
     module: &str,
 ) -> Result<Vec<ModuleResp>> {
     let path = format!("/api/v1/modules/versions/{}/{}", track, module);
-    let response = http_get(&path).await?;
-
-    if let Some(items) = response.as_array() {
-        items
-            .iter()
-            .map(|item| {
-                serde_json::from_value(item.clone()).context("Failed to parse module version")
-            })
-            .collect()
-    } else {
-        Err(anyhow!(
-            "Expected array response from module versions endpoint"
-        ))
-    }
+    http_get_all_pages(&path)
+        .await?
+        .into_iter()
+        .map(|item| serde_json::from_value(item).context("Failed to parse module version"))
+        .collect()
 }
 
 /// Get a specific stack version via HTTP API
@@ -582,44 +631,23 @@ pub async fn http_get_stack_version(
 /// Get all versions for a stack via HTTP API
 pub async fn http_get_all_versions_for_stack(track: &str, stack: &str) -> Result<Vec<ModuleResp>> {
     let path = format!("/api/v1/stacks/versions/{}/{}", track, stack);
-    let response = http_get(&path).await?;
-
-    if let Some(items) = response.as_array() {
-        items
-            .iter()
-            .map(|item| {
-                serde_json::from_value(item.clone()).context("Failed to parse stack version")
-            })
-            .collect()
-    } else {
-        Err(anyhow!(
-            "Expected array response from stack versions endpoint"
-        ))
-    }
+    http_get_all_pages(&path)
+        .await?
+        .into_iter()
+        .map(|item| serde_json::from_value(item).context("Failed to parse stack version"))
+        .collect()
 }
 
 /// Get all projects via HTTP API
 pub async fn http_get_all_projects() -> Result<Vec<Value>> {
     let path = "/api/v1/projects";
-    let response = http_get(path).await?;
-
-    if let Some(items) = response.as_array() {
-        Ok(items.clone())
-    } else {
-        Err(anyhow!("Expected array response from projects endpoint"))
-    }
+    http_get_all_pages(path).await
 }
 
 /// Get policies for an environment via HTTP API
 pub async fn http_get_policies(environment: &str) -> Result<Vec<Value>> {
     let path = format!("/api/v1/policies/{}", environment);
-    let response = http_get(&path).await?;
-
-    if let Some(items) = response.as_array() {
-        Ok(items.clone())
-    } else {
-        Err(anyhow!("Expected array response from policies endpoint"))
-    }
+    http_get_all_pages(&path).await
 }
 
 /// Get a specific policy version via HTTP API
@@ -638,13 +666,7 @@ pub async fn http_get_policy_version(
 /// Get deployments for a project/region via HTTP API
 pub async fn http_get_deployments(project: &str, region: &str) -> Result<Vec<Value>> {
     let path = format!("/api/v1/deployments/{}/{}", project, region);
-    let response = http_get(&path).await?;
-
-    if let Some(items) = response.as_array() {
-        Ok(items.clone())
-    } else {
-        Err(anyhow!("Expected array response from deployments endpoint"))
-    }
+    http_get_all_pages(&path).await
 }
 
 /// Get a specific deployment via HTTP API
@@ -697,13 +719,7 @@ pub async fn http_get_events(
         "/api/v1/events/{}/{}/{}/{}",
         project, region, environment, deployment_id
     );
-    let response = http_get(&path).await?;
-
-    if let Some(items) = response.as_array() {
-        Ok(items.clone())
-    } else {
-        Err(anyhow!("Expected array response from events endpoint"))
-    }
+    http_get_all_pages(&path).await
 }
 
 /// Get logs for a job via HTTP API
@@ -720,6 +736,82 @@ pub async fn http_get_logs(project: &str, region: &str, job_id: &str) -> Result<
         // If it's an object, try to serialize it back to a string
         Ok(serde_json::to_string_pretty(&response)?)
     }
+}
+
+/// One line of runner output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogLine {
+    /// Milliseconds since the epoch; 0 when the backend does not report it.
+    pub timestamp: i64,
+    pub message: String,
+}
+
+/// A page of runner output and the cursor to read on from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogPage {
+    pub lines: Vec<LogLine>,
+    /// Pass back to read the lines written after this page. `None` when the backend
+    /// cannot resume (Azure returns the tail of the log on every call).
+    pub next_token: Option<String>,
+}
+
+/// Read one page of a job's logs via HTTP API, starting after `next_token`.
+///
+/// On AWS the token is CloudWatch's forward token. At the end of the stream the
+/// same token comes back, so a caller polling a running job keeps passing the
+/// latest token and gets new lines as the runner writes them.
+pub async fn http_get_log_events(
+    project: &str,
+    region: &str,
+    job_id: &str,
+    next_token: Option<&str>,
+) -> Result<LogPage> {
+    let path = format!("/api/v1/logs/{}/{}/{}", project, region, job_id);
+    let query: Vec<(&str, &str)> = next_token
+        .map(|t| vec![("next_token", t)])
+        .unwrap_or_default();
+    let (body, _) = http_get_with_next_token(&path, &query).await?;
+    parse_log_page(&body)
+}
+
+/// Read the logs response of either backend: AWS returns `events` plus
+/// `nextForwardToken`, Azure returns the whole tail as one `logs` string.
+fn parse_log_page(body: &Value) -> Result<LogPage> {
+    if let Some(events) = body.get("events").and_then(|v| v.as_array()) {
+        let lines = events
+            .iter()
+            .map(|event| LogLine {
+                timestamp: event.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0),
+                message: event
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+            .collect();
+        let next_token = body
+            .get("nextForwardToken")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        return Ok(LogPage { lines, next_token });
+    }
+
+    if let Some(logs) = body.get("logs").and_then(|v| v.as_str()) {
+        let lines = logs
+            .lines()
+            .map(|line| LogLine {
+                timestamp: 0,
+                message: line.to_string(),
+            })
+            .collect();
+        return Ok(LogPage {
+            lines,
+            next_token: None,
+        });
+    }
+
+    Err(anyhow!("Unexpected logs response: {}", body))
 }
 
 /// Get change record via HTTP API
@@ -1007,6 +1099,21 @@ pub async fn http_download_module_zip(
     http_get_bytes(&path).await
 }
 
+/// Download a stack zip as raw bytes via HTTP API.
+///
+/// Uses the stack download endpoint, which streams the zip file directly.
+pub async fn http_download_stack_zip(
+    track: &str,
+    stack_name: &str,
+    stack_version: &str,
+) -> Result<Vec<u8>> {
+    let path = format!(
+        "/api/v1/stack/{}/{}/{}/download",
+        track, stack_name, stack_version
+    );
+    http_get_bytes(&path).await
+}
+
 /// Submit a claim job via the HTTP API
 ///
 /// Posts the claim payload to the server, which inserts the deployment record
@@ -1209,4 +1316,139 @@ pub async fn http_check_deployment_progress(
 
     // Fallback: couldn't determine status from job check
     (true, job_id_short.to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    type Page = Result<(Value, Option<String>)>;
+    type SeenTokens = Arc<Mutex<Vec<Option<String>>>>;
+
+    /// Serves canned `(body, next_token)` pages and records the token each call got.
+    fn pager(
+        pages: Vec<(Value, Option<&str>)>,
+    ) -> (
+        impl FnMut(Option<String>) -> std::future::Ready<Page>,
+        SeenTokens,
+    ) {
+        let pages: VecDeque<_> = pages
+            .into_iter()
+            .map(|(body, token)| (body, token.map(str::to_string)))
+            .collect();
+        let pages = Arc::new(Mutex::new(pages));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_by_fetch = seen.clone();
+        let fetch = move |token: Option<String>| {
+            seen_by_fetch.lock().unwrap().push(token);
+            let page = pages
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| anyhow!("fetched past the last page"));
+            std::future::ready(page)
+        };
+        (fetch, seen)
+    }
+
+    #[tokio::test]
+    async fn collect_pages_follows_tokens_until_absent() {
+        let (fetch, seen) = pager(vec![
+            (json!([1, 2]), Some("a")),
+            (json!([3]), Some("b")),
+            (json!([4, 5]), None),
+        ]);
+
+        let items = collect_pages(fetch).await.unwrap();
+
+        assert_eq!(
+            items,
+            vec![json!(1), json!(2), json!(3), json!(4), json!(5)]
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![None, Some("a".to_string()), Some("b".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_pages_continues_past_an_empty_page_with_a_token() {
+        let (fetch, _) = pager(vec![
+            (json!([]), Some("a")),
+            (json!([]), Some("b")),
+            (json!(["x"]), None),
+        ]);
+
+        assert_eq!(collect_pages(fetch).await.unwrap(), vec![json!("x")]);
+    }
+
+    #[tokio::test]
+    async fn collect_pages_stops_on_a_repeated_or_empty_token() {
+        let (fetch, seen) = pager(vec![(json!([1]), Some("a")), (json!([2]), Some("a"))]);
+        assert_eq!(
+            collect_pages(fetch).await.unwrap(),
+            vec![json!(1), json!(2)]
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
+        let (fetch, seen) = pager(vec![(json!([1]), Some(""))]);
+        assert_eq!(collect_pages(fetch).await.unwrap(), vec![json!(1)]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn collect_pages_rejects_a_non_array_page() {
+        let (fetch, _) = pager(vec![(json!({"error": "nope"}), None)]);
+        assert!(collect_pages(fetch).await.is_err());
+    }
+
+    #[test]
+    fn parse_log_page_reads_aws_events_and_forward_token() {
+        let body = json!({
+            "events": [
+                { "timestamp": 10, "message": "init" },
+                { "timestamp": 11, "message": "apply" }
+            ],
+            "nextForwardToken": "f/123",
+            "nextBackwardToken": "b/1"
+        });
+
+        let page = parse_log_page(&body).unwrap();
+
+        assert_eq!(
+            page.lines,
+            vec![
+                LogLine {
+                    timestamp: 10,
+                    message: "init".into()
+                },
+                LogLine {
+                    timestamp: 11,
+                    message: "apply".into()
+                },
+            ]
+        );
+        assert_eq!(page.next_token.as_deref(), Some("f/123"));
+    }
+
+    #[test]
+    fn parse_log_page_splits_the_azure_tail_without_a_token() {
+        let page = parse_log_page(&json!({ "logs": "one\ntwo\n" })).unwrap();
+
+        assert_eq!(
+            page.lines
+                .iter()
+                .map(|l| l.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        assert_eq!(page.next_token, None);
+    }
+
+    #[test]
+    fn parse_log_page_rejects_an_unknown_shape() {
+        assert!(parse_log_page(&json!({ "unexpected": true })).is_err());
+    }
 }
