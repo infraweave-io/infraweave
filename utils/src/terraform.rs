@@ -10,7 +10,7 @@ use env_defs::{ApiInfraPayload, ExtraData, TfLockProvider};
 use log::warn;
 use serde::Deserialize;
 use serde_json::Value;
-use std::fs::{write, File};
+use std::fs::File;
 use uuid::Uuid;
 
 #[derive(Deserialize, Debug)]
@@ -724,7 +724,7 @@ terraform {{
 
     let path = format!("{}/backend.tf", folder_path);
     let file_path = std::path::Path::new(path.as_str());
-    if let Err(e) = write(file_path, &backend_file_content) {
+    if let Err(e) = tokio::fs::write(file_path, &backend_file_content).await {
         eprintln!("Failed to write to backend.tf: {:?}", e);
         std::process::exit(1);
     }

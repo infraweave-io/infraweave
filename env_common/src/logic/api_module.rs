@@ -42,8 +42,9 @@ pub async fn publish_module(
     oci_artifact_set: Option<OciArtifactSet>,
 ) -> anyhow::Result<(), ModuleError> {
     let module_yaml_path = Path::new(manifest_path).join("module.yaml");
-    let manifest =
-        std::fs::read_to_string(&module_yaml_path).expect("Failed to read module manifest file");
+    let manifest = tokio::fs::read_to_string(&module_yaml_path)
+        .await
+        .expect("Failed to read module manifest file");
 
     let mut module_yaml =
         serde_yaml::from_str::<ModuleManifest>(&manifest).expect("Failed to parse module manifest");
@@ -193,16 +194,19 @@ pub async fn publish_module(
     let tf_root_main = hcl::format::to_string(&module_call_builder).unwrap();
 
     info!("Root module setup:\n{}", &tf_root_providers);
-    std::fs::write(temp_dir.join("providers.tf"), tf_root_providers)
+    tokio::fs::write(temp_dir.join("providers.tf"), tf_root_providers)
+        .await
         .expect("Unable to write root providers.tf");
 
     info!("Root module call:\n{}", &tf_root_main);
-    std::fs::write(temp_dir.join("main.tf"), tf_root_main)
+    tokio::fs::write(temp_dir.join("main.tf"), tf_root_main)
+        .await
         .expect("Unable to write root providers.tf");
 
     let tf_lock_file_content = run_terraform_provider_lock(&temp_dir).await.unwrap(); // runs docker
 
-    std::fs::write(temp_dir.join(".terraform.lock.hcl"), tf_lock_file_content)
+    tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), tf_lock_file_content)
+        .await
         .expect("Unable to write lock-file to module");
 
     let zip_file = match env_utils::get_zip_file(Path::new(temp_dir), &module_yaml_path).await {
@@ -1019,8 +1023,9 @@ pub async fn get_modules_download_url(
 
 pub async fn precheck_module(manifest_path: &String) -> anyhow::Result<(), anyhow::Error> {
     let module_yaml_path = Path::new(manifest_path).join("module.yaml");
-    let manifest =
-        std::fs::read_to_string(&module_yaml_path).expect("Failed to read module manifest file");
+    let manifest = tokio::fs::read_to_string(&module_yaml_path)
+        .await
+        .expect("Failed to read module manifest file");
 
     let module_yaml =
         serde_yaml::from_str::<ModuleManifest>(&manifest).expect("Failed to parse module manifest");

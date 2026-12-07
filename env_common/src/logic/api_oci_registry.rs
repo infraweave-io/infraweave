@@ -83,13 +83,16 @@ impl OCIRegistryProvider {
 
         // Store information that can easily be retrieved later in a CI/CD pipeline
         let path_file_digest = format!("/tmp/infraweave_oci_digest");
-        std::fs::write(&path_file_digest, &manifest_digest).map_err(|e| {
-            anyhow::anyhow!("Failed to write digest to file {}: {}", manifest_digest, e)
-        })?;
+        tokio::fs::write(&path_file_digest, &manifest_digest)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!("Failed to write digest to file {}: {}", manifest_digest, e)
+            })?;
         println!("✓ Stored oci artifact digest in: {}", manifest_digest);
 
         let path_file = format!("/tmp/infraweave_oci_url");
-        std::fs::write(&path_file, &full_path)
+        tokio::fs::write(&path_file, &full_path)
+            .await
             .map_err(|e| anyhow::anyhow!("Failed to write url to file {}: {}", path_file, e))?;
         println!("✓ Stored oci artifact url in: {}", path_file);
 
