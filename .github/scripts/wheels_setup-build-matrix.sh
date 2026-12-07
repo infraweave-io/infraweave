@@ -5,12 +5,12 @@ set -euo pipefail
 # This script creates a build matrix JSON from TARGETS and PYTHON_WHEELS variables
 
 # Set default TARGETS if undefined or empty
-if [ -z "${TARGETS:-}" ]; then
+if [[ -z "${TARGETS:-}" ]]; then
   TARGETS=$(cat .github/vars/default.targets.json)
 fi
 
 # Set default PYTHON_WHEELS if undefined or empty
-if [ -z "${PYTHON_WHEELS:-}" ]; then
+if [[ -z "${PYTHON_WHEELS:-}" ]]; then
   PYTHON_WHEELS=$(cat .github/vars/default.python_wheels.json)
 fi
 

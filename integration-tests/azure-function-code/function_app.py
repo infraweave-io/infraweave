@@ -4,7 +4,7 @@ from azure.storage.blob import BlobServiceClient, generate_blob_sas, BlobSasPerm
 import base64
 import hashlib
 from bootstrap import bootstrap_tables, bootstrap_buckets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -145,7 +145,7 @@ def generate_presigned_url(req: func.HttpRequest) -> func.HttpResponse:
     blob_name = payload.get("key")
     expires_in = payload.get("expires_in", 3600)
 
-    sas_expiry = datetime.utcnow() + timedelta(seconds=expires_in)
+    sas_expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     conn_str = os.environ["BLOB_CONNECTION_STRING"]
     blob_service_client = BlobServiceClient.from_connection_string(conn_str)
 

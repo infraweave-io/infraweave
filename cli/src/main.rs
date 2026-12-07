@@ -636,7 +636,7 @@ async fn main() {
 
     match &cli.command {
         Commands::Plan { claim, .. } | Commands::Apply { claim, .. } => {
-            if let Ok(content) = std::fs::read_to_string(claim) {
+            if let Ok(content) = tokio::fs::read_to_string(claim).await {
                 match serde_yaml::from_str::<env_defs::DeploymentManifest>(&content) {
                     Ok(manifest) => {
                         let _ = env_common::logic::REGION.set(manifest.spec.region);
@@ -887,9 +887,10 @@ async fn main() {
                 let default_branch_full = get_default_branch(); // e.g., "origin/main"
                 let default_branch_name = default_branch_full.trim_start_matches("origin/");
 
-                let current_branch = std::process::Command::new("git")
+                let current_branch = tokio::process::Command::new("git")
                     .args(&["rev-parse", "--abbrev-ref", "HEAD"])
                     .output()
+                    .await
                     .ok()
                     .and_then(|o| {
                         if o.status.success() {
@@ -1064,23 +1065,25 @@ async fn main() {
         }
         Commands::Login { api_endpoint } => {
             // Get endpoint from argument, environment variable, or previously saved config
-            let endpoint = api_endpoint
-                .or_else(|| std::env::var("INFRAWEAVE_API_ENDPOINT").ok())
-                .or_else(|| {
+            let endpoint =
+                match api_endpoint.or_else(|| std::env::var("INFRAWEAVE_API_ENDPOINT").ok()) {
+                    Some(endpoint) => Some(endpoint),
                     // Try to read from existing config file
-                    env_utils::config_path::get_token_path()
-                        .ok()
-                        .and_then(|path| {
-                            std::fs::read_to_string(&path).ok().and_then(|json| {
+                    None => match env_utils::config_path::get_token_path() {
+                        Ok(path) => tokio::fs::read_to_string(&path)
+                            .await
+                            .ok()
+                            .and_then(|json| {
                                 serde_json::from_str::<serde_json::Value>(&json)
                                     .ok()
                                     .and_then(|v| {
                                         v.get("api_endpoint")
                                             .and_then(|e| e.as_str().map(|s| s.to_string()))
                                     })
-                            })
-                        })
-                })
+                            }),
+                        Err(_) => None,
+                    },
+                }
                 .unwrap_or_else(|| {
                     eprintln!("Error: API endpoint must be provided via --api-endpoint");
                     std::process::exit(1);

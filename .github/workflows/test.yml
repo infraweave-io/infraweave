@@ -11,6 +11,8 @@ permissions:
 
 env:
   DOCKER_IMAGE_MIRROR: ghcr.io/${{ github.repository }}
+  # OpenTofu image for run_terraform_provider_lock, from the same mirror
+  INFRAWEAVE_TF_IMAGE: ghcr.io/${{ github.repository }}/opentofu:1
   CARGO_TERM_VERBOSE: true
   K8S_OPENAPI_ENABLED_VERSION: v1.33
   NEXTEST_VERSION: 0.9.132

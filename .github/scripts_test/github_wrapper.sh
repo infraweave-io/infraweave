@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Usage: github_wrapper.sh <script_path> [script_args...]
 
-if [ $# -lt 1 ]; then
+if [[ $# -lt 1 ]]; then
     echo "Usage: $0 <script_path> [script_args...]" >&2
     exit 1
 fi
@@ -37,7 +37,7 @@ fi
 # Print the content of GITHUB_OUTPUT (if any)
 echo ""
 echo "=== GITHUB_OUTPUT content ==="
-if [ -s "$GITHUB_OUTPUT" ]; then
+if [[ -s "$GITHUB_OUTPUT" ]]; then
     cat "$GITHUB_OUTPUT"
 else
     echo "(empty or not set)"
@@ -47,7 +47,7 @@ echo "============================="
 # Print the content of GITHUB_STEP_SUMMARY (if any)
 echo ""
 echo "=== GITHUB_STEP_SUMMARY content ==="
-if [ -s "$GITHUB_STEP_SUMMARY" ]; then
+if [[ -s "$GITHUB_STEP_SUMMARY" ]]; then
     cat "$GITHUB_STEP_SUMMARY"
 else
     echo "(empty or not set)"

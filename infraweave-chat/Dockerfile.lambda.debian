@@ -19,4 +19,7 @@ ENV AWS_LWA_PASS_THROUGH_PATH=/events
 
 EXPOSE 8090
 
+# Run as the unprivileged user that ships with distroless images.
+USER nonroot:nonroot
+
 CMD ["infraweave-chat"]

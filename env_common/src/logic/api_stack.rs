@@ -323,7 +323,8 @@ pub async fn publish_stack(
     let tf_stack_providers = hcl::format::to_string(&tf_provider_mgmt.build()).unwrap();
 
     info!("Root provider setup:\n{}", tf_stack_providers);
-    std::fs::write(temp_dir.join("providers.tf"), &tf_stack_providers)
+    tokio::fs::write(temp_dir.join("providers.tf"), &tf_stack_providers)
+        .await
         .expect("Unable to write root providers.tf");
 
     let tf_stack_main =
@@ -331,11 +332,14 @@ pub async fn publish_stack(
             .expect("Unable to build root main.tf");
 
     info!("Root module calls:\n{}", tf_stack_main);
-    std::fs::write(temp_dir.join("main.tf"), &tf_stack_main).expect("Unable to write root main.tf");
+    tokio::fs::write(temp_dir.join("main.tf"), &tf_stack_main)
+        .await
+        .expect("Unable to write root main.tf");
 
     // Create lock-file
     let tf_lock_file_content = run_terraform_provider_lock(temp_dir).await.unwrap(); // runs docker
-    std::fs::write(temp_dir.join(".terraform.lock.hcl"), &tf_lock_file_content)
+    tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), &tf_lock_file_content)
+        .await
         .expect("Unable to write lock-file to stack");
 
     let _tf_variables: Vec<TfVariable> = variable_collection

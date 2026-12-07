@@ -16,7 +16,9 @@ pub async fn run_claim_file(
     extra_flags: Vec<String>,
 ) -> Result<(), anyhow::Error> {
     // Read claim yaml file:
-    let file_content = std::fs::read_to_string(claim).expect("Failed to read claim file");
+    let file_content = tokio::fs::read_to_string(claim)
+        .await
+        .expect("Failed to read claim file");
 
     // Parse multiple YAML documents
     let claims: Vec<serde_yaml::Value> = serde_yaml::Deserializer::from_str(&file_content)
@@ -115,19 +117,22 @@ pub async fn run_claim_file(
 
         if store_files {
             if !tables.overview.is_empty() {
-                std::fs::write("overview.txt", tables.overview)
+                tokio::fs::write("overview.txt", tables.overview)
+                    .await
                     .expect("Failed to write overview file");
                 println!("Overview written to overview.txt");
             }
 
             if !tables.std_output.is_empty() {
-                std::fs::write("std_output.txt", tables.std_output)
+                tokio::fs::write("std_output.txt", tables.std_output)
+                    .await
                     .expect("Failed to write std output file");
                 println!("Std output written to std_output.txt");
             }
 
             if command == "plan" && !tables.violations.is_empty() {
-                std::fs::write("violations.txt", tables.violations)
+                tokio::fs::write("violations.txt", tables.violations)
+                    .await
                     .expect("Failed to write violations file");
                 println!("Violations written to violations.txt");
             }

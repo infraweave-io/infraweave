@@ -15,7 +15,7 @@ TEMP_BIN_DIR=""
 
 # Cleanup function to remove grep wrapper
 cleanup() {
-    if [ -n "$TEMP_BIN_DIR" ] && [ -d "$TEMP_BIN_DIR" ]; then
+    if [[ -n "$TEMP_BIN_DIR" ]] && [[ -d "$TEMP_BIN_DIR" ]]; then
         rm -rf "$TEMP_BIN_DIR"
     fi
 }
@@ -61,9 +61,9 @@ else
 fi
 
 # PR_NUMBER (only if IS_PULL_REQUEST is true)
-if [ "$IS_PULL_REQUEST" = "true" ]; then
+if [[ "$IS_PULL_REQUEST" = "true" ]]; then
     read -p "PR number: " PR_NUMBER
-    if [ -z "$PR_NUMBER" ]; then
+    if [[ -z "$PR_NUMBER" ]]; then
         echo "Error: PR_NUMBER is required when IS_PULL_REQUEST is true"
         exit 1
     fi
@@ -76,7 +76,7 @@ fi
 # CURRENT_BRANCH
 read -p "Current branch [default: $CURRENT_BRANCH_DEFAULT]: " CURRENT_BRANCH
 CURRENT_BRANCH=${CURRENT_BRANCH:-$CURRENT_BRANCH_DEFAULT}
-if [ -z "$CURRENT_BRANCH" ]; then
+if [[ -z "$CURRENT_BRANCH" ]]; then
     echo "Error: CURRENT_BRANCH is required"
     exit 1
 fi
@@ -90,7 +90,7 @@ if [[ "$IS_CURRENT_RELEASE_BRANCH" =~ ^[yY](es)?$ ]]; then
 else
     read -p "Release branch [default: $DEFAULT_BRANCH_DEFAULT]: " RELEASE_BRANCH
     RELEASE_BRANCH=${RELEASE_BRANCH:-$DEFAULT_BRANCH_DEFAULT}
-    if [ -z "$RELEASE_BRANCH" ]; then
+    if [[ -z "$RELEASE_BRANCH" ]]; then
         echo "Error: RELEASE_BRANCH is required"
         exit 1
     fi
@@ -134,7 +134,7 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "📋 Configuration:"
 echo "  IS_PULL_REQUEST: $IS_PULL_REQUEST"
-if [ "$IS_PULL_REQUEST" = "true" ]; then
+if [[ "$IS_PULL_REQUEST" = "true" ]]; then
     echo "  PR_NUMBER:       $PR_NUMBER"
 fi
 echo "  CURRENT_BRANCH:  $CURRENT_BRANCH"

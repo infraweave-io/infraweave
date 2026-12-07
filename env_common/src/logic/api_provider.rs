@@ -18,7 +18,8 @@ pub async fn publish_provider(
     version_arg: Option<&str>,
 ) -> anyhow::Result<(), ModuleError> {
     let provider_yaml_path = Path::new(manifest_path).join("provider.yaml");
-    let manifest = std::fs::read_to_string(&provider_yaml_path)
+    let manifest = tokio::fs::read_to_string(&provider_yaml_path)
+        .await
         .expect("Failed to read provider manifest file");
 
     let mut provider_yaml = serde_yaml::from_str::<ProviderManifest>(&manifest)

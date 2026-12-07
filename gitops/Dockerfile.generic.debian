@@ -6,4 +6,7 @@ WORKDIR /app
 
 COPY --chmod=+x binaries/gitops-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/gitops
 
+# Run as the unprivileged user that ships with distroless images.
+USER nonroot:nonroot
+
 CMD ["gitops"]

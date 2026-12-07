@@ -38,13 +38,14 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 #### How it works in integration tests
 
-Integration tests start several container images (LocalStack, MinIO, Azurite, and others). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
+Integration tests start several container images (floci, floci-az, the Azure Functions host, k3s, Jaeger, OpenTofu). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
 
 - **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. In `.github/workflows/test.yml`, the integration-test job sets it to `ghcr.io/${{ github.repository }}` so forks automatically target their own GHCR namespace. For local runs, export the same shape if you want mirrored pulls.
-- **Code:** `integration-tests/src/scaffold.rs` defines a private helper `get_image_name(original_image, tag)`.
+- **Code:** `integration-tests/src/scaffold.rs` defines a helper `get_image_name(original_image, tag)`.
   - If `DOCKER_IMAGE_MIRROR` is unset or empty, it returns `(original_image, tag)` unchanged (upstream image references).
-  - If it is set, it matches `original_image` against a fixed list of upstream names (for example `localstack/localstack`, `minio/minio`) and maps each to a **short mirror basename** (for example `localstack`, `minio`). That basename must match the image part of the `to` field in `.github/vars/default.image_mirror.json` (e.g. `to: "localstack:3.0"` → basename `localstack`). It then returns `(format!("{prefix}/{basename}"), tag)`.
+  - If it is set, it matches `original_image` against a fixed list of upstream names (for example `floci/floci`, `rancher/k3s`) and maps each to a **short mirror basename** (for example `floci`, `k3s`). That basename must match the image part of the `to` field in `.github/vars/default.image_mirror.json` (e.g. `to: "floci:2.5.0"` → basename `floci`). It then returns `(format!("{prefix}/{basename}"), tag)`.
   - Any upstream image **not** handled in that `match` is left as the original reference even when the prefix is set, so new services need an explicit mapping in code.
+- **OpenTofu:** module/stack publishes run `ghcr.io/opentofu/opentofu:1` for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `ghcr.io/${{ github.repository }}/opentofu:1`.
 
 #### Populate the mirror
 

@@ -51,8 +51,9 @@ pub async fn get_zip_file(directory: &Path, manifest_yaml_path: &PathBuf) -> io:
             if path.is_file() && path != manifest_yaml_path {
                 let name = path.strip_prefix(directory).unwrap().to_str().unwrap();
                 zip.start_file(name, options)?;
-                let mut f = File::open(path)?;
-                let bytes_copied = io::copy(&mut f, &mut zip)?;
+                let file_bytes = tokio::fs::read(path).await?;
+                zip.write_all(&file_bytes)?;
+                let bytes_copied = file_bytes.len() as u64;
 
                 total_size += bytes_copied;
 
@@ -206,9 +207,8 @@ pub async fn download_zip(url: &str, path: &Path) -> Result<(), anyhow::Error> {
 
     let bytes = resp.bytes().await.context("failed reading body")?;
 
-    let mut file =
-        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
-    file.write_all(&bytes)
+    tokio::fs::write(path, &bytes)
+        .await
         .with_context(|| format!("failed writing to {}", path.display()))?;
 
     Ok(())

@@ -19,8 +19,9 @@ pub async fn publish_policy(
     _environment: &str,
 ) -> anyhow::Result<(), anyhow::Error> {
     let policy_yaml_path = Path::new(&manifest_path).join("policy.yaml");
-    let manifest =
-        std::fs::read_to_string(&policy_yaml_path).expect("Failed to read policy manifest file");
+    let manifest = tokio::fs::read_to_string(&policy_yaml_path)
+        .await
+        .expect("Failed to read policy manifest file");
 
     let policy_yaml =
         serde_yaml::from_str::<PolicyManifest>(&manifest).expect("Failed to parse policy manifest");

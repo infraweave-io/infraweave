@@ -26,10 +26,16 @@ pub const FLOCI_AZ_TAG: &str = "0.17.0";
 pub const FLOCI_AZ_PORT: u16 = 4577;
 /// Locally built Azure Functions image with the test function baked in.
 pub const AZURE_FUNCTION_IMAGE: &str = "infraweave-test-azure-function";
+/// Base of the Azure Functions image; same Python as internal-api.
+pub const AZURE_FUNCTION_BASE_IMAGE: &str = "mcr.microsoft.com/azure-functions/python";
+pub const AZURE_FUNCTION_BASE_TAG: &str = "4-python3.13";
 /// Trace backend used by the telemetry integration test: accepts OTLP and
 /// exposes a query API to assert on what actually arrived.
 pub const JAEGER_IMAGE: &str = "jaegertracing/all-in-one";
 pub const JAEGER_TAG: &str = "1.62.0";
+/// Kubernetes cluster used by the operator integration test.
+pub const K3S_IMAGE: &str = "rancher/k3s";
+pub const K3S_TAG: &str = "v1.31.5-k3s1";
 
 pub const SHARED_TEST_NETWORK: &str = "infraweave-integration-tests";
 /// Label on every container the integration tests start, for cleanup after a run.
@@ -109,8 +115,11 @@ pub fn get_image_name(original_image: &str, tag: &str) -> (String, String) {
     }
 
     let mirrored_name = match original_image {
-        "mcr.microsoft.com/azure-functions/python" => "azure-functions-python",
+        FLOCI_IMAGE => "floci",
+        FLOCI_AZ_IMAGE => "floci-az",
+        AZURE_FUNCTION_BASE_IMAGE => "azure-functions-python",
         JAEGER_IMAGE => "jaeger-all-in-one",
+        K3S_IMAGE => "k3s",
         _ => return (original_image.to_string(), tag.to_string()),
     };
 
@@ -277,7 +286,8 @@ fn blob_connection_string(endpoint: &str) -> String {
 
 /// Starts floci and returns the container with its host-reachable endpoint.
 pub async fn start_floci(network: &str, test_id: &str) -> (ContainerAsync<GenericImage>, String) {
-    let container = GenericImage::new(FLOCI_IMAGE, FLOCI_TAG)
+    let (image_name, image_tag) = get_image_name(FLOCI_IMAGE, FLOCI_TAG);
+    let container = GenericImage::new(&image_name, &image_tag)
         .with_exposed_port(FLOCI_PORT.tcp())
         .with_wait_for(WaitFor::message_on_stdout(format!(
             "Listening on: http://0.0.0.0:{}",
@@ -304,7 +314,8 @@ pub async fn start_floci_az(
     test_id: &str,
 ) -> (ContainerAsync<GenericImage>, String, String) {
     let container_name = service_container_name(test_id, "floci-az");
-    let container = GenericImage::new(FLOCI_AZ_IMAGE, FLOCI_AZ_TAG)
+    let (image_name, image_tag) = get_image_name(FLOCI_AZ_IMAGE, FLOCI_AZ_TAG);
+    let container = GenericImage::new(&image_name, &image_tag)
         .with_exposed_port(FLOCI_AZ_PORT.tcp())
         .with_wait_for(WaitFor::message_on_stdout("floci-az is ready"))
         .with_network(network)
@@ -339,11 +350,12 @@ pub struct AzureFunctionConfig {
 /// under emulation on arm64 hosts.
 async fn azure_function_image() -> GenericImage {
     let function_dir = integration_tests_dir().join("azure-function-code");
-    // Same Python as internal-api. Pulled from MCR until the mirror has this tag.
-    let base_image = "mcr.microsoft.com/azure-functions/python:4-python3.13";
+    let (base_name, base_tag) = get_image_name(AZURE_FUNCTION_BASE_IMAGE, AZURE_FUNCTION_BASE_TAG);
+    let base_image = format!("{base_name}:{base_tag}");
 
     let tag = tokio::task::spawn_blocking({
         let function_dir = function_dir.clone();
+        let base_image = base_image.clone();
         move || {
             let mut hasher = Sha256::new();
             hasher.update(base_image.as_bytes());

@@ -18,6 +18,7 @@ operator:
     requests:
       cpu: 100m
       memory: 128Mi
+      ephemeral-storage: 64Mi
 
 # Admission Controller (webhook) configuration
 admissionController:
@@ -51,6 +52,18 @@ admissionController:
     requests:
       cpu: 50m
       memory: 64Mi
+      ephemeral-storage: 64Mi
+
+# Resources for the kube-webhook-certgen hook jobs (create cert / patch webhook)
+webhookCertgen:
+  resources:
+    limits:
+      cpu: 100m
+      memory: 64Mi
+    requests:
+      cpu: 10m
+      memory: 32Mi
+      ephemeral-storage: 16Mi
 
 aws:
   accessKeyId: ""

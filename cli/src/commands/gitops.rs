@@ -357,7 +357,10 @@ pub async fn handle_diff(before: &str, after: &str) {
 
         // Parse the file to get metadata
         let path_arg = format!("HEAD:{}", path);
-        let output = Command::new("git").args(&["show", &path_arg]).output();
+        let output = tokio::process::Command::new("git")
+            .args(&["show", &path_arg])
+            .output()
+            .await;
 
         let content = match output {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
