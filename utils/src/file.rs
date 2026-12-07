@@ -296,34 +296,28 @@ pub fn read_tf_from_zip(zip_data: &[u8]) -> io::Result<String> {
 }
 
 pub fn get_terraform_lockfile(zip_data: &[u8]) -> Result<String, anyhow::Error> {
-    get_file(zip_data, ".terraform.lock.hcl")
+    get_file(zip_data, Path::new(".terraform.lock.hcl"))
 }
 
 pub fn get_terraform_tfvars(zip_data: &[u8]) -> Result<String, anyhow::Error> {
-    get_file(zip_data, "terraform.tfvars")
+    get_file(zip_data, Path::new("terraform.tfvars"))
 }
 
-pub fn get_file(zip_data: &[u8], filename: &str) -> Result<String, anyhow::Error> {
+pub fn get_file(zip_data: &[u8], file_path: &Path) -> Result<String, anyhow::Error> {
     let cursor = Cursor::new(zip_data);
     let mut zip = ZipArchive::new(cursor)?;
 
     for i in 0..zip.len() {
         let mut file = zip.by_index(i)?;
-        let file_name = file.name()?.into_owned();
-        let file_path = Path::new(&file_name);
-
-        // Check if the file name matches `.terraform.lock.hcl`
-        if file_path
-            .file_name()
-            .map(|name| name == filename)
-            .unwrap_or(false)
-        {
-            let mut lockfile_content = String::new();
-            file.read_to_string(&mut lockfile_content)?;
-            return Ok(lockfile_content);
+        if let Some(path_in_zip) = file.enclosed_name() {
+            if path_in_zip == file_path {
+                let mut file_content = String::new();
+                file.read_to_string(&mut file_content)?;
+                return Ok(file_content);
+            }
         }
     }
-    Err(anyhow::anyhow!("No {} file found", filename))
+    Err(anyhow::anyhow!("No {} file found", file_path.display()))
 }
 
 pub fn store_zip_bytes(zip_data: &[u8], zip_path: &Path) -> Result<(), anyhow::Error> {

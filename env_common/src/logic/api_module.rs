@@ -207,7 +207,7 @@ pub async fn publish_module(
 
     tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), tf_lock_file_content)
         .await
-        .expect("Unable to write lock-file to module");
+        .map_err(|e| ModuleError::Other(anyhow!("Unable to write lock-file to root: {}", e)))?;
 
     let zip_file = match env_utils::get_zip_file(Path::new(temp_dir), &module_yaml_path).await {
         Ok(zip_file) => zip_file,
