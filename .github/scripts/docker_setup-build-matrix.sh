@@ -5,7 +5,7 @@ set -euo pipefail
 # This script creates a build matrix JSON from DOCKER_IMAGES variable
 
 # If DOCKER_IMAGES is empty or unset, use default.docker.json
-if [ -z "${DOCKER_IMAGES:-}" ]; then
+if [[ -z "${DOCKER_IMAGES:-}" ]]; then
   DOCKER_IMAGES=$(cat .github/vars/default.docker.json)
 fi
 

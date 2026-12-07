@@ -9,7 +9,7 @@ set -euo pipefail
 default=$(cat .github/vars/default.image_mirror.json)
 
 # If DOCKER_IMAGE_MIRROR is set, merge it with default (DOCKER_IMAGE_MIRROR overwrites matching entries)
-if [ -z "${DOCKER_IMAGE_MIRROR:-}" ] || [ "$DOCKER_IMAGE_MIRROR" = "" ]; then
+if [[ -z "${DOCKER_IMAGE_MIRROR:-}" ]] || [[ "$DOCKER_IMAGE_MIRROR" = "" ]]; then
   # No DOCKER_IMAGE_MIRROR provided, use default only
   matrix=$(echo "$default" | jq -c '.')
 else

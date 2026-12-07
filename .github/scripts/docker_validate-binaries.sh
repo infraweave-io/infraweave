@@ -5,17 +5,17 @@ set -euo pipefail
 # This script checks that the binaries matrix includes all linux-musl targets needed by docker images
 
 # If DOCKER_IMAGES is empty or unset, use default.docker.json
-if [ -z "${DOCKER_IMAGES:-}" ]; then
+if [[ -z "${DOCKER_IMAGES:-}" ]]; then
   DOCKER_IMAGES=$(cat .github/vars/default.docker.json)
 fi
 
 # If TARGETS is empty or unset, use default.targets.json
-if [ -z "${TARGETS:-}" ]; then
+if [[ -z "${TARGETS:-}" ]]; then
   TARGETS=$(cat .github/vars/default.targets.json)
 fi
 
 # If BINARIES is empty or unset, use default.binaries.json
-if [ -z "${BINARIES:-}" ]; then
+if [[ -z "${BINARIES:-}" ]]; then
   BINARIES=$(cat .github/vars/default.binaries.json)
 fi
 
@@ -43,7 +43,7 @@ while IFS= read -r docker_entry; do
   entry_summary=""
   
   # Check if bake file exists
-  if [ ! -f "$bake_file" ]; then
+  if [[ ! -f "$bake_file" ]]; then
     error_msg="Bake file '${bake_file}' does not exist for binary '${bin}'"
     entry_errors+=("$error_msg")
     errors+=("$error_msg")
@@ -52,7 +52,7 @@ while IFS= read -r docker_entry; do
   
   # Check if bin exists in BINARIES
   bin_exists=$(echo "$BINARIES" | jq -r --arg bin "$bin" '.[] | select(.bin == $bin) | .bin')
-  if [ -z "$bin_exists" ]; then
+  if [[ -z "$bin_exists" ]]; then
     error_msg="Docker image '${bin}' requires binary '${bin}' but it's not in BINARIES configuration"
     entry_errors+=("$error_msg")
     errors+=("$error_msg")
@@ -67,7 +67,7 @@ while IFS= read -r docker_entry; do
       
       # Check if this target exists in the binary's targets
       target_found=$(echo "$bin_targets" | grep -Fx "$required_target" || true)
-      if [ -z "$target_found" ]; then
+      if [[ -z "$target_found" ]]; then
         error_msg="Platform '${platform}' requires target '${required_target}' but it's not configured for binary '${bin}'"
         entry_errors+=("$error_msg")
         errors+=("$error_msg")
@@ -76,7 +76,7 @@ while IFS= read -r docker_entry; do
       
       # Also verify the target exists in TARGETS
       target_exists=$(echo "$TARGETS" | jq -r --arg target "$required_target" 'has($target)')
-      if [ "$target_exists" != "true" ]; then
+      if [[ "$target_exists" != "true" ]]; then
         error_msg="Target '${required_target}' required by Docker image '${bin}' (platform: ${platform}) does not exist in TARGETS configuration"
         entry_errors+=("$error_msg")
         errors+=("$error_msg")
@@ -86,7 +86,7 @@ while IFS= read -r docker_entry; do
   fi
   
   # Add summary for this entry: detailed if errors, simple checkmark if OK
-  if [ ${#entry_errors[@]} -gt 0 ]; then
+  if [[ ${#entry_errors[@]} -gt 0 ]]; then
     summary="${summary}## ❌ Binary: \`${bin}\`\n\n"
     summary="${summary}${entry_summary}\n"
   else
@@ -97,7 +97,7 @@ done < <(echo "$DOCKER_IMAGES" | jq -c '.[]')
 # Final summary
 summary="${summary}---\n\n"
 
-if [ ${#errors[@]} -gt 0 ]; then
+if [[ ${#errors[@]} -gt 0 ]]; then
   summary="${summary}## ❌ Validation Failed\n\n"
   summary="${summary}Found ${#errors[@]} error(s):\n\n"
   for i in "${!errors[@]}"; do
