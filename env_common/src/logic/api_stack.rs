@@ -220,7 +220,12 @@ pub async fn publish_stack(
     }
 
     // Collect modules
-    for (_, module) in claim_modules.iter().cloned() {
+    for module in claim_modules
+        .iter()
+        .map(|(_, module)| (&module.s3_key, module))
+        .collect::<HashMap<_, _>>()
+        .into_values()
+    {
         let zip_data = if http_client::is_http_mode_enabled() {
             http_client::http_download_module_zip(&module.track, &module.module, &module.version)
                 .await
@@ -954,6 +959,7 @@ async fn get_modules_in_stack(
 ) -> Vec<(DeploymentManifest, ModuleResp)> {
     println!("Getting modules for deployment manifests");
     let mut claim_modules: Vec<(DeploymentManifest, ModuleResp)> = vec![];
+    let mut module_resp_cache: HashMap<(String, String, String), ModuleResp> = HashMap::new();
 
     for claim in deployment_manifests {
         let module_version = match &claim.spec.module_version {
@@ -976,33 +982,39 @@ async fn get_modules_in_stack(
         };
         let module = claim.kind.to_lowercase();
         let version = module_version.to_string();
-        let module_result = if http_client::is_http_mode_enabled() {
-            // HTTP mode returns a bare ModuleResp; a not-found is surfaced as an error.
-            match http_client::http_get_module_version(&track, &module, &version).await {
-                Ok(m) => Ok(Some(m)),
-                Err(e) if http_client::is_not_found_error(&e) => Ok(None),
-                Err(e) => Err(e),
-            }
+        let cache_key = (module.clone(), track.clone(), version.clone());
+        if let Some(module_resp) = module_resp_cache.get(&cache_key) {
+            claim_modules.push((claim.clone(), module_resp.clone()));
         } else {
-            handler.get_module_version(&module, &track, &version).await
-        };
-        let module_resp = match module_result {
-            Ok(result) => match result {
-                Some(m) => m,
-                None => {
-                    println!(
-                        "No module found with name: {} and version: {} and track {}",
-                        module, version, track
-                    );
+            let module_result = if http_client::is_http_mode_enabled() {
+                // HTTP mode returns a bare ModuleResp; a not-found is surfaced as an error.
+                match http_client::http_get_module_version(&track, &module, &version).await {
+                    Ok(m) => Ok(Some(m)),
+                    Err(e) if http_client::is_not_found_error(&e) => Ok(None),
+                    Err(e) => Err(e),
+                }
+            } else {
+                handler.get_module_version(&module, &track, &version).await
+            };
+            let module_resp = match module_result {
+                Ok(result) => match result {
+                    Some(m) => m,
+                    None => {
+                        println!(
+                            "No module found with name: {} and version: {} and track {}",
+                            module, version, track
+                        );
+                        std::process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    println!("{}", e);
                     std::process::exit(1);
                 }
-            },
-            Err(e) => {
-                println!("{}", e);
-                std::process::exit(1);
-            }
+            };
+            module_resp_cache.insert(cache_key, module_resp.clone());
+            claim_modules.push((claim.clone(), module_resp));
         };
-        claim_modules.push((claim.clone(), module_resp));
     }
 
     claim_modules
@@ -1538,7 +1550,8 @@ pub fn validate_claim_modules(
         let provided_variables: serde_json::Value = if deployment_variables.is_empty() {
             serde_json::json!({})
         } else {
-            serde_json::to_value(&deployment_variables).unwrap()
+            serde_json::to_value(&deployment_variables)
+                .unwrap_or_else(|e| panic!("Error with claim '{}', {e}", claim.metadata.name))
         };
         let variables = env_utils::convert_first_level_keys_to_snake_case(&provided_variables);
 
