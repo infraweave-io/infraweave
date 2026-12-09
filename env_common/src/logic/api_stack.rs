@@ -322,6 +322,11 @@ pub async fn publish_stack(
                 .filter(|d| d.for_claim == deployment.metadata.name)
                 .flat_map(|d| d.depends_on.clone().into_iter())
                 .collect(),
+            &format!(
+                "./{}-{}",
+                deployment.kind.clone(),
+                deployment.spec.module_version.clone().unwrap()
+            ),
         ));
     }
 

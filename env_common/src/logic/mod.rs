@@ -20,7 +20,7 @@ mod utils;
 pub use api_module::{
     compare_latest_version, deprecate_module, download_to_vec_from_modules,
     get_modules_download_url, precheck_module, publish_module, publish_module_from_zip,
-    server_publish_module, upload_module,
+    server_publish_module, upload_module, write_module_to_path,
 };
 
 pub use utils::ModuleType;

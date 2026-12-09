@@ -13,16 +13,13 @@ pub fn module_block(
     variables: &Vec<Attribute>,
     providers: &Vec<(ObjectKey, Expression)>,
     dependencies: &Vec<String>,
+    source_block: &String,
 ) -> Block {
     Block::builder("module")
         .add_label(BlockLabel::String(deployment.metadata.name.clone()))
         .add_attribute(Attribute::new(
             "source",
-            Expression::String(format!(
-                "./{}-{}",
-                deployment.kind.clone(),
-                deployment.spec.module_version.clone().unwrap()
-            )),
+            Expression::String(source_block.clone()),
         ))
         .add_attributes(variables.clone())
         .add_attributes(match providers.is_empty() {

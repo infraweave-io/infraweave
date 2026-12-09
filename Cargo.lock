@@ -1475,6 +1475,7 @@ dependencies = [
  "env_defs",
  "env_utils",
  "gitops",
+ "hcl-rs",
  "hostname",
  "http_client",
  "infraweave-mcp",

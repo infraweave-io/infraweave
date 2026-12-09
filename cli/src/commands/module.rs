@@ -1,14 +1,15 @@
 use anyhow::Result;
 use env_common::{
     errors::ModuleError,
-    logic::{deprecate_module, precheck_module, publish_module},
+    logic::{deprecate_module, precheck_module, publish_module, write_module_to_path},
 };
-use env_defs::CloudProvider;
+use env_defs::{CloudProvider, ModuleExample, ModuleManifest};
 use http_client::{
     http_deprecate_module, http_get_all_latest_modules, http_get_all_versions_for_module,
     http_get_module_version, is_http_mode_enabled, is_not_found_error,
 };
 use log::{error, info};
+use std::path::{Path, PathBuf};
 
 use super::{exit_on_err, exit_on_none};
 use crate::current_region_handler;
@@ -174,4 +175,149 @@ pub async fn handle_deprecate(module: &str, track: &str, version: &str, message:
         "Module {} version {} in track {} has been deprecated",
         module, version, track
     );
+}
+
+pub async fn handle_generate(examples: Option<Vec<String>>, path: Option<String>) {
+    let initial_path = match path {
+        Some(p) => PathBuf::from(p),
+        None => std::env::current_dir().expect("Failed to get current directory"),
+    };
+
+    let examples_to_generate = if let Some(examples) = examples {
+        examples
+    } else {
+        Vec::new()
+    };
+
+    let (base_path, src_path) = get_base_and_src_path(&initial_path);
+    let module_yaml_path = src_path.join("module.yaml");
+    let manifest =
+        std::fs::read_to_string(&module_yaml_path).expect("Failed to read module manifest file");
+    let mut module_yaml =
+        serde_yaml::from_str::<ModuleManifest>(&manifest).expect("Failed to parse module manifest");
+    module_yaml.spec.version = Some("0.0.0".to_string());
+
+    if module_yaml.spec.examples.clone().is_none()
+        || module_yaml
+            .spec
+            .examples
+            .clone()
+            .as_ref()
+            .map_or(true, |e| e.is_empty())
+    {
+        panic!(
+            "No examples found in module.yaml. Please add at least one example to the 'examples' field and rerun the command.\n\
+     Example:\n\
+     spec:\n  \
+       examples:\n    \
+         - name: basic\n      \
+            variables:\n        \
+              example_variable: example_value\n      \
+           description: Basic usage example"
+        );
+    }
+
+    // Create the example directory under base_path/examples
+    let examples_path = base_path.join("examples");
+    std::fs::create_dir_all(&examples_path).expect("Failed to create examples directory");
+
+    write_module_to_path(
+        &examples_path,
+        &src_path,
+        &current_region_handler().await,
+        module_yaml.clone(),
+        &"../../src".to_string(),
+    )
+    .await
+    .expect("Failed to write module");
+
+    let examples_to_create = if examples_to_generate.is_empty() {
+        module_yaml.spec.examples.clone().unwrap_or_default()
+    } else {
+        module_yaml
+            .spec
+            .examples
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|example| examples_to_generate.contains(&example.name))
+            .collect::<Vec<_>>()
+    };
+
+    create_example_folders(&examples_path, examples_to_create);
+
+    // Remove all .tf files from root examples directory after all examples are processed
+    for entry in std::fs::read_dir(&examples_path).expect("Failed to read examples directory") {
+        let entry = entry.expect("Failed to read directory entry");
+        let path = entry.path();
+
+        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("tf") {
+            std::fs::remove_file(path).expect("Failed to remove .tf file from root examples");
+        }
+    }
+    info!("Successfully generated example at {:?}", examples_path);
+}
+
+fn create_example_folders(examples_path: &PathBuf, examples_to_create: Vec<ModuleExample>) {
+    for example in examples_to_create {
+        let example_path = examples_path.join(&example.name);
+        std::fs::create_dir_all(&example_path).expect("Failed to create example subdirectory");
+
+        // Copy all .tf files from examples_path to specific example_path
+        for entry in std::fs::read_dir(&examples_path).expect("Failed to read examples directory") {
+            let entry = entry.expect("Failed to read directory entry");
+            let path = entry.path();
+
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("tf") {
+                let file_name = path.file_name().expect("Failed to get file name");
+                let dest_path = example_path.join(file_name);
+                std::fs::copy(&path, &dest_path).expect("Failed to copy .tf file");
+            }
+        }
+
+        let example_variables = serde_yaml::to_string(&example.variables)
+            .expect("Failed to serialize example variables");
+        let tfvars = yaml_to_hcl_via_json(&*example_variables)
+            .expect("Failed to convert variables to HCL format");
+        std::fs::write(example_path.join("terraform.tfvars"), tfvars)
+            .expect("Failed to write example variables");
+    }
+}
+
+fn yaml_to_hcl_via_json(yaml_str: &str) -> Result<String, Box<dyn std::error::Error>> {
+    // YAML to JSON Value (serde_json::Value is compatible with hcl-rs)
+    let yaml_value: serde_yaml::Value = serde_yaml::from_str(yaml_str)?;
+    let json_value: serde_json::Value = serde_yaml::from_value(yaml_value)?;
+
+    // JSON to HCL
+    let hcl_string = hcl::to_string(&json_value)?;
+
+    Ok(hcl_string)
+}
+
+fn get_base_and_src_path(path: &Path) -> (PathBuf, PathBuf) {
+    // If the path contains 'src', move up to its parent for base_path
+    if path.components().any(|c| c.as_os_str() == "src") {
+        let components: Vec<_> = path.components().collect();
+        if let Some(src_index) = components.iter().position(|c| c.as_os_str() == "src") {
+            let base_path: PathBuf = components[..src_index].iter().collect();
+            let src_path: PathBuf = components[src_index..].iter().collect();
+            // Build absolute src_path from base_path
+            (base_path.clone(), base_path.join(src_path))
+        } else {
+            // This should never happen since we already checked for 'src'
+            unreachable!("src component should exist");
+        }
+    } else {
+        (path.to_path_buf(), get_src_path(&*path.to_path_buf()))
+    }
+}
+
+fn get_src_path(path: &Path) -> PathBuf {
+    // Assume we're at the root, look for src directory
+    let src_path = path.join("src");
+    if !src_path.exists() {
+        panic!("Could not find src folder, are you in a module repo?");
+    }
+    src_path
 }
