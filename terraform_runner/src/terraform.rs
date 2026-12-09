@@ -778,11 +778,33 @@ async fn download_all_providers(
 ) -> Result<(), anyhow::Error> {
     let categories = ["provider_binary", "shasum", "signature"];
 
+    let total_downloads = provider_versions.len() * categories.len();
+    info!(
+        "Starting download of {} provider files ({} providers)",
+        total_downloads,
+        provider_versions.len(),
+    );
+
+    let download_timeout = std::time::Duration::from_secs(120);
+
     let downloads = provider_versions
         .iter()
         .flat_map(|provider| {
             categories.iter().map(move |&category| async move {
-                download_provider(handler, provider, target, category).await
+                match tokio::time::timeout(
+                    download_timeout,
+                    download_provider(handler, provider, target, category),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow::anyhow!(
+                        "Timed out after {}s downloading provider {} ({})",
+                        download_timeout.as_secs(),
+                        provider.source,
+                        category
+                    )),
+                }
             })
         })
         .collect::<Vec<_>>();
@@ -806,9 +828,24 @@ async fn download_all_providers(
         .collect()
         .await;
 
-    for res in results {
-        res?; // propagate any download error
+    let mut errors = Vec::new();
+    for res in &results {
+        if let Err(e) = res {
+            errors.push(format!("{}", e));
+        }
     }
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "Failed to download {} provider file(s):\n{}",
+            errors.len(),
+            errors.join("\n")
+        ));
+    }
+
+    info!(
+        "All {} provider files downloaded successfully",
+        total_downloads
+    );
     Ok(())
 }
 
@@ -822,6 +859,8 @@ async fn download_provider(
     let mirror_dir = provider_mirror_dir();
     let (_url, s3_key) = get_provider_url_key(tf_lock_provider, target, category).await?;
     let destination = format!("{mirror_dir}/{s3_key}",);
+
+    info!("Downloading {} ({})...", tf_lock_provider.source, category);
 
     let dest_path = PathBuf::from(&destination);
     if let Some(parent) = dest_path.parent() {

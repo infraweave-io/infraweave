@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context};
 use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
-use log::info;
+use log::{info, warn};
 use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
@@ -18,6 +18,26 @@ use zip::ZipArchive;
 use zip::ZipWriter;
 
 const ONE_MB: u64 = 1_048_576; // 1MB in bytes
+const DEFAULT_MAX_ZIP_SIZE_MB: u64 = 1;
+const DOWNLOAD_MAX_ATTEMPTS: u32 = 5;
+
+/// Maximum allowed size of a zipped directory, in MB. Configurable via the
+/// `MAX_ZIP_SIZE_MB` environment variable, defaulting to 1MB.
+fn max_zip_size_mb() -> u64 {
+    let Ok(value) = std::env::var("MAX_ZIP_SIZE_MB") else {
+        return DEFAULT_MAX_ZIP_SIZE_MB;
+    };
+    match value.trim().parse::<u64>() {
+        Ok(mb) if mb > 0 => mb,
+        _ => {
+            warn!(
+                "Invalid MAX_ZIP_SIZE_MB value {:?}, falling back to {}MB",
+                value, DEFAULT_MAX_ZIP_SIZE_MB
+            );
+            DEFAULT_MAX_ZIP_SIZE_MB
+        }
+    }
+}
 
 pub async fn get_zip_file(directory: &Path, manifest_yaml_path: &PathBuf) -> io::Result<Vec<u8>> {
     if !manifest_yaml_path.exists() {
@@ -28,10 +48,12 @@ pub async fn get_zip_file(directory: &Path, manifest_yaml_path: &PathBuf) -> io:
         ));
     }
     let mut buffer = Vec::new();
-    let mut total_size: u64 = 0;
 
     let bypass_file_size_check =
-        std::env::var("BYPASS_FILE_SIZE_CHECK").unwrap_or("false".to_string()) != "true";
+        std::env::var("BYPASS_FILE_SIZE_CHECK").unwrap_or("false".to_string()) == "true";
+
+    let max_size_mb = max_zip_size_mb();
+    let max_size = max_size_mb * ONE_MB;
 
     {
         let cursor = Cursor::new(&mut buffer);
@@ -53,20 +75,20 @@ pub async fn get_zip_file(directory: &Path, manifest_yaml_path: &PathBuf) -> io:
                 zip.start_file(name, options)?;
                 let file_bytes = tokio::fs::read(path).await?;
                 zip.write_all(&file_bytes)?;
-                let bytes_copied = file_bytes.len() as u64;
-
-                total_size += bytes_copied;
-
-                if bypass_file_size_check && total_size > ONE_MB {
-                    println!("Module directory exceeds 1MB, aborting.\nThis typically is a sign of unwanted files in the module directory, text files should not be this large. Please remove files and retry.\n\nIf you have large files and need to publish in your module, you can by pass this check by setting the environment variable BYPASS_FILE_SIZE_CHECK to true");
-                    return Err(io::Error::new(
-                        io::ErrorKind::Other,
-                        "ZIP file exceeds 1MB limit",
-                    ));
-                }
             }
         }
         zip.finish()?;
+    }
+
+    // Checked on the finished zip, so the reported size is the real one.
+    let total_size = buffer.len() as u64;
+    if !bypass_file_size_check && total_size > max_size {
+        let size_mb = total_size as f64 / ONE_MB as f64;
+        println!("Zipped directory exceeds the size limit, aborting.\nSize is {size_mb:.2}MB ({total_size} bytes), which is bigger than the allowed {max_size_mb}MB ({max_size} bytes).\nThis typically is a sign of unwanted files in the directory, text files should not be this large. Please remove files and retry.\n\nIf you have large files and need to publish them, you can raise the limit by setting the environment variable MAX_ZIP_SIZE_MB, or bypass this check entirely by setting the environment variable BYPASS_FILE_SIZE_CHECK to true");
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("ZIP file size of {size_mb:.2}MB is bigger than the allowed {max_size_mb}MB"),
+        ));
     }
 
     Ok(buffer)
@@ -188,24 +210,7 @@ pub fn merge_zips(input: ZipInput) -> Result<Vec<u8>, Box<dyn std::error::Error>
 
 pub async fn download_zip(url: &str, path: &Path) -> Result<(), anyhow::Error> {
     info!("Downloading ZIP file from {url} to {}", path.display());
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap();
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("request to {url} failed"))?;
-
-    if let Err(err) = resp.error_for_status_ref() {
-        if err.status() == Some(reqwest::StatusCode::NOT_FOUND) {
-            return Err(anyhow::anyhow!("remote object does not exist (404)"));
-        }
-        return Err(err).context("server returned an error status");
-    }
-
-    let bytes = resp.bytes().await.context("failed reading body")?;
+    let bytes = download_bytes(url).await?;
 
     tokio::fs::write(path, &bytes)
         .await
@@ -216,12 +221,44 @@ pub async fn download_zip(url: &str, path: &Path) -> Result<(), anyhow::Error> {
 
 pub async fn download_zip_to_vec(url: &str) -> Result<Vec<u8>, anyhow::Error> {
     info!("Downloading zip file from {} to vec", url);
+    Ok(download_bytes(url).await?.to_vec())
+}
+
+/// Downloads the response body from `url`, retrying transient failures (network errors,
+/// timeouts, 5xx) with exponential backoff. A 404 is permanent and returned immediately.
+async fn download_bytes(url: &str) -> Result<bytes::Bytes, anyhow::Error> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
-    let response = client.get(url).send().await?.bytes().await?;
-    Ok(response.to_vec())
+
+    for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
+        let err = match client.get(url).send().await {
+            Ok(resp) => match resp.error_for_status() {
+                // A missing object won't appear on retry, so fail fast.
+                Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+                    return Err(anyhow::anyhow!("remote object does not exist (404)"));
+                }
+                Err(e) => anyhow::Error::new(e).context("server returned an error status"),
+                Ok(resp) => match resp.bytes().await {
+                    Ok(bytes) => return Ok(bytes),
+                    Err(e) => anyhow::Error::new(e).context("failed reading body"),
+                },
+            },
+            Err(e) => anyhow::Error::new(e).context(format!("request to {url} failed")),
+        };
+
+        if attempt == DOWNLOAD_MAX_ATTEMPTS {
+            return Err(err);
+        }
+        let delay = Duration::from_millis(500) * 2u32.pow(attempt - 1);
+        warn!(
+            "Download of {url} failed (attempt {attempt}/{DOWNLOAD_MAX_ATTEMPTS}), \
+             retrying in {delay:?}: {err:?}"
+        );
+        tokio::time::sleep(delay).await;
+    }
+    unreachable!("loop returns on the final attempt")
 }
 
 pub fn read_file_base64(file_path: &Path) -> Result<String, anyhow::Error> {
