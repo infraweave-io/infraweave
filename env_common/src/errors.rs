@@ -34,7 +34,7 @@ pub enum ModuleError {
     #[error("Failed to zip module: {0}")]
     ZipError(String),
 
-    #[error("Module example has invalid variable: {0}")]
+    #[error("Module example has invalid variable(s):\n{0}")]
     InvalidExampleVariable(String),
 
     #[error("Stack validation error: {0}")]

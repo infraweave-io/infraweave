@@ -1,6 +1,6 @@
 use env_defs::{
-    ApiInfraPayload, ApiInfraPayloadWithVariables, CloudHandlerError, CloudProvider, Dependency,
-    DeploymentManifest, DeploymentResp, DeploymentStatus, DriftDetection, ExtraData,
+    ApiInfraPayload, ApiInfraPayloadWithVariables, Casings, CloudHandlerError, CloudProvider,
+    Dependency, DeploymentManifest, DeploymentResp, DeploymentStatus, DriftDetection, ExtraData,
     GenericFunctionResponse, Webhook,
 };
 use env_utils::{
@@ -232,13 +232,23 @@ pub async fn validate_and_prepare_claim(
     };
 
     // Validate input according to module schema
-    verify_variable_existence_and_type(&module_resp, &variables)?;
+    let provider_variables: Vec<_> = module_resp
+        .tf_providers
+        .iter()
+        .flat_map(|p| p.tf_variables.iter())
+        .cloned()
+        .collect();
+    verify_variable_existence_and_type(&module_resp.tf_variables, &provider_variables, &variables)?;
 
     // Verify that all required variables are set
-    verify_required_variables_are_set(&module_resp, &variables)?;
+    verify_required_variables_are_set(&module_resp.tf_variables, &provider_variables, &variables)?;
 
     // Verify that all provided claim variables are in camelCase and not in snake_case
-    verify_variable_claim_casing(&claim, &provided_variables)?;
+    verify_variable_claim_casing(
+        &claim.metadata.name,
+        &provided_variables,
+        Casings::CamelCase,
+    )?;
 
     info!("Validated claim for environment: {}", environment);
     info!("command: {}", command);

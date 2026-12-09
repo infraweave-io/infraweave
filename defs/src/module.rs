@@ -274,3 +274,8 @@ impl Metadata {
 pub struct Provider {
     pub name: String,
 }
+
+pub enum Casings {
+    CamelCase,
+    SnakeCase,
+}

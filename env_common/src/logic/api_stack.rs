@@ -2,15 +2,15 @@ use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
 use env_defs::{
-    get_module_identifier, CloudProvider, DeploymentManifest, ModuleExample, ModuleManifest,
-    ModuleResp, OciArtifactSet, Provider, ProviderResp, StackManifest, TfLockProvider, TfOutput,
-    TfRequiredProvider, TfVariable,
+    get_module_identifier, Casings, CloudProvider, DeploymentManifest, ModuleExample,
+    ModuleManifest, ModuleResp, OciArtifactSet, Provider, ProviderResp, StackManifest,
+    TfLockProvider, TfOutput, TfRequiredProvider, TfVariable,
 };
 use env_utils::{
-    clean_root, get_providers_from_lockfile, get_timestamp, get_version_track, indent,
-    merge_json_dicts, read_stack_directory, read_tf_directory, read_tf_from_zip,
-    run_terraform_provider_lock, semver_parse, tempdir, to_camel_case, to_snake_case,
-    zero_pad_semver,
+    clean_root, flatten_and_convert_first_level_keys_to_snake_case, get_providers_from_lockfile,
+    get_timestamp, get_version_track, indent, merge_json_dicts, read_stack_directory,
+    read_tf_directory, read_tf_from_zip, run_terraform_provider_lock, semver_parse, tempdir,
+    to_camel_case, to_snake_case, zero_pad_semver,
 };
 use futures::stream::{self, StreamExt};
 use hcl::{Expression, Identifier, Value as HclValue};
@@ -433,7 +433,8 @@ pub async fn publish_stack(
         .collect::<Vec<TfVariable>>();
 
     validate_examples(
-        &[&tf_variables as &[_], &tf_stack_provider_variables].concat(),
+        &tf_stack_provider_variables,
+        &tf_variables,
         &mut stack_manifest.spec.examples,
     )?;
 
@@ -1299,8 +1300,12 @@ pub fn json_to_hcl(value: JsonValue) -> HclValue {
         JsonValue::String(s) => HclValue::String(s),
         JsonValue::Array(arr) => HclValue::Array(arr.into_iter().map(json_to_hcl).collect()),
         JsonValue::Object(obj) => {
-            let hcl_obj: indexmap::IndexMap<_, _> =
-                obj.into_iter().map(|(k, v)| (k, json_to_hcl(v))).collect();
+            let mut sorted_pairs: Vec<_> = obj.into_iter().collect();
+            sorted_pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
+            let hcl_obj: indexmap::IndexMap<_, _> = sorted_pairs
+                .into_iter()
+                .map(|(k, v)| (k, json_to_hcl(v)))
+                .collect();
             HclValue::Object(hcl_obj)
         }
     }
@@ -1555,9 +1560,16 @@ pub fn validate_claim_modules(
         };
         let variables = env_utils::convert_first_level_keys_to_snake_case(&provided_variables);
 
-        env_utils::verify_variable_claim_casing(claim, &provided_variables)?;
+        env_utils::verify_variable_claim_casing(
+            &claim.metadata.name,
+            &provided_variables,
+            Casings::CamelCase,
+        )?;
 
-        env_utils::verify_variable_existence_and_type(module, &variables)?;
+        // Provider variables (e.g. from the Terraform provider block) are only settable at
+        // the Stack root, not on individual module claims inside a Stack - so they are
+        // intentionally excluded here, unlike the standalone module deployment case.
+        env_utils::verify_variable_existence_and_type(&module.tf_variables, &[], &variables)?;
 
         // Verify moduleVersion is set
         // TODO: (may support Stacks in future but need more testing)
@@ -1816,111 +1828,74 @@ fn claim_reference_exists(
     })
 }
 
-fn to_mapping(value: serde_yaml::Value) -> Option<serde_yaml::Mapping> {
-    if let serde_yaml::Value::Mapping(mapping) = value {
-        Some(mapping)
-    } else {
-        None
-    }
-}
-
-fn is_all_module_example_variables_valid(
-    tf_variables: &[TfVariable],
-    example_variables: &serde_yaml::Value,
-) -> (bool, String) {
-    let example_variables = to_mapping(example_variables.clone()).unwrap();
-    let top_level_keys = example_variables
-        .iter()
-        .map(|f| f.0.as_str().unwrap())
-        .collect::<HashSet<_>>();
-    let variable_top_level_keys = tf_variables
-        .iter()
-        .map(|f| f.name.as_str().split("__").next().unwrap())
-        .collect::<HashSet<_>>();
-
-    // Check if all top level keys in example_variables are present in tf_variables
-    for top_level_key in top_level_keys {
-        if !variable_top_level_keys.contains(top_level_key) {
-            let error = format!(
-                "Example variable under claim name {} does not exist",
-                top_level_key
-            );
-            return (false, error);
-        }
-    }
-
-    let mut required_variables = tf_variables
-        .iter()
-        .filter(|&x| {
-            (x.default.is_none() || x.default == Some(serde_json::Value::Null)) && !x.nullable
-        })
-        .collect::<Vec<_>>();
-
-    for (top_level_key, module_variables) in example_variables.iter() {
-        let claim_key = top_level_key.as_str().unwrap();
-
-        let module_variables = to_mapping(module_variables.clone()).unwrap();
-        for (key, _value) in module_variables.iter() {
-            let key_str = key.as_str().unwrap();
-            // Check if variable is camelCase
-            if key_str != env_utils::to_camel_case(key_str) {
-                let error = format!(
-                    "Example variable {} is not camelCase like in the deployment claims",
-                    key_str
-                );
-                return (false, error); // Example-variable is not camelCase
-            }
-
-            // TODO: Check if variable is hardcoded in claims and report that with more specific error
-
-            let full_variable_name = format!(
-                "{}__{}",
-                env_utils::to_snake_case(claim_key),
-                env_utils::to_snake_case(key_str)
-            );
-            let tf_variable = tf_variables.iter().find(|&x| x.name == full_variable_name);
-            if tf_variable.is_none() {
-                let error = format!("Example variable {} does not exist under {} (or maybe it is already set in claim?)", key_str, claim_key);
-                return (false, error); // Example-variable does not exist
-            }
-
-            // TODO: Check that type is correct
-
-            // Remove found variable
-            required_variables.retain(|&x| x.name != full_variable_name);
-        }
-    }
-    if !required_variables.is_empty() {
-        if let Some(required_variable) = required_variables.first() {
-            let key_str = required_variable.name.split("__").last().unwrap();
-            let claim_key = required_variable.name.split("__").next().unwrap();
-
-            let error = format!(
-                "Example variable {} under {} is required but is not set",
-                key_str, claim_key
-            );
-            return (false, error); // Required variable is null
-        }
-    }
-
-    (true, "".to_string())
-}
-
 fn validate_examples(
-    tf_variables: &[TfVariable],
+    provider_variables: &[TfVariable],
+    stack_variables: &[TfVariable],
     examples: &mut Option<Vec<ModuleExample>>,
 ) -> Result<(), ModuleError> {
+    let mut errors: Vec<String> = Vec::new();
     if let Some(ref mut examples) = examples {
         for example in examples.iter() {
-            let example_variables = &example.variables;
-            let (is_valid, error) =
-                is_all_module_example_variables_valid(tf_variables, example_variables);
-            if !is_valid {
-                return Err(ModuleError::InvalidExampleVariable(error));
-            }
+            errors.extend(validate_example(
+                provider_variables,
+                stack_variables,
+                example,
+            ));
+        }
+        if !errors.is_empty() {
+            return Err(ModuleError::InvalidExampleVariable(errors.join("\n")));
         }
     }
     Ok(())
+}
+
+fn validate_example(
+    provider_variables: &[TfVariable],
+    stack_variables: &[TfVariable], // Contains both module and stack variables
+    example: &ModuleExample,
+) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+
+    let provided_variables = match serde_json::to_value(&example.variables) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!("Failed to parse example variables: {}", e));
+            return errors;
+        }
+    };
+
+    let dont_flatten: Vec<&String> = provider_variables.iter().map(|v| &v.name).collect();
+    let variables =
+        flatten_and_convert_first_level_keys_to_snake_case(&provided_variables, "", dont_flatten);
+    println!("{:?}", variables);
+    println!("provided {:?}", provided_variables);
+    if let Err(e) = env_utils::verify_variable_existence_and_type(
+        stack_variables,
+        provider_variables,
+        &variables,
+    ) {
+        errors.push(format!("\tExample \"{}\": {}", example.name, e));
+    }
+
+    // Verify that all required variables are set
+    if let Err(e) = env_utils::verify_required_variables_are_set(
+        stack_variables,
+        provider_variables,
+        &variables,
+    ) {
+        errors.push(format!("\tExample \"{}\": {}", example.name, e));
+    }
+
+    // Verify that all provided claim variables are in camelCase and not in snake_case
+    if let Err(e) = env_utils::verify_variable_claim_casing(
+        &example.name,
+        &provided_variables,
+        Casings::CamelCase,
+    ) {
+        errors.push(format!("\tExample \"{}\": {}", example.name, e));
+    }
+
+    return errors;
 }
 
 #[cfg(test)]
@@ -1936,113 +1911,329 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::{json, Value};
 
-    #[test]
-    fn test_is_example_variables_valid() {
-        let tf_variables = vec![
-            TfVariable {
+    #[cfg(test)]
+    mod example_validation {
+        use super::*;
+        use env_defs::{ModuleExample, TfVariable};
+        use pretty_assertions::assert_eq;
+
+        #[test]
+        fn provider_ok() {
+            let tf_provider_variables = vec![TfVariable {
+                name: "tags".to_string(),
+                description: "Tags to apply to resources".to_string(),
+                default: None,
+                sensitive: false,
+                nullable: true,
+                _type: serde_json::Value::String("map".to_string()),
+            }];
+
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    tags:
+                        owner: development
+                    "#,
+                )
+                .unwrap(),
+            };
+            assert_eq!(
+                validate_example(&tf_provider_variables, &[], &example),
+                Vec::<String>::new()
+            )
+        }
+
+        #[test]
+        fn provider_not_camel_case() {
+            let tf_provider_variables = vec![TfVariable {
+                name: "kubernetes_config".to_string(),
+                description: "kubernetes_config".to_string(),
+                default: None,
+                sensitive: false,
+                nullable: true,
+                _type: serde_json::Value::String("object".to_string()),
+            }];
+
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    kubernetes_config:
+                        owner: development
+                    "#,
+                )
+                .unwrap(),
+            };
+            let errors = validate_example(&tf_provider_variables, &[], &example);
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0] == "\tExample \"test example\": Variable name casing mismatch in claim 'test example': Provided 'kubernetes_config', expected 'kubernetesConfig'");
+        }
+
+        #[test]
+        fn provider_missing_required() {
+            let tf_provider_variables = vec![
+                TfVariable {
+                    name: "tags".to_string(),
+                    description: "Tags to apply to resources".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("map".to_string()),
+                },
+                TfVariable {
+                    name: "kubernetes_config".to_string(),
+                    description: "kubernetes_config".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: true,
+                    _type: serde_json::Value::String("object".to_string()),
+                },
+            ];
+
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    kubernetesConfig:
+                        owner: development
+                    "#,
+                )
+                .unwrap(),
+            };
+            let errors = validate_example(&tf_provider_variables, &[], &example);
+            assert!(!errors.is_empty());
+            // Should report missing required variable "tags"
+            assert!(errors.iter().any(|e| e.contains("tags")));
+        }
+
+        #[test]
+        fn example_ok() {
+            let tf_stack_variables = vec![
+                TfVariable {
+                    name: "bucket1a__bucket_name".to_string(),
+                    description: "The name of the bucket".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("string".to_string()),
+                },
+                TfVariable {
+                    name: "bucket1a__tags".to_string(),
+                    description: "The tags to apply to the bucket".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: true,
+                    _type: serde_json::Value::String("map".to_string()),
+                },
+                TfVariable {
+                    name: "bucket2__port_mapping".to_string(),
+                    description: "The port mapping".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: true,
+                    _type: serde_json::Value::String("list".to_string()),
+                },
+            ];
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    bucket1a:
+                        bucketName: some-bucket-name
+                        tags: 
+                            owner: test
+                    bucket2:
+                        portMapping:
+                            - port: 80
+                              name: http
+                    "#,
+                )
+                .unwrap(),
+            };
+            let errors = validate_example(&[], &tf_stack_variables, &example);
+            assert_eq!(errors, Vec::<String>::new());
+        }
+
+        #[test]
+        fn example_not_camel_case_valid() {
+            let tf_stack_variables = vec![TfVariable {
                 name: "bucket1a__bucket_name".to_string(),
                 description: "The name of the bucket".to_string(),
                 default: None,
                 sensitive: false,
                 nullable: false,
                 _type: serde_json::Value::String("string".to_string()),
-            },
-            TfVariable {
-                name: "bucket1a__tags".to_string(),
-                description: "The tags to apply to the bucket".to_string(),
-                default: None,
-                sensitive: false,
-                nullable: true,
-                _type: serde_json::Value::String("map".to_string()),
-            },
-            TfVariable {
-                name: "bucket2__port_mapping".to_string(),
-                description: "The port mapping".to_string(),
-                default: None,
-                sensitive: false,
-                nullable: true,
-                _type: serde_json::Value::String("list".to_string()),
-            },
-        ];
-        let example_variables = serde_yaml::from_str::<serde_yaml::Value>(
-            r#"
-            bucket1a:
-                bucketName: some-bucket-name
-            bucket2:
-                portMapping:
-                    - port: 80
-                      name: http
-"#,
-        )
-        .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, true);
-    }
+            }];
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    bucket1a:
+                        bucket_name: some-bucket-name
+                    "#,
+                )
+                .unwrap(),
+            };
+            let errors = validate_example(&[], &tf_stack_variables, &example);
+            assert!(errors.is_empty());
+        }
 
-    #[test]
-    fn test_is_example_variables_invalid_snake_case() {
-        let tf_variables = vec![TfVariable {
-            name: "bucket1a__bucket_name".to_string(),
-            description: "The name of the bucket".to_string(),
-            default: None,
-            sensitive: false,
-            nullable: false,
-            _type: serde_json::Value::String("string".to_string()),
-        }];
-        let example_variables = serde_yaml::from_str::<serde_yaml::Value>(
-            r#"
-            bucket1a:
-                bucket_name: some-bucket-name
-"#,
-        )
-        .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, false);
-    }
+        #[test]
+        fn module_missing_required() {
+            let tf_stack_variables = vec![
+                TfVariable {
+                    name: "bucket1a__bucket_name".to_string(),
+                    description: "The name of the bucket".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("string".to_string()),
+                },
+                TfVariable {
+                    name: "bucket1a__tags".to_string(),
+                    description: "The tags to apply to the bucket".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: true,
+                    _type: serde_json::Value::String("map".to_string()),
+                },
+            ];
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    bucket1a:
+                        tags:
+                            env: dev
+                            department: engineering
+                    "#,
+                )
+                .unwrap(),
+            };
+            let errors = validate_example(&[], &tf_stack_variables, &example);
+            assert!(!errors.is_empty());
+            assert!(errors[0] == "\tExample \"test example\": Missing required variable: \"bucket1a__bucket_name\"");
+        }
 
-    #[test]
-    fn test_is_example_variables_invalid_missing_required() {
-        let tf_variables = vec![
-            TfVariable {
+        #[test]
+        fn multiple_issues() {
+            let provider_tf_variables = vec![
+                TfVariable {
+                    name: "tags".to_string(),
+                    description: "Tags to apply to resources".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("map".to_string()),
+                },
+                TfVariable {
+                    name: "a_var".to_string(),
+                    description: "Tags to apply to resources".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("string".to_string()),
+                },
+            ];
+            let stack_tf_variables = vec![TfVariable {
                 name: "bucket1a__bucket_name".to_string(),
                 description: "The name of the bucket".to_string(),
                 default: None,
                 sensitive: false,
                 nullable: false,
                 _type: serde_json::Value::String("string".to_string()),
-            },
-            TfVariable {
-                name: "bucket1a__tags".to_string(),
-                description: "The tags to apply to the bucket".to_string(),
-                default: None,
-                sensitive: false,
-                nullable: true,
-                _type: serde_json::Value::String("map".to_string()),
-            },
-        ];
-        let example_variables = serde_yaml::from_str::<serde_yaml::Value>(
-            r#"
-            bucket1a:
-                tags:
-                    env: dev
-                    department: engineering
-"#,
-        )
-        .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, false);
-    }
+            }];
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    claimA:
+                        claimA_var1: claim variable not camelCase
+                        claimACorrect: proper claim variable but not present
+                    bucket1a:
+                        bucket_name: correct and existing
+                    a_var: provider that is not camelCase
+                    bVar: provider that is camelCase
+                    "#,
+                )
+                .unwrap(),
+            };
+            let errors = validate_example(&provider_tf_variables, &stack_tf_variables, &example);
+            // Should have multiple errors:
+            // - Variables not in camelCase
+            // - Unknown variables
+            // - Missing required variables (tags)
+            assert!(!errors.is_empty());
+            let expected_errors = ["\tExample \"test example\": Variable \"b_var\" not found. Please check the documentation for available variables; Variable \"claim_a__claim_a_correct\" not found. Please check the documentation for available variables; Variable \"claim_a__claim_a_var1\" not found. Please check the documentation for available variables", "\tExample \"test example\": Missing required variable: \"tags\"", "\tExample \"test example\": Variable name casing mismatch in claim 'test example': Provided 'a_var', expected 'aVar'"];
+            for (i, err) in errors.iter().enumerate() {
+                assert_eq!(err, expected_errors[i]);
+            }
+        }
 
-    #[test]
-    fn test_snake_case_conversion() {
-        assert_eq!(to_snake_case("bucketName"), "bucket_name");
-        assert_eq!(to_snake_case("BucketName"), "bucket_name");
-        assert_eq!(to_snake_case("bucket1a"), "bucket1a");
-        assert_eq!(to_snake_case("bucket2"), "bucket2");
-        assert_eq!(to_camel_case("bucket_name"), "bucketName");
+        #[test]
+        fn all_ok() {
+            let provider_tf_variables = vec![
+                TfVariable {
+                    name: "tags".to_string(),
+                    description: "Tags to apply to resources".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("map".to_string()),
+                },
+                TfVariable {
+                    name: "tags2".to_string(),
+                    description: "Tags to apply to resources".to_string(),
+                    default: Some(serde_json::Value::String("kalle".to_string())),
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("map".to_string()),
+                },
+            ];
+            let stack_tf_variables = vec![
+                TfVariable {
+                    name: "bucket1a__bucket_name".to_string(),
+                    description: "The name of the bucket".to_string(),
+                    default: None,
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("string".to_string()),
+                },
+                TfVariable {
+                    name: "bucket1a__force_delete".to_string(),
+                    description: "force_delete default: false".to_string(),
+                    default: Some(serde_json::Value::Bool(false)),
+                    sensitive: false,
+                    nullable: false,
+                    _type: serde_json::Value::String("bool".to_string()),
+                },
+            ];
+            let example = ModuleExample {
+                name: "test example".to_string(),
+                description: "".to_string(),
+                variables: serde_yaml::from_str(
+                    r#"
+                    tags:
+                        a: some value
+                    bucket1a:
+                        bucketName: kalle123
+                    "#,
+                )
+                .unwrap(),
+            };
+            assert_eq!(
+                validate_example(&provider_tf_variables, &stack_tf_variables, &example),
+                Vec::<String>::new()
+            )
+        }
     }
 
     #[test]
@@ -4036,6 +4227,123 @@ output "bucket2__list_of_strings" {
 
         let result = validate_claim_modules(&claim_modules);
         assert_eq!(result.is_err(), true); // it is expecting camelCase, however it is entered as snake_case
+    }
+
+    #[test]
+    fn test_validate_claim_modules_provider_variable_not_allowed_on_stack_module_claim() {
+        // Provider variables (e.g. assumeRoleArn, configured on the Terraform provider block)
+        // must only be settable at the Stack root level. A module claim used inside a Stack
+        // must not be able to set a provider variable directly - only its own module (tf)
+        // variables should be accepted.
+        //
+        // The stack has two module claims: bucket1a is a normal, valid claim, while bucket2
+        // illegally sets a provider variable. This shows that the restriction must apply
+        // per-claim, regardless of what other claims are in the stack.
+        let yaml_manifest_bucket1a = r#"
+        apiVersion: infraweave.io/v1
+        kind: S3Bucket
+        metadata:
+            name: bucket1a
+        spec:
+            region: N/A
+            moduleVersion: 0.0.21
+            variables:
+                bucketName: "some-other-name"
+        "#;
+        let yaml_manifest_bucket2 = r#"
+        apiVersion: infraweave.io/v1
+        kind: S3Bucket
+        metadata:
+            name: bucket2
+        spec:
+            region: N/A
+            moduleVersion: 0.0.21
+            variables:
+                bucketName: "some-name"
+                assumeRoleArn: "arn:aws:iam::123456789012:role/example"
+        "#;
+        let deployment_manifest_bucket1a: DeploymentManifest =
+            serde_yaml::from_str(yaml_manifest_bucket1a).unwrap();
+        let deployment_manifest_bucket2: DeploymentManifest =
+            serde_yaml::from_str(yaml_manifest_bucket2).unwrap();
+
+        let mut provider = example_provider_aws();
+        provider.tf_variables = vec![TfVariable {
+            name: "assume_role_arn".to_string(),
+            default: None,
+            description: "IAM role to assume for the AWS provider".to_string(),
+            _type: Value::String("string".to_string()),
+            nullable: false,
+            sensitive: false,
+        }];
+
+        let module = ModuleResp {
+            s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            oci_artifact_set: None,
+            track: "dev".to_string(),
+            track_version: "dev#000.000.021".to_string(),
+            version: "0.0.21".to_string(),
+            timestamp: "2024-10-10T22:23:14.368+02:00".to_string(),
+            module_name: "S3Bucket".to_string(),
+            module_type: "module".to_string(),
+            module: "s3bucket".to_string(),
+            description: "Some description...".to_string(),
+            reference: "".to_string(),
+            manifest: ModuleManifest {
+                metadata: Metadata {
+                    name: "metadata".to_string(),
+                },
+                api_version: "infraweave.io/v1".to_string(),
+                kind: "Module".to_string(),
+                spec: ModuleSpec {
+                    module_name: "S3Bucket".to_string(),
+                    version: Some("0.0.21".to_string()),
+                    description: "Some description...".to_string(),
+                    reference: "".to_string(),
+                    examples: None,
+                    cpu: None,
+                    memory: None,
+                    providers: vec![Provider {
+                        name: "aws-v5-default".to_string(),
+                    }],
+                },
+            },
+            tf_outputs: vec![],
+            tf_required_providers: vec![],
+            tf_lock_providers: vec![],
+            tf_variables: vec![TfVariable {
+                name: "bucket_name".to_string(),
+                default: None,
+                description: "Name of the S3 bucket".to_string(),
+                _type: Value::String("string".to_string()),
+                nullable: false,
+                sensitive: false,
+            }],
+            tf_extra_environment_variables: vec![],
+            stack_data: None,
+            version_diff: None,
+            cpu: get_default_cpu(),
+            memory: get_default_memory(),
+            tf_providers: vec![provider],
+            deprecated: false,
+            deprecated_message: None,
+            ..Default::default()
+        };
+
+        let claim_modules = [
+            (deployment_manifest_bucket1a, module.clone()),
+            (deployment_manifest_bucket2, module),
+        ];
+
+        let result = validate_claim_modules(&claim_modules);
+        // Desired behavior: a provider variable set on a module claim inside a Stack
+        // should be rejected, since it is only available as a root/stack-level variable.
+        assert_eq!(
+            result.is_err(),
+            true,
+            "Expected provider variable 'assumeRoleArn' to be rejected on a stack module claim, but it was accepted: {:?}",
+            result
+        );
     }
 
     fn get_example_claim_modules() -> Vec<(DeploymentManifest, ModuleResp)> {

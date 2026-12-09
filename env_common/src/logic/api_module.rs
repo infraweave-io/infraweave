@@ -2,8 +2,9 @@ use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
 use env_defs::{
-    get_module_identifier, CloudProvider, DeploymentManifest, DeploymentMetadata, DeploymentSpec,
-    ModuleManifest, ModuleResp, OciArtifactSet, ProviderResp, TfLockProvider, TfOutput, TfVariable,
+    get_module_identifier, Casings, CloudProvider, DeploymentManifest, DeploymentMetadata,
+    DeploymentSpec, ModuleManifest, ModuleResp, OciArtifactSet, ProviderResp, TfLockProvider,
+    TfOutput, TfVariable,
 };
 use env_utils::{
     convert_module_example_variables_to_camel_case, copy_dir_recursive,
@@ -11,7 +12,8 @@ use env_utils::{
     get_tf_required_providers_from_tf_files, get_timestamp, merge_json_dicts, read_tf_from_zip,
     run_terraform_provider_lock, semver_parse, tempdir, validate_module_schema,
     validate_tf_backend_not_set, validate_tf_extra_environment_variables,
-    verify_output_name_roundtrip, verify_variable_name_roundtrip, zero_pad_semver,
+    verify_output_name_roundtrip, verify_required_variables_are_set, verify_variable_claim_casing,
+    verify_variable_existence_and_type, verify_variable_name_roundtrip, zero_pad_semver,
 };
 use futures::stream::{self, StreamExt};
 
@@ -377,21 +379,34 @@ pub async fn publish_module_from_zip(
     let manifest_version = semver_parse(&version).map_err(|e| anyhow::anyhow!(e))?;
     ensure_track_matches_version(track, &version)?;
 
+    let mut example_errors: Vec<(String, anyhow::Error)> = Vec::new();
+
     if let Some(ref mut examples) = module_yaml.spec.examples {
         for example in examples.iter() {
             let example_variables = &example.variables;
-            let (is_valid, error) = is_all_module_example_variables_valid(
-                &[&tf_variables as &[_], &tf_provider_variables].concat(),
+            if let Err(example_error) = is_all_module_example_variables_valid(
+                &tf_variables,
+                &tf_provider_variables,
                 example_variables,
-            );
-            if !is_valid {
-                return Err(ModuleError::InvalidExampleVariable(error));
+                &example.name,
+                Casings::SnakeCase,
+            ) {
+                example_errors.push((example.name.clone(), example_error));
             }
         }
 
         examples.iter_mut().for_each(|example| {
             example.variables = convert_module_example_variables_to_camel_case(&example.variables);
         });
+    }
+
+    if !example_errors.is_empty() {
+        let combined_errors = example_errors
+            .iter()
+            .map(|(name, err)| format!("{}: {}", name, err))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(ModuleError::InvalidExampleVariable(combined_errors));
     }
 
     info!(
@@ -1050,68 +1065,39 @@ pub async fn precheck_module(manifest_path: &String) -> anyhow::Result<(), anyho
     Ok(())
 }
 
-fn to_mapping(value: serde_yaml::Value) -> Option<serde_yaml::Mapping> {
-    if let serde_yaml::Value::Mapping(mapping) = value {
-        Some(mapping)
-    } else {
-        None
-    }
-}
-
 fn is_all_module_example_variables_valid(
     tf_variables: &[TfVariable],
+    provider_variables: &[TfVariable],
     example_variables: &serde_yaml::Value,
-) -> (bool, String) {
-    let example_variables = to_mapping(example_variables.clone()).unwrap();
-    // Check that all variables in example_variables are valid
-    for (key, value) in example_variables.iter() {
-        let key_str = key.as_str().unwrap();
-        // Check if variable is snake_case
-        if key_str != env_utils::to_snake_case(key_str) {
-            let error = format!(
-                "Example variable {} is not snake_case like the terraform variable",
-                key_str
-            );
-            return (false, error); // Example-variable is not snake_case
+    example_name: &str,
+    casing_type: Casings,
+) -> Result<(), anyhow::Error> {
+    match serde_json::to_value(example_variables) {
+        Ok(example_variables_json) => {
+            verify_variable_existence_and_type(
+                &tf_variables,
+                &provider_variables,
+                &example_variables_json,
+            )?;
+            verify_required_variables_are_set(
+                &tf_variables,
+                &provider_variables,
+                &example_variables_json,
+            )?;
+            verify_variable_claim_casing(&example_name, &example_variables_json, casing_type)?;
+            Ok(())
         }
-        let tf_variable = tf_variables.iter().find(|&x| x.name == key_str);
-        if tf_variable.is_none() {
-            let error = format!("Example variable {} does not exist", key_str);
-            return (false, error); // Example-variable does not exist
-        }
-        let tf_variable = tf_variable.unwrap();
-        let is_nullable = tf_variable.nullable;
-        if (tf_variable.default == Some(serde_json::Value::Null) || tf_variable.default.is_none())
-            && !is_nullable
-            && value.is_null()
-        {
-            let error = format!("Required variable {} is null but mandatory", key_str);
-            return (false, error); // Required variable is null
-        }
+        Err(e) => Err(anyhow::anyhow!(
+            "Failed to parse example variables to JSON: {}",
+            e
+        )),
     }
-    // Check that all required variables are present in example_variables
-    for tf_variable in tf_variables.iter() {
-        let is_nullable = tf_variable.nullable;
-        if (tf_variable.default == Some(serde_json::Value::Null) || tf_variable.default.is_none())
-            && !is_nullable
-        {
-            // This is a required variable
-            let variable_exists = example_variables
-                .contains_key(&serde_yaml::Value::String(tf_variable.name.clone()));
-            if !variable_exists {
-                let error = format!("Required variable {} is missing", tf_variable.name);
-                return (false, error); // Required variable is missing
-            }
-        }
-    }
-    (true, "".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use env_defs::{ProviderManifest, ProviderMetaData, ProviderSpec};
-    use pretty_assertions::assert_eq;
 
     #[test]
     fn test_is_example_variables_valid() {
@@ -1153,9 +1139,14 @@ port_mapping:
 "#,
         )
         .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, true);
+        let result = is_all_module_example_variables_valid(
+            &tf_variables,
+            &[],
+            &example_variables,
+            "test_example",
+            Casings::SnakeCase,
+        );
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -1184,9 +1175,14 @@ bucket_name: some-bucket-name
 "#,
         )
         .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, true);
+        let result = is_all_module_example_variables_valid(
+            &tf_variables,
+            &[],
+            &example_variables,
+            "test_example",
+            Casings::SnakeCase,
+        );
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -1215,13 +1211,18 @@ bucket_name: some-bucket-name
 "#,
         )
         .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, false);
+        let result = is_all_module_example_variables_valid(
+            &tf_variables,
+            &[],
+            &example_variables,
+            "test_example",
+            Casings::SnakeCase,
+        );
+        assert!(result.is_err());
     }
 
     #[test]
-    fn test_is_example_variables_valid_true_has_no_default_but_nullable() {
+    fn test_is_example_variables_valid_false_has_no_default_but_nullable() {
         let tf_variables = vec![
             TfVariable {
                 name: "instance_name".to_string(),
@@ -1246,9 +1247,14 @@ bucket_name: some-bucket-name
 "#,
         )
         .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, true);
+        let result = is_all_module_example_variables_valid(
+            &tf_variables,
+            &[],
+            &example_variables,
+            "test_example",
+            Casings::SnakeCase,
+        );
+        assert!(result.is_err());
     }
 
     #[test]
@@ -1272,9 +1278,14 @@ port_mapping:
 "#,
         )
         .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, false);
+        let result = is_all_module_example_variables_valid(
+            &tf_variables,
+            &[],
+            &example_variables,
+            "test_example",
+            Casings::SnakeCase,
+        );
+        assert!(result.is_err());
     }
 
     #[test]
@@ -1293,9 +1304,14 @@ bucketName: some-bucket-name
 "#,
         )
         .unwrap();
-        let (is_valid, _error) =
-            is_all_module_example_variables_valid(&tf_variables, &example_variables);
-        assert_eq!(is_valid, false);
+        let result = is_all_module_example_variables_valid(
+            &tf_variables,
+            &[],
+            &example_variables,
+            "test_example",
+            Casings::SnakeCase,
+        );
+        assert!(result.is_err());
     }
 
     #[test]
