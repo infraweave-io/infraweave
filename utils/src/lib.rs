@@ -1,6 +1,7 @@
 pub mod config_path;
 mod deployment;
 mod dir;
+mod docker_pull;
 mod file;
 mod general;
 mod json;
@@ -26,6 +27,7 @@ mod versioning;
 
 pub use deployment::{generate_deployment_claim, generate_module_example_deployment};
 pub use dir::create_temp_dir;
+pub use docker_pull::{pull_image, registry_credentials};
 pub use file::{
     clean_root, copy_dir_recursive, download_zip, download_zip_to_vec, get_terraform_lockfile,
     get_terraform_tfvars, get_zip_file, get_zip_file_from_str, merge_zips, read_file_base64,

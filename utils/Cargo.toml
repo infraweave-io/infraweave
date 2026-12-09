@@ -55,6 +55,7 @@ base64 = { workspace = true }
 regorus = "0.4.0"
 tempfile = { workspace = true }
 bollard = { workspace = true }
+docker_credential = { workspace = true }
 uuid = { workspace = true }
 futures-util = "0"
 tokio = { workspace = true, features = ["sync", "fs"] }
