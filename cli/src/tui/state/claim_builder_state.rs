@@ -678,6 +678,7 @@ impl ClaimBuilderState {
             memory: String::new(),
             reference: String::new(),
             tf_resources: None,
+            runtime_context: Vec::new(),
             extra_data: env_defs::ExtraData::None,
         };
 

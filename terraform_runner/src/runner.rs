@@ -4,7 +4,8 @@ use env_common::logic::{driftcheck_infra, publish_notification};
 use env_common::DeploymentStatusHandler;
 use env_defs::{
     ApiInfraPayload, ApiInfraPayloadWithVariables, CloudProvider, Dependency, Dependent,
-    DeploymentResp, DeploymentStatus, ExtraData, JobDetails, NotificationData,
+    DeploymentResp, DeploymentStatus, ExtraData, JobDetails, ModuleResp, NotificationData,
+    RuntimeContextItem,
 };
 use env_utils::{store_backend_file, store_tf_vars_json};
 use futures::future::join_all;
@@ -25,9 +26,12 @@ use crate::{
     terraform_plan, terraform_show, terraform_state_list, terraform_validate,
 };
 
+const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub async fn run_terraform_runner(
     handler: &GenericCloudHandler,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    info!("#### Runner version {} ####", RUNNER_VERSION);
     let payload = parse_payload_env_var();
     run_terraform_runner_with_payload(handler, payload).await
 }
@@ -278,6 +282,7 @@ async fn terraform_flow<'a>(
     }
 
     let module = get_module(handler, payload, status_handler).await?;
+    log_used_module(&module);
 
     match set_up_provider_mirror(handler, &module.tf_lock_providers, "linux_arm64").await {
         Ok(_) => {
@@ -404,6 +409,24 @@ async fn terraform_flow<'a>(
     // }
 
     Ok(())
+}
+
+fn log_used_module(module_resp: &ModuleResp) {
+    info!("#### Deployment details ####\n");
+    info!(
+        "{}: {}, {} from {} track",
+        module_resp.module_type, module_resp.module, module_resp.version, module_resp.track
+    );
+    if let Some(deps) = module_resp.stack_data.clone() {
+        info!("Included:");
+        deps.modules.iter().for_each(|dep| {
+            info!(
+                "{:>4}: {} from {} track",
+                dep.module, dep.version, dep.track
+            );
+        });
+    }
+    info!("\n#### Deployment details end ####");
 }
 
 async fn _trigger_dependent_deployments(dependent_deployments: &Vec<Dependent>) {
@@ -595,6 +618,9 @@ fn initiate_deployment_status_handler<'a>(
     let job_id = "unknown_jobid".to_string();
     let initiated_by = &payload.initiated_by;
 
+    let mut runtime_context = collect_software_context();
+    runtime_context.extend(collect_hardware_context());
+
     DeploymentStatusHandler::new(
         command,
         &payload.module,
@@ -627,6 +653,7 @@ fn initiate_deployment_status_handler<'a>(
         payload.cpu.clone(),
         payload.memory.clone(),
         payload.reference.clone(),
+        runtime_context,
         payload.extra_data.clone(),
     )
 }
@@ -715,4 +742,211 @@ pub async fn setup_misc() {
         std::thread::sleep(std::time::Duration::from_secs(25)); // TODO: Replace with a loop that checks if the endpoint is ready
         log::info!("Network should be ready now");
     };
+}
+
+/// Collects software tool versions (tofu/terraform, opa, etc.) as RuntimeContextItems
+pub fn collect_software_context() -> Vec<RuntimeContextItem> {
+    let mut items = Vec::new();
+
+    // In test mode, return mock items
+    if std::env::var("TEST_MODE").is_ok() {
+        items.push(RuntimeContextItem {
+            key: "tofu".to_string(),
+            value: Value::String("1.8.5".to_string()),
+            category: "software".to_string(),
+        });
+        items.push(RuntimeContextItem {
+            key: "opa".to_string(),
+            value: Value::String("0.70.0".to_string()),
+            category: "software".to_string(),
+        });
+        return items;
+    }
+
+    items.push(RuntimeContextItem {
+        key: "runner".to_string(),
+        value: Value::String(RUNNER_VERSION.to_string()),
+        category: "software".to_string(),
+    });
+
+    // Get terraform/tofu version
+    if let Ok(output) = std::process::Command::new("terraform")
+        .arg("--version")
+        .output()
+    {
+        if let Ok(version_output) = String::from_utf8(output.stdout) {
+            if let Some(first_line) = version_output.lines().next() {
+                let version = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("unknown")
+                    .trim_start_matches('v');
+                items.push(RuntimeContextItem {
+                    key: "tofu".to_string(),
+                    value: Value::String(version.to_string()),
+                    category: "software".to_string(),
+                });
+            }
+        }
+    }
+
+    // Get OPA version
+    if let Ok(output) = std::process::Command::new("opa").arg("version").output() {
+        if let Ok(version_output) = String::from_utf8(output.stdout) {
+            if let Some(version_line) = version_output.lines().next() {
+                let version = version_line.split(':').nth(1).unwrap_or("unknown").trim();
+                items.push(RuntimeContextItem {
+                    key: "opa".to_string(),
+                    value: Value::String(version.to_string()),
+                    category: "software".to_string(),
+                });
+            }
+        }
+    }
+
+    items
+}
+
+/// Collects hardware runtime context information (CPU cores, memory) as RuntimeContextItems
+pub fn collect_hardware_context() -> Vec<RuntimeContextItem> {
+    let mut items = Vec::new();
+
+    // Get CPU cores
+    let cpu_cores = num_cpus::get();
+    items.push(RuntimeContextItem {
+        key: "cpu_cores".to_string(),
+        value: Value::String(cpu_cores.to_string()),
+        category: "hardware".to_string(),
+    });
+
+    // Get available memory
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        for line in meminfo.lines() {
+            if line.starts_with("MemTotal:") {
+                if let Some(mem_kb) = line.split_whitespace().nth(1) {
+                    if let Ok(mem_kb_val) = mem_kb.parse::<u64>() {
+                        let mem_mb = mem_kb_val / 1024;
+                        items.push(RuntimeContextItem {
+                            key: "memory_mb".to_string(),
+                            value: Value::String(mem_mb.to_string()),
+                            category: "hardware".to_string(),
+                        });
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_collect_software_context_returns_items() {
+        let items = collect_software_context();
+
+        // All items should have category "software"
+        for item in &items {
+            assert_eq!(
+                item.category, "software",
+                "Software context items should have category 'software'"
+            );
+        }
+
+        assert!(items.iter().any(|i| i.key == "runner"));
+
+        // If terraform/tofu is available, version should not be empty
+        if let Some(tofu_item) = items.iter().find(|i| i.key == "tofu") {
+            let version = tofu_item.value.as_str().unwrap();
+            assert!(!version.is_empty(), "Tofu version should not be empty");
+            assert_ne!(version, "unknown", "Tofu version should not be 'unknown'");
+        }
+
+        // If OPA is available, version should not be empty
+        if let Some(opa_item) = items.iter().find(|i| i.key == "opa") {
+            let version = opa_item.value.as_str().unwrap();
+            assert!(!version.is_empty(), "OPA version should not be empty");
+            assert_ne!(version, "unknown", "OPA version should not be 'unknown'");
+        }
+    }
+
+    #[test]
+    fn test_collect_hardware_context_returns_cpu_cores() {
+        let items = collect_hardware_context();
+
+        // Should always have cpu_cores
+        let cpu_item = items.iter().find(|i| i.key == "cpu_cores");
+        assert!(cpu_item.is_some(), "Should contain cpu_cores");
+
+        let cpu_item = cpu_item.unwrap();
+        assert_eq!(
+            cpu_item.category, "hardware",
+            "CPU cores should have category 'hardware'"
+        );
+        let cpu_count: usize = cpu_item
+            .value
+            .as_str()
+            .unwrap()
+            .parse()
+            .expect("cpu_cores should be a valid number");
+
+        // Should have at least 1 CPU core
+        assert!(cpu_count > 0, "Should have at least 1 CPU core");
+    }
+
+    #[test]
+    fn test_collect_hardware_context_memory_format() {
+        let items = collect_hardware_context();
+
+        // Memory might not be available on all platforms (e.g., macOS doesn't have /proc/meminfo)
+        if let Some(memory_item) = items.iter().find(|i| i.key == "memory_mb") {
+            assert_eq!(
+                memory_item.category, "hardware",
+                "Memory should have category 'hardware'"
+            );
+            let memory: u64 = memory_item
+                .value
+                .as_str()
+                .unwrap()
+                .parse()
+                .expect("memory_mb should be a valid number");
+            assert!(memory > 0, "Memory should be greater than 0");
+        }
+    }
+
+    #[test]
+    fn test_software_context_keys_are_lowercase() {
+        let items = collect_software_context();
+
+        // Verify all keys follow naming convention (lowercase)
+        for item in &items {
+            assert_eq!(
+                item.key,
+                item.key.to_lowercase(),
+                "Software context keys should be lowercase"
+            );
+        }
+    }
+
+    #[test]
+    fn test_hardware_context_keys_use_underscores() {
+        let items = collect_hardware_context();
+
+        // Verify keys follow snake_case convention
+        for item in &items {
+            assert!(
+                !item.key.contains('-'),
+                "Hardware context keys should use underscores, not hyphens"
+            );
+            assert_eq!(
+                item.key,
+                item.key.to_lowercase(),
+                "Hardware context keys should be lowercase"
+            );
+        }
+    }
 }
