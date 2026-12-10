@@ -81,6 +81,10 @@ jobs:
           rustup set profile minimal
           rustup toolchain install
           rustup target add "${{ matrix.rust_target }}"
+          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
+          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
+            rustup toolchain uninstall "$tc"
+          done
           rustc -vV
 
       - name: Set version in Cargo.toml
@@ -92,7 +96,7 @@ jobs:
           cargo update --workspace --offline
         
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "deps-${{ matrix.rust_target }}"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
