@@ -88,16 +88,6 @@ impl LlmClient for BedrockClient {
             req = req.tool_config(build_tool_config(tools)?);
         }
 
-        let thinking = Document::Object(std::collections::HashMap::from([(
-            "thinking".to_string(),
-            Document::Object(std::collections::HashMap::from([
-                ("type".to_string(), Document::String("adaptive".to_string())),
-                (
-                    "display".to_string(),
-                    Document::String("summarized".to_string()),
-                ),
-            ])),
-        )]));
         req = req.additional_model_request_fields(adaptive_thinking_config());
 
         let resp = req.send().await.map_err(|e| {
