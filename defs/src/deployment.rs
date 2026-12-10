@@ -200,6 +200,14 @@ pub struct DependencySpec {
 
 // Manifest above (camelCase), Database data below (snake_case)
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RuntimeContextItem {
+    pub key: String,
+    pub value: Value,
+    pub category: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize, Clone, Debug, Serialize)]
 pub struct DeploymentResp {
     pub epoch: u128,
@@ -229,6 +237,8 @@ pub struct DeploymentResp {
     pub memory: String,
     pub reference: String,
     pub tf_resources: Option<Vec<String>>,
+    #[serde(default)]
+    pub runtime_context: Vec<RuntimeContextItem>,
     #[serde(default)]
     pub extra_data: ExtraData,
 }

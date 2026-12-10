@@ -119,6 +119,33 @@ mod runner_tests {
                     {
                         Ok(Some(deployment)) => {
                             assert_eq!(deployment.status, DeploymentStatus::Successful);
+
+                            // Verify runtime_context is populated with software items
+                            assert!(
+                                !deployment.runtime_context.is_empty(),
+                                "Runtime context should be populated"
+                            );
+                            let has_tool_version = deployment
+                                .runtime_context
+                                .iter()
+                                .any(|i| i.key == "tofu" || i.key == "opa");
+                            assert!(
+                                has_tool_version,
+                                "Should have at least tofu or opa version in runtime_context"
+                            );
+
+                            // Verify runtime_context contains hardware items
+                            let cpu_item = deployment
+                                .runtime_context
+                                .iter()
+                                .find(|i| i.key == "cpu_cores");
+                            assert!(
+                                cpu_item.is_some(),
+                                "Should have cpu_cores in runtime_context"
+                            );
+                            let cpu_cores = cpu_item.unwrap().value.as_str().unwrap();
+                            let cpu_count: usize = cpu_cores.parse().expect("cpu_cores should be a number");
+                            assert!(cpu_count > 0, "Should have at least 1 CPU core");
                             println!("Deployment status: {}", deployment.status);
                             println!("Full deployment {:#?}", deployment);
                         }

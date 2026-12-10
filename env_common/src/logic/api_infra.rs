@@ -588,6 +588,7 @@ pub async fn insert_request_event(
     job_id: &str,
 ) -> Result<(), anyhow::Error> {
     let payload = &payload_with_variables.payload;
+
     let status_handler = DeploymentStatusHandler::new(
         &payload.command,
         &payload.module,
@@ -612,6 +613,7 @@ pub async fn insert_request_event(
         payload.cpu.clone(),
         payload.memory.clone(),
         payload.reference.clone(),
+        vec![],
         payload.extra_data.clone(),
     );
     status_handler.send_event(handler).await;
