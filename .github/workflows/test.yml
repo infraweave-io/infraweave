@@ -198,7 +198,7 @@ jobs:
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
         with:
-          tofu_version: 1.11.4
+          tofu_version: 1.13.1
 
       - name: Docker Login
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
