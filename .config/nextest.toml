@@ -22,31 +22,34 @@ k3s = { max-threads = 2 }
 # Fixed runner container name and shared cargo volumes.
 python-sdk = { max-threads = 1 }
 
+# Tests share one binary (integration-tests/tests/it), so filters match on the
+# module path, e.g. test(/^operator::/), not binary().
+
 # Slowest work first. Waiting on a shared fixture's lock still holds a job slot,
 # so only one test per fixture starts its seed; long standalone tests run meanwhile.
 [[profile.default.overrides]]
-filter = 'package(integration-tests) & (test(=stack_tests::test_stack_publish_webapp_example) | test(=module_tests::test_module_publish_3_s3bucket_versions))'
+filter = 'package(integration-tests) & (test(=stack::stack_tests::test_stack_publish_webapp_example) | test(=module::module_tests::test_module_publish_3_s3bucket_versions))'
 priority = 100
 
 # Longest test in the operator-runner CI shard.
 [[profile.default.overrides]]
-filter = 'package(integration-tests) & test(=operator_tests::test_operator)'
+filter = 'package(integration-tests) & test(=operator::operator_tests::test_operator)'
 priority = 95
 
 [[profile.default.overrides]]
-filter = 'package(integration-tests) & (binary(operator) | binary(runner) | test(/deprecation/))'
+filter = 'package(integration-tests) & (test(/^operator::/) | test(/^runner::/) | test(/deprecation/))'
 priority = 90
 
 # The rest of a fixture's tests would only hold a slot waiting for its seed;
 # standalone tests (infra, provider, ...) use those slots meanwhile.
 [[profile.default.overrides]]
-filter = 'package(integration-tests) & (binary(stack) | binary(module))'
+filter = 'package(integration-tests) & (test(/^stack::/) | test(/^module::/))'
 priority = -10
 
 [[profile.default.overrides]]
-filter = 'package(integration-tests) & binary(operator)'
+filter = 'package(integration-tests) & test(/^operator::/)'
 test-group = 'k3s'
 
 [[profile.default.overrides]]
-filter = 'package(integration-tests) & binary(python_sdk)'
+filter = 'package(integration-tests) & test(/^python_sdk::/)'
 test-group = 'python-sdk'

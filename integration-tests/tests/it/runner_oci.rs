@@ -1,5 +1,4 @@
-mod utils;
-use utils::test_scaffold;
+use crate::utils::{self, test_scaffold};
 
 #[cfg(test)]
 mod runner_tests {

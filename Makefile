@@ -35,7 +35,7 @@ export DOCKER_HOST
 endif
 
 # For all tests:     make aws-integration-tests
-# For specific test: make aws-integration-tests test=stack_tests::test_stack_multiline_policy_with_reference
+# For specific test: make aws-integration-tests test=stack::stack_tests::test_stack_multiline_policy_with_reference
 aws-integration-tests:
 	@echo "Running AWS integration tests..."
 	@mkdir -p $(DOWNLOAD_CACHE) $(TF_PLUGIN_CACHE)
@@ -74,7 +74,7 @@ azure-integration-tests:
 python-sdk-integration-test:
 	@echo "Running Python SDK integration test (compiled module against local backend)..."
 	INFRAWEAVE_RUN_PY_SDK_TEST=1 \
-	cargo test -p integration-tests --test python_sdk -- --nocapture --test-threads=1
+	cargo test -p integration-tests --test it -- python_sdk:: --nocapture --test-threads=1
 
 # Self-contained: starts Jaeger via testcontainers, exports spans through the
 # real env_common::telemetry path, and asserts they arrive on the trace context
@@ -83,8 +83,9 @@ python-sdk-integration-test:
 # Requires only Docker (no cloud credentials).
 telemetry-integration-test:
 	@echo "Running telemetry integration test (OTLP spans -> Jaeger)..."
-	cargo test -p integration-tests --test telemetry -- --nocapture --test-threads=1
-	cargo test -p integration-tests --test telemetry_shutdown -- --nocapture --test-threads=1
+	# Separate runs: each suite installs global OpenTelemetry state.
+	cargo test -p integration-tests --test it -- telemetry:: --nocapture --test-threads=1
+	cargo test -p integration-tests --test it -- telemetry_shutdown:: --nocapture --test-threads=1
 
 test: unit-tests integration-tests
 

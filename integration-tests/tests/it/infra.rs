@@ -1,5 +1,4 @@
-mod utils;
-use utils::test_scaffold;
+use crate::utils::test_scaffold;
 
 #[cfg(test)]
 mod infra_tests {

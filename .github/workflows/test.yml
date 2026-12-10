@@ -151,16 +151,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Split by binary so the heavy tests divide evenly and each shared
-        # fixture (one per binary) is seeded on one runner only.
+        # Split by test module so the heavy tests divide evenly and each shared
+        # fixture (one per module) is seeded on one runner only.
         # The repository variable TEST_SHARDS (JSON array of {name, filter})
         # replaces this default split, e.g. more shards on smaller runners.
         # Its filters together must select every integration test exactly
         # once; see .github/CI.md.
         shard: >-
           ${{ fromJson(vars.TEST_SHARDS || '[
-            {"name":"operator-runner","filter":"package(integration-tests) & (binary(operator) | binary(runner) | binary(cli_http) | test(/deprecation/))"},
-            {"name":"stack-module","filter":"package(integration-tests) - (binary(operator) | binary(runner) | binary(cli_http) | test(/deprecation/))"}
+            {"name":"operator-runner","filter":"package(integration-tests) & (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"},
+            {"name":"stack-module","filter":"package(integration-tests) - (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"}
           ]') }}
         provider:
           - PROVIDER: aws
