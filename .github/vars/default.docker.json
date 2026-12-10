@@ -1,5 +1,6 @@
 [
     {
+        "name": "cli",
         "bin": "cli",
         "bake-file": "cli/bake.hcl",
         "platforms": [
@@ -8,6 +9,7 @@
         ]
     },
     {
+        "name": "gitops-aws",
         "bin": "gitops",
         "bake-file": "gitops/bake.hcl",
         "platforms": [
@@ -32,6 +34,7 @@
         ]
     },
     {
+        "name": "operator",
         "bin": "operator",
         "bake-file": "operator/bake.hcl",
         "platforms": [
@@ -40,6 +43,7 @@
         ]
     },
     {
+        "name": "reconciler-aws",
         "bin": "reconciler",
         "bake-file": "reconciler/bake.hcl",
         "platforms": [
@@ -48,6 +52,7 @@
         ]
     },
     {
+        "name": "runner",
         "bin": "terraform_runner",
         "bake-file": "terraform_runner/bake.hcl",
         "platforms": [

@@ -23,6 +23,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: main

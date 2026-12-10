@@ -25,6 +25,10 @@ on:
         type: boolean
         description: Should images be pushed to ghcr.io
         default: false
+      binaries_from:
+        required: false
+        type: string
+        description: Run_id of workflow that produced binaries
 
 permissions:
   contents: read
@@ -59,12 +63,13 @@ jobs:
         shell: bash
 
   build:
-    name: Build images for ${{ matrix.bin }}
+    name: Build images for ${{ matrix.name }}
     needs: setup
     runs-on: ubuntu-latest
     permissions:
       packages: write
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix: 
@@ -79,6 +84,8 @@ jobs:
           path: binaries
           pattern: binaries-*
           merge-multiple: true
+          run-id: ${{ inputs.binaries_from || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
@@ -107,13 +114,17 @@ jobs:
           echo "SANITIZED_VERSION=${SANITIZED_VERSION}" >> $GITHUB_ENV
 
       - name: "Build with bake, push: ${{ inputs.push }}"
+        id: bake
         uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         with:
           source: .
           files: ${{ matrix.bake-file }}
           push: ${{ inputs.push }}
+          targets: ${{ matrix.name }}
           set: |
-            *.platform=${{ join(matrix.platforms, ',') }}
+            *.output=type=image,oci-mediatypes=true,push=${{ inputs.push }}
         env:
+          BUILDX_NO_DEFAULT_ATTESTATIONS: 1
           REGISTRY: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REPO }}
           VERSION: ${{ env.SANITIZED_VERSION }}
+          PLATFORMS: ${{ join(matrix.platforms, ',') }}
