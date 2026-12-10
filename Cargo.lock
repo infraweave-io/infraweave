@@ -2502,6 +2502,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bollard",
+ "bytes",
  "chrono",
  "deunicode",
  "dirs 5.0.1",
