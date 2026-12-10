@@ -93,8 +93,12 @@ aws-sdk-sts = { version = "1.130.0", default-features = false, features = ["rt-t
 inherits = "test"
 debug = "line-tables-only"
 incremental = false
-opt-level = 1
+# Workspace crates are rebuilt on every CI run, so skip LLVM optimisation for them.
+opt-level = 0
 split-debuginfo = "packed"
 
+# Dependencies come from the cache; keep them optimised so tests that run
+# heavy dependency code stay fast.
 [profile.ci-tests.package."*"]
 debug = false
+opt-level = 1
