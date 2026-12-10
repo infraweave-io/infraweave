@@ -1,9 +1,7 @@
-mod support;
-
+use crate::support::fixtures::{change_record, one_project, resource_change, PROJECTS, PROJECT_ID};
+use crate::support::scenario::Scenario;
+use crate::support::script::{result_sent_on_call, text_response, tool_call};
 use serde_json::{json, Value};
-use support::fixtures::{change_record, one_project, resource_change, PROJECTS, PROJECT_ID};
-use support::scenario::Scenario;
-use support::script::{result_sent_on_call, text_response, tool_call};
 
 const BASE: &str = "/api/v1/change_records/123456789012/us-west-2/prod/payments-api";
 const MUTATES: &str =

@@ -1,11 +1,9 @@
-mod support;
-
-use serde_json::json;
-use support::fixtures::{
+use crate::support::fixtures::{
     deployment, event, job_status, log_page, one_project, PROJECTS, PROJECT_ID,
 };
-use support::scenario::Scenario;
-use support::script::{result_sent_on_call, text_response, tool_call};
+use crate::support::scenario::Scenario;
+use crate::support::script::{result_sent_on_call, text_response, tool_call};
+use serde_json::json;
 
 const LOGS: &str = "/api/v1/logs/123456789012/us-west-2/abc-123";
 

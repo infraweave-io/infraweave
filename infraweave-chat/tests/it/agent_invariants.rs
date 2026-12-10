@@ -1,12 +1,10 @@
-mod support;
-
+use crate::support::fake_llm::RecordedCall;
+use crate::support::fixtures::{one_project, PROJECTS};
+use crate::support::scenario::Scenario;
 use infraweave_chat::agent::AgentEvent;
 use infraweave_chat::llm::{LlmContent, LlmMessage, LlmResponse, LlmUsage, Role, StopReason};
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use support::fake_llm::RecordedCall;
-use support::fixtures::{one_project, PROJECTS};
-use support::scenario::Scenario;
 
 fn text_response(text: &str) -> LlmResponse {
     LlmResponse {

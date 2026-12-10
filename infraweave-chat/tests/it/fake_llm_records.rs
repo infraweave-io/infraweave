@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::fake_llm::FakeLlm;
 use infraweave_chat::llm::{LlmClient, LlmContent, LlmMessage, LlmResponse, LlmUsage, StopReason};
-use support::fake_llm::FakeLlm;
 
 #[tokio::test]
 async fn records_what_the_agent_sent_and_replays_the_script() {

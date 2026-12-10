@@ -1,11 +1,9 @@
-mod support;
-
-use serde_json::{json, Value};
-use support::fixtures::{
+use crate::support::fixtures::{
     dependency, deployment, one_project, resource_graph, PROJECTS, PROJECT_ID,
 };
-use support::scenario::Scenario;
-use support::script::{result_sent_on_call, text_response, tool_call};
+use crate::support::scenario::Scenario;
+use crate::support::script::{result_sent_on_call, text_response, tool_call};
+use serde_json::{json, Value};
 
 const DELETED: &str = "/api/v1/deployments/history/123456789012/us-west-2?type=deleted&limit=100";
 const PLANS: &str = "/api/v1/deployments/history/123456789012/us-west-2?type=plans&limit=100";
