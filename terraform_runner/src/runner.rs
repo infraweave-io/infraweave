@@ -712,7 +712,7 @@ pub async fn setup_misc() {
         // TODO: Move this?
         // Following is necessary since the oauth2 endpoint takes some time to be ready in Azure Container Instances
         log::info!("Running in Azure Container Instance, waiting for network to be ready...");
-        std::thread::sleep(std::time::Duration::from_secs(25)); // TODO: Replace with a loop that checks if the endpoint is ready
+        tokio::time::sleep(std::time::Duration::from_secs(25)).await; // TODO: Replace with a loop that checks if the endpoint is ready
         log::info!("Network should be ready now");
     };
 }

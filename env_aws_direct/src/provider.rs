@@ -10,7 +10,7 @@ use env_utils::{
     _get_provider_optional, _get_providers, get_projects,
 };
 use serde_json::{json, Value};
-use std::{future::Future, pin::Pin, thread::sleep, time::Duration};
+use std::{future::Future, pin::Pin, time::Duration};
 
 #[derive(Clone)]
 pub struct AwsCloudProvider {
@@ -110,7 +110,7 @@ impl CloudProvider for AwsCloudProvider {
                 Ok(response) => return Ok(response),
                 Err(e) => match e {
                     CloudHandlerError::NoAvailableRunner() => {
-                        sleep(Duration::from_secs(1));
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                         continue;
                     }
                     _ => {
@@ -538,7 +538,7 @@ impl CloudProvider for AwsCloudProvider {
         let data = resp.body.collect().await?.into_bytes();
 
         if let Some(output_path) = output {
-            std::fs::write(output_path, &data)?;
+            tokio::fs::write(output_path, &data).await?;
         } else {
             let state_str = String::from_utf8_lossy(&data);
             println!("{}", state_str);

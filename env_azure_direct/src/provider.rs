@@ -524,7 +524,7 @@ impl CloudProvider for AzureCloudProvider {
         let data = response.into_body().collect().await?;
 
         if let Some(output_path) = output {
-            std::fs::write(&output_path, &data)?;
+            tokio::fs::write(&output_path, &data).await?;
             println!("State file downloaded to: {}", output_path);
         } else {
             let state_str = String::from_utf8_lossy(&data);
