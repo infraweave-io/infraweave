@@ -15,7 +15,7 @@ env:
   INFRAWEAVE_TF_IMAGE: ghcr.io/${{ github.repository }}/opentofu:1
   CARGO_TERM_VERBOSE: true
   K8S_OPENAPI_ENABLED_VERSION: v1.33
-  NEXTEST_VERSION: 0.9.132
+  NEXTEST_VERSION: 0.9.152
   # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always

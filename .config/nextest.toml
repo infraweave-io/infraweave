@@ -1,3 +1,6 @@
+# 0.9.152: archive fixes, and group() for listing test-group members.
+nextest-version = { required = "0.9.152" }
+
 [profile.default]
 retries = { backoff = "exponential", count = 3, delay = "5s", max-delay = "10s", jitter = true }
 archive.include = [
