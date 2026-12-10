@@ -11,12 +11,12 @@ ENV REGISTRY_API_HOSTNAME=registry.opentofu.org
 
 COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=opa /usr/local/bin/opa /usr/local/bin/opa
-COPY binaries/terraform_runner-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/terraform_runner
+COPY --chmod=+x binaries/terraform_runner-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/terraform_runner
 
 WORKDIR /app
 
 RUN apk --no-cache update && \
-    apk --no-cache add git libcrypto3 libssl3 && \
+    apk --no-cache add git libcrypto3 libssl3 aws-cli && \
     adduser -u 1000 -D -h /home/runner runner && \
     chown runner:runner /app && \
     chown -R 1000:1000 /app
