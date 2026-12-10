@@ -1,7 +1,7 @@
 use log::warn;
 use std::collections::HashMap;
 
-use hcl::{Attribute, Block, BlockBuilder, Body, Expression, Identifier, Object, ObjectKey};
+use hcl::{Attribute, Block, Body, Expression, Identifier, Object, ObjectKey};
 
 pub struct TfProviderMgmt {
     terraform: Vec<Block>,
@@ -10,6 +10,7 @@ pub struct TfProviderMgmt {
     locals: Vec<Attribute>,
     output: Vec<Block>,
     data: Vec<Block>,
+    ephemeral: Vec<Block>,
 }
 
 impl Default for TfProviderMgmt {
@@ -27,6 +28,7 @@ impl TfProviderMgmt {
             locals: Vec::new(),
             output: Vec::new(),
             data: Vec::new(),
+            ephemeral: Vec::new(),
         }
     }
 
@@ -61,7 +63,7 @@ impl TfProviderMgmt {
         if self.terraform.is_empty() {
             return vec![];
         }
-        vec![BlockBuilder::new("terraform")
+        vec![Block::builder("terraform")
             .add_attributes(self.required_version())
             .add_blocks(self.required_providers())
             .add_blocks(self.provider_meta())
@@ -134,7 +136,7 @@ impl TfProviderMgmt {
             });
         if !providers.is_empty() {
             blocks.push(
-                BlockBuilder::new("required_providers")
+                Block::builder("required_providers")
                     .add_attributes(
                         providers
                             .iter()
@@ -205,7 +207,7 @@ impl TfProviderMgmt {
         if self.locals.is_empty() {
             return vec![];
         }
-        vec![BlockBuilder::new("locals")
+        vec![Block::builder("locals")
             .add_attributes(self.locals.clone())
             .build()]
     }
@@ -226,6 +228,14 @@ impl TfProviderMgmt {
         self.data.clone()
     }
 
+    pub fn add_ephemeral(&mut self, new_block: &Block) {
+        TfProviderMgmt::add_check_duplicate_on_labels(&mut self.ephemeral, "ephemeral", new_block);
+    }
+
+    pub fn ephemeral(&self) -> Vec<Block> {
+        self.ephemeral.clone()
+    }
+
     pub fn add_block(&mut self, new_block: &Block) {
         self.add_terraform(new_block);
         self.add_provider_configuration(new_block);
@@ -233,6 +243,7 @@ impl TfProviderMgmt {
         self.add_variable(new_block);
         self.add_data(new_block);
         self.add_output(new_block);
+        self.add_ephemeral(new_block);
     }
 
     pub fn build(&self) -> Body {
@@ -243,6 +254,7 @@ impl TfProviderMgmt {
             .add_blocks(self.variables())
             .add_blocks(self.data())
             .add_blocks(self.output())
+            .add_blocks(self.ephemeral())
             .build()
     }
 }
@@ -1235,6 +1247,121 @@ mod tests {
     }
 
     #[cfg(test)]
+    mod test_ephemeral {
+        use super::*;
+
+        #[test]
+        fn only_ephemeral() {
+            test_ephemeral(TestCase {
+                inputs: vec![
+                    r#"
+                        ephemeral "aws_ami" "example_ami" {
+                            most_recent = true
+                            owners      = ["amazon"]
+                            filter {
+                                name   = "name"
+                                values = ["amzn2-ami-hvm-*"]
+                            }
+                            filter {
+                                name   = "architecture"
+                                values = ["x86_64"]
+                            }
+                            depends_on = [aws_subnet.example_subnet]
+                        }
+                        variable "session_token" {
+                            type      = string
+                            ephemeral = true
+                        }
+                    "#,
+                ],
+                expected: r#"
+                    ephemeral "aws_ami" "example_ami" {
+                        most_recent = true
+                        owners      = ["amazon"]
+                        filter {
+                            name   = "name"
+                            values = ["amzn2-ami-hvm-*"]
+                        }
+                        filter {
+                            name   = "architecture"
+                            values = ["x86_64"]
+                        }
+                        depends_on = [aws_subnet.example_subnet]
+                    }
+                "#,
+            });
+        }
+
+        #[test]
+        fn no_duplicates() {
+            test_ephemeral(TestCase {
+                inputs: vec![
+                    r#"
+                        ephemeral "aws_ami" "example_ami" {
+                            most_recent = true
+                            owners      = ["amazon"]
+                            filter {
+                                name   = "name"
+                                values = ["amzn2-ami-hvm-*"]
+                            }
+                            filter {
+                                name   = "architecture"
+                                values = ["x86_64"]
+                            }
+                            depends_on = [aws_subnet.example_subnet]
+                        }
+                    "#,
+                    r#"
+                        ephemeral "aws_ami" "example_ami" {
+                            most_recent = true
+                            owners      = ["amazon"]
+                            filter {
+                                name   = "name"
+                                values = ["amzn2-ami-hvm-*"]
+                            }
+                            filter {
+                                name   = "architecture"
+                                values = ["x86_64"]
+                            }
+                            depends_on = [aws_subnet.example_subnet]
+                        }
+                    "#,
+                ],
+                expected: r#"
+                    ephemeral "aws_ami" "example_ami" {
+                        most_recent = true
+                        owners      = ["amazon"]
+                        filter {
+                            name   = "name"
+                            values = ["amzn2-ami-hvm-*"]
+                        }
+                        filter {
+                            name   = "architecture"
+                            values = ["x86_64"]
+                        }
+                        depends_on = [aws_subnet.example_subnet]
+                    }
+                "#,
+            });
+        }
+
+        fn test_ephemeral(test_case: TestCase) {
+            let mut provider_mgr = TfProviderMgmt::new();
+            for i in test_case.inputs {
+                hcl::parse(i)
+                    .unwrap()
+                    .blocks()
+                    .for_each(|b| provider_mgr.add_ephemeral(b));
+            }
+            let expected: Vec<Block> = hcl::parse(test_case.expected)
+                .unwrap()
+                .into_blocks()
+                .collect();
+            assert_eq!(provider_mgr.ephemeral(), expected);
+        }
+    }
+
+    #[cfg(test)]
     mod test_add_and_build {
         use super::*;
 
@@ -1305,6 +1432,21 @@ mod tests {
                             secret_key = "my-secret-key"
                         }
                     "#,
+                    r#"
+                        ephemeral "aws_secretsmanager_secret_version" "example_ephemeral" {
+                            most_recent = true
+                            owners      = ["amazon"]
+                            filter {
+                                name   = "name"
+                                values = ["amzn2-ami-hvm-*"]
+                            }
+                            filter {
+                                name   = "architecture"
+                                values = ["x86_64"]
+                            }
+                            depends_on = [aws_subnet.example_subnet]
+                        }
+                    "#,
                 ],
                 expected: r#"
                     terraform {
@@ -1353,6 +1495,19 @@ mod tests {
                             condition     = length([for rule in aws_security_group.web.ingress : rule if rule.to_port == 80 || rule.to_port == 443]) > 0
                             error_message = "Security group must allow HTTP (port 80) or HTTPS (port 443) ingress traffic."
                         }
+                    }
+                    ephemeral "aws_secretsmanager_secret_version" "example_ephemeral" {
+                        most_recent = true
+                        owners      = ["amazon"]
+                        filter {
+                            name   = "name"
+                            values = ["amzn2-ami-hvm-*"]
+                        }
+                        filter {
+                            name   = "architecture"
+                            values = ["x86_64"]
+                        }
+                        depends_on = [aws_subnet.example_subnet]
                     }
                 "#,
             });

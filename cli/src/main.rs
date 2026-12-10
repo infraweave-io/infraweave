@@ -372,6 +372,20 @@ v0.1.2     Active       2025-10-10 09:15:00
         #[arg(short, long)]
         message: Option<String>,
     },
+    /// Generate an example module with a given name and path (if provided) defaults to current directory with example name
+    Example {
+        /// Path to the module directory containing the src folder
+        ///
+        /// Defaults to current directory if not specified, tries to locate src folder in the provided path or current directory
+        path: Option<String>,
+
+        /// Comma-separated list of example names to generate
+        ///
+        /// Example names correspond to the examples defined in the module file.
+        /// If not specified, all examples will be generated.
+        #[arg(short, long, value_delimiter = ',')]
+        examples: Option<Vec<String>>,
+    },
 }
 
 #[derive(Args)]
@@ -820,6 +834,9 @@ async fn main() {
             } => {
                 commands::module::handle_deprecate(&module, &track, &version, message.as_deref())
                     .await;
+            }
+            ModuleCommands::Example { examples, path } => {
+                commands::module::handle_generate(examples, path).await;
             }
         },
         Commands::Stack { command } => match command {

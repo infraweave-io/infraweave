@@ -40,6 +40,7 @@ env_utils = { path = "../utils" }
 http_client = { path = "../http_client" }
 gitops = { path = "../gitops" }
 infraweave-mcp = { path = "../infraweave-mcp" }
+hcl-rs = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
