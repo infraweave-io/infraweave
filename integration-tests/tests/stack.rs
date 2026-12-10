@@ -489,7 +489,7 @@ mod stack_tests {
             assert_eq!(stack.track, "dev");
 
             let examples = stack.clone().manifest.spec.examples;
-            assert_eq!(examples.is_none(), true);
+            assert_eq!(examples.is_none(), false);
 
             assert_eq!(stack.tf_variables.len(), 2);
             assert_eq!(

@@ -48,7 +48,7 @@ pub use infra::{
 pub use infra_change_record::{get_change_record_identifier, InfraChangeRecord};
 pub use log::LogData;
 pub use module::{
-    deserialize_module_manifest, get_module_identifier, Metadata, ModuleDiffAddition,
+    deserialize_module_manifest, get_module_identifier, Casings, Metadata, ModuleDiffAddition,
     ModuleDiffChange, ModuleDiffRemoval, ModuleExample, ModuleManifest, ModuleResp, ModuleSpec,
     ModuleStackData, ModuleVersionDiff, Provider, StackModule, TfLockProvider, TfRequiredProvider,
     TfValidation,
