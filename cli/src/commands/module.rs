@@ -191,8 +191,9 @@ pub async fn handle_generate(examples: Option<Vec<String>>, path: Option<String>
 
     let (base_path, src_path) = get_base_and_src_path(&initial_path);
     let module_yaml_path = src_path.join("module.yaml");
-    let manifest =
-        std::fs::read_to_string(&module_yaml_path).expect("Failed to read module manifest file");
+    let manifest = tokio::fs::read_to_string(&module_yaml_path)
+        .await
+        .expect("Failed to read module manifest file");
     let mut module_yaml =
         serde_yaml::from_str::<ModuleManifest>(&manifest).expect("Failed to parse module manifest");
     module_yaml.spec.version = Some("0.0.0".to_string());
@@ -219,7 +220,9 @@ pub async fn handle_generate(examples: Option<Vec<String>>, path: Option<String>
 
     // Create the example directory under base_path/examples
     let examples_path = base_path.join("examples");
-    std::fs::create_dir_all(&examples_path).expect("Failed to create examples directory");
+    tokio::fs::create_dir_all(&examples_path)
+        .await
+        .expect("Failed to create examples directory");
 
     write_module_to_path(
         &examples_path,
@@ -244,44 +247,61 @@ pub async fn handle_generate(examples: Option<Vec<String>>, path: Option<String>
             .collect::<Vec<_>>()
     };
 
-    create_example_folders(&examples_path, examples_to_create);
+    create_example_folders(&examples_path, examples_to_create).await;
 
     // Remove all .tf files from root examples directory after all examples are processed
-    for entry in std::fs::read_dir(&examples_path).expect("Failed to read examples directory") {
-        let entry = entry.expect("Failed to read directory entry");
-        let path = entry.path();
-
-        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("tf") {
-            std::fs::remove_file(path).expect("Failed to remove .tf file from root examples");
-        }
+    for path in list_tf_files(&examples_path).await {
+        tokio::fs::remove_file(path)
+            .await
+            .expect("Failed to remove .tf file from root examples");
     }
     info!("Successfully generated example at {:?}", examples_path);
 }
 
-fn create_example_folders(examples_path: &PathBuf, examples_to_create: Vec<ModuleExample>) {
+async fn create_example_folders(examples_path: &Path, examples_to_create: Vec<ModuleExample>) {
     for example in examples_to_create {
         let example_path = examples_path.join(&example.name);
-        std::fs::create_dir_all(&example_path).expect("Failed to create example subdirectory");
+        tokio::fs::create_dir_all(&example_path)
+            .await
+            .expect("Failed to create example subdirectory");
 
         // Copy all .tf files from examples_path to specific example_path
-        for entry in std::fs::read_dir(&examples_path).expect("Failed to read examples directory") {
-            let entry = entry.expect("Failed to read directory entry");
-            let path = entry.path();
-
-            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("tf") {
-                let file_name = path.file_name().expect("Failed to get file name");
-                let dest_path = example_path.join(file_name);
-                std::fs::copy(&path, &dest_path).expect("Failed to copy .tf file");
-            }
+        for path in list_tf_files(examples_path).await {
+            let file_name = path.file_name().expect("Failed to get file name");
+            let dest_path = example_path.join(file_name);
+            tokio::fs::copy(&path, &dest_path)
+                .await
+                .expect("Failed to copy .tf file");
         }
 
         let example_variables = serde_yaml::to_string(&example.variables)
             .expect("Failed to serialize example variables");
         let tfvars = yaml_to_hcl_via_json(&*example_variables)
             .expect("Failed to convert variables to HCL format");
-        std::fs::write(example_path.join("terraform.tfvars"), tfvars)
+        tokio::fs::write(example_path.join("terraform.tfvars"), tfvars)
+            .await
             .expect("Failed to write example variables");
     }
+}
+
+async fn list_tf_files(dir: &Path) -> Vec<PathBuf> {
+    let mut entries = tokio::fs::read_dir(dir)
+        .await
+        .expect("Failed to read examples directory");
+    let mut tf_files = Vec::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .expect("Failed to read directory entry")
+    {
+        let path = entry.path();
+        // Follow symlinks, like `Path::is_file`
+        let is_file = tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file());
+        if is_file && path.extension().and_then(|s| s.to_str()) == Some("tf") {
+            tf_files.push(path);
+        }
+    }
+    tf_files
 }
 
 fn yaml_to_hcl_via_json(yaml_str: &str) -> Result<String, Box<dyn std::error::Error>> {
