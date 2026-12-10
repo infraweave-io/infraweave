@@ -156,10 +156,15 @@ jobs:
         with:
           name: nextest-archive
 
+      # Unit tests plus the hermetic integration-test targets of every crate
+      # except integration-tests (which needs Docker and runs in its own job).
       - name: Run unit tests
-        run: >- 
-          cargo nextest run --archive-file nextest-archive.tar.zst 
-          -E "kind(lib) + kind(bin)"
+        env:
+          # The chat eval suite talks to a stub API on loopback; keep it off any proxy.
+          NO_PROXY: 127.0.0.1,localhost
+        run: >-
+          cargo nextest run --archive-file nextest-archive.tar.zst
+          -E "kind(lib) + kind(bin) + (kind(test) - package(integration-tests))"
 
   integration-test:
     name: integration (${{ matrix.provider.PROVIDER }}, ${{ matrix.shard.name }})
