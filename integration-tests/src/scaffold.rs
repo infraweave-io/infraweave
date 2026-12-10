@@ -377,6 +377,16 @@ async fn azure_function_image() -> GenericImage {
 
     // One build at a time; the rest find the image and skip.
     let _lock = lock(&state_dir(), "azure-function-image").await;
+    // testcontainers builds with BuildKit and no registry credentials, so a
+    // base image on a private mirror must already be local. Pull it here with
+    // the docker login credentials.
+    let docker =
+        bollard::Docker::connect_with_local_defaults().expect("Failed to connect to Docker");
+    if docker.inspect_image(&base_image).await.is_err() {
+        env_utils::pull_image(&docker, &base_image, Some("linux/amd64"))
+            .await
+            .expect("Failed to pull the Azure Functions base image");
+    }
     GenericBuildableImage::new(AZURE_FUNCTION_IMAGE, tag)
         .with_dockerfile_string(format!(
             "FROM --platform=linux/amd64 {base_image}\n\

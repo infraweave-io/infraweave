@@ -2,8 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use bollard::exec::StartExecResults;
 use bollard::models::{ContainerCreateBody, HostConfig};
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, CreateImageOptionsBuilder, StartContainerOptions,
-    StopContainerOptionsBuilder,
+    CreateContainerOptionsBuilder, StartContainerOptions, StopContainerOptionsBuilder,
 };
 use deunicode::deunicode;
 use env_defs::{ApiInfraPayload, ExtraData, TfLockProvider};
@@ -162,18 +161,8 @@ async fn start_tf_container() -> anyhow::Result<(String, String)> {
     let image = std::env::var("INFRAWEAVE_TF_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/opentofu/opentofu:1".to_string());
 
-    // 1) Ensure the image is present (pull if needed)
-    let pull_opts = CreateImageOptionsBuilder::default()
-        .from_image(image.as_str())
-        .build();
-
-    let mut pull_stream = docker.create_image(Some(pull_opts), None, None);
-    while let Some(pull_result) = pull_stream.next().await {
-        match pull_result {
-            Ok(_) => {}
-            Err(e) => return Err(anyhow::anyhow!("Failed to pull image: {}", e)),
-        }
-    }
+    // 1) Ensure the image is present (pull if needed), with docker login credentials
+    crate::pull_image(&docker, &image, None).await?;
 
     let name = format!("tf-run-{}", Uuid::new_v4());
 

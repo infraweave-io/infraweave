@@ -46,6 +46,7 @@ Integration tests start several container images (floci, floci-az, the Azure Fun
   - If it is set, it matches `original_image` against a fixed list of upstream names (for example `floci/floci`, `rancher/k3s`) and maps each to a **short mirror basename** (for example `floci`, `k3s`). That basename must match the image part of the `to` field in `.github/vars/default.image_mirror.json` (e.g. `to: "floci:2.5.0"` → basename `floci`). It then returns `(format!("{prefix}/{basename}"), tag)`.
   - Any upstream image **not** handled in that `match` is left as the original reference even when the prefix is set, so new services need an explicit mapping in code.
 - **OpenTofu:** module/stack publishes run `ghcr.io/opentofu/opentofu:1` for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `ghcr.io/${{ github.repository }}/opentofu:1`.
+- **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu image, and the Azure Functions base image that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `test.yml` logs in to GHCR before the tests, so private GHCR packages work as long as the repository has read access to them.
 
 #### Populate the mirror
 
@@ -117,11 +118,34 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_setup-matrix.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
+  - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
 - **Default JSON configs** under `.github/vars/`:
   - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
 Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).
+
+### Integration-test shards
+
+The `integration-test` job in `test.yml` runs every shard once per provider (aws, azure). By default it uses two shards (`operator-runner`, `stack-module`), which suits the 4-vCPU public runners. Runners with less CPU or disk can use more, smaller shards:
+
+- **`TEST_SHARDS`**: a JSON array of `{ "name", "filter" }` that replaces the default shards. `filter` is a [nextest filterset](https://nexte.st/docs/filtersets/), and `name` shows up in the job name and the JUnit artifact name, so it must be unique.
+  - Keep each test binary in one shard. Each binary seeds its shared fixture once per runner, so splitting a binary repeats that work.
+  - Together the filters must select every integration test exactly once. Make the last filter the complement of the others, so new binaries land there.
+- **`TEST_JOBS`**: overrides the nextest `-j` (default `4` per provider). Use one job per vCPU.
+
+Example with four shards, balanced on serial test time per binary from a CI run (stack ~590s, infra without deprecation ~455s, module ~350s, deprecation ~290s, runner ~255s, cli_http ~230s, operator ~175s, the rest ~20s). That gives about 660s / 590s / 455s / 660s per shard:
+
+```json
+[
+  {"name":"operator-runner-cli","filter":"package(integration-tests) & (binary(operator) | binary(runner) | binary(runner_oci) | binary(cli_http))"},
+  {"name":"stack","filter":"package(integration-tests) & binary(stack)"},
+  {"name":"infra","filter":"package(integration-tests) & binary(infra) - test(/deprecation/)"},
+  {"name":"module-misc","filter":"package(integration-tests) - (binary(operator) | binary(runner) | binary(runner_oci) | binary(cli_http) | binary(stack) | (binary(infra) - test(/deprecation/)))"}
+]
+```
+
+To check that a split covers every test exactly once, run `cargo nextest list -p integration-tests -E '<filter>' --message-format oneline` for each filter and compare the combined list with the unfiltered one.
 
 ---
 

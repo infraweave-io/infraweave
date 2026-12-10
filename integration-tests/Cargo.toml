@@ -21,17 +21,17 @@ testcontainers = { workspace = true, features = ["http_wait_plain"] }
 futures = { workspace = true }
 sha2 = { workspace = true }
 testcontainers-modules = { workspace = true, features = ["k3s"] }
+bollard = { workspace = true }
 
 env_defs = { path = "../defs" }
 env_azure = { path = "../env_azure", features = ["test-mode"] }
 env_common = { path = "../env_common", features = ["otel"] }
+env_utils = { path = "../utils", features = ["otel"] }
 terraform_runner = { path = "../terraform_runner" }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
-bollard = { workspace = true }
-env_utils = { path = "../utils", features = ["otel"] }
 reqwest = { workspace = true }
 tracing = "0.1"
 http_client = { path = "../http_client" }

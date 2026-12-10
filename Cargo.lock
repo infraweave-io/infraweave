@@ -2505,6 +2505,7 @@ dependencies = [
  "chrono",
  "deunicode",
  "dirs 5.0.1",
+ "docker_credential",
  "env_defs",
  "fern",
  "flate2",
