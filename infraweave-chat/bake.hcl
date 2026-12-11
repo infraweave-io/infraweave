@@ -4,9 +4,25 @@ variable "PLATFORMS" {
   default = "linux/arm64"
 }
 
+# GHCR mirror to pull base images from, e.g. ghcr.io/infraweave-io/infraweave.
+# Empty: use the Dockerfile defaults (upstream registries). Pull only: images
+# built here are still tagged and pushed under REGISTRY.
+variable "IMAGE_MIRROR" {
+  default = ""
+}
+
+function "mirrored" {
+  params = [image]
+  result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
+}
+
 target "infraweave-chat-common" {
   context = "."
   dockerfile = "infraweave-chat/Dockerfile.lambda.debian"
+  args = {
+    LAMBDA_ADAPTER_IMAGE = mirrored("aws-lambda-adapter:1.0.0")
+    DISTROLESS_IMAGE = mirrored("cc-debian12:latest")
+  }
 }
 
 target "infraweave-chat-multiarch" {

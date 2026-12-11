@@ -1,7 +1,10 @@
-FROM alpine:3.20 AS tofu
+ARG ALPINE_IMAGE=alpine:3.20
+FROM ${ALPINE_IMAGE} AS tofu
 ARG TARGETARCH
 
-ENV TOFU_VERSION=1.13.1
+# Set from .tofu-version by build_image.sh / docker.yml (through bake.hcl).
+ARG TOFU_VERSION
+RUN test -n "$TOFU_VERSION" || (echo "TOFU_VERSION build arg is required (see .tofu-version)" >&2; exit 1)
 
 RUN apk add --no-cache curl unzip
 

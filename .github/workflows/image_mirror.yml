@@ -1,52 +1,51 @@
 name: Mirror Docker Images to GHCR
 
+# Copies images into ghcr.io/<this repository>. CI pulls from the public upstream
+# mirror (ghcr.io/infraweave-io/infraweave) by default; a fork that wants its own
+# mirror runs this workflow and then sets the repository variable
+# IMAGE_MIRROR_REPOSITORY=<owner>/<repo> (lowercase).
+
 on:
   workflow_dispatch:
+    inputs:
+      from:
+        description: "Source image to mirror (e.g. alpine:3.20). Leave empty to mirror the full list."
+        required: false
+        type: string
+        default: ""
+      to:
+        description: "Target name:tag under ghcr.io/<this repo> (e.g. alpine:3.20). Required when 'from' is set."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 env:
   GHCR_REGISTRY: ghcr.io
-  GHCR_REPO: ${{ github.repository }}
   DOCKER_REGISTRY: docker.io
 
 jobs:
-  setup:
-    name: Setup image mirror matrix
+  mirror:
+    name: Mirror images
     runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    permissions:
+      packages: write
+      contents: read
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      
-      - name: Setup image mirror matrix
-        id: set-matrix
-        env:
-          DOCKER_IMAGE_MIRROR: ${{ vars.DOCKER_IMAGE_MIRROR }}
-        run: .github/scripts/image_mirror_setup-matrix.sh
-        shell: bash
 
-  mirror:
-    name: Mirror ${{ matrix.to }}
-    needs: setup
-    runs-on: ubuntu-latest
-    permissions:
-      packages: write
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJson(needs.setup.outputs.matrix) }}
-    env:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-    steps:
       - name: Lowercase GHCR repo
         # GHCR rejects uppercase repository names
-        run: echo "GHCR_REPO=${GHCR_REPO,,}" >> "$GITHUB_ENV"
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "GHCR_REPO=${GHCR_REGISTRY}/${REPO,,}" >> "$GITHUB_ENV"
 
       - name: Log into Docker Hub
         # Note: Set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets to avoid rate limits.
@@ -65,12 +64,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Copy image (amd64 + arm64) to GHCR
-        # imagetools copies the manifest list registry-to-registry;
-        # docker pull/push would only keep the runner's platform (amd64)
-        run: |
-          docker buildx imagetools create \
-            --platform linux/amd64 \
-            --platform linux/arm64 \
-            --tag ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REPO }}/${{ matrix.to }} \
-            ${{ matrix.from }}
+      - name: List images to mirror
+        id: list
+        env:
+          INPUT_FROM: ${{ inputs.from }}
+          INPUT_TO: ${{ inputs.to }}
+          DOCKER_IMAGE_MIRROR: ${{ vars.DOCKER_IMAGE_MIRROR }}
+        run: .github/scripts/image_mirror_list.sh
+        shell: bash
+
+      - name: Copy images (amd64 + arm64) to GHCR
+        env:
+          IMAGES: ${{ steps.list.outputs.images }}
+        run: .github/scripts/image_mirror_copy.sh
+        shell: bash

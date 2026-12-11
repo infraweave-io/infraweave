@@ -370,6 +370,9 @@ echo ""
 export REGISTRY="${REGISTRY:-localhost}"
 VERSION_BASE="${VERSION:-dev}"
 export VERSION="${VERSION_BASE}-${PLATFORM_ARCH}"
+# OpenTofu version for the runner image (terraform_runner/bake.hcl), single source of truth.
+TOFU_VERSION="$(tr -d '[:space:]' < "${SCRIPT_DIR}/.tofu-version")"
+export TOFU_VERSION
 
 # Validate the output mode before the (slow) binary build, so a missing REGISTRY
 # fails immediately rather than after a full cross-compile.

@@ -36,6 +36,12 @@ pub const JAEGER_TAG: &str = "1.62.0";
 /// Kubernetes cluster used by the operator integration test.
 pub const K3S_IMAGE: &str = "rancher/k3s";
 pub const K3S_TAG: &str = "v1.31.5-k3s1";
+/// Reaper that removes the containers of a test run (see `reaper.rs`).
+pub const RYUK_IMAGE: &str = "testcontainers/ryuk";
+pub const RYUK_TAG: &str = "0.11.0";
+/// Base of the Python SDK test-runner image (`infraweave_py/Dockerfile.itest`).
+pub const RUST_IMAGE: &str = "rust";
+pub const RUST_TAG: &str = "1-bookworm";
 
 pub const SHARED_TEST_NETWORK: &str = "infraweave-integration-tests";
 /// Label on every container the integration tests start, for cleanup after a run.
@@ -120,6 +126,8 @@ pub fn get_image_name(original_image: &str, tag: &str) -> (String, String) {
         AZURE_FUNCTION_BASE_IMAGE => "azure-functions-python",
         JAEGER_IMAGE => "jaeger-all-in-one",
         K3S_IMAGE => "k3s",
+        RYUK_IMAGE => "ryuk",
+        RUST_IMAGE => "rust",
         _ => return (original_image.to_string(), tag.to_string()),
     };
 

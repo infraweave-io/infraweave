@@ -10,9 +10,12 @@ permissions:
   packages: read
 
 env:
-  DOCKER_IMAGE_MIRROR: ghcr.io/${{ github.repository }}
-  # OpenTofu image for run_terraform_provider_lock, from the same mirror
-  INFRAWEAVE_TF_IMAGE: ghcr.io/${{ github.repository }}/opentofu:1
+  # GHCR mirror the tests pull images from (pull only, never pushed to from here).
+  # Defaults to the public upstream mirror; set the repository variable
+  # IMAGE_MIRROR_REPOSITORY (lowercase owner/repo) to use your own.
+  DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
+  # syft image for --generate-sbom (utils/src/terraform.rs), from the same mirror
+  INFRAWEAVE_SYFT_IMAGE: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}/syft:v1.44.0
   CARGO_TERM_VERBOSE: true
   K8S_OPENAPI_ENABLED_VERSION: v1.33
   NEXTEST_VERSION: 0.9.152
@@ -108,10 +111,18 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Read OpenTofu version
+        # Single source of truth: .tofu-version. Also sets the OpenTofu image
+        # for run_terraform_provider_lock, from the same mirror.
+        run: |
+          TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)
+          echo "TOFU_VERSION=${TOFU_VERSION}" >> "$GITHUB_ENV"
+          echo "INFRAWEAVE_TF_IMAGE=${DOCKER_IMAGE_MIRROR}/opentofu:${TOFU_VERSION}" >> "$GITHUB_ENV"
+
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
         with:
-          tofu_version: 1.11.4
+          tofu_version: ${{ env.TOFU_VERSION }}
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
         uses: ./.github/actions/setup-rust
@@ -188,10 +199,18 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Read OpenTofu version
+        # Single source of truth: .tofu-version. Also sets the OpenTofu image
+        # for run_terraform_provider_lock, from the same mirror.
+        run: |
+          TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)
+          echo "TOFU_VERSION=${TOFU_VERSION}" >> "$GITHUB_ENV"
+          echo "INFRAWEAVE_TF_IMAGE=${DOCKER_IMAGE_MIRROR}/opentofu:${TOFU_VERSION}" >> "$GITHUB_ENV"
+
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
         with:
-          tofu_version: 1.13.1
+          tofu_version: ${{ env.TOFU_VERSION }}
 
       - name: Docker Login
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
