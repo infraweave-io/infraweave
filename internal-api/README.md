@@ -7,8 +7,12 @@ Multi-cloud serverless API for Infraweave. Supports HTTP (preferred) and native 
 **Binaries:**
 - `internal-api-aws-unified` - AWS Lambda (native invocation + HTTP via API Gateway)
 - `internal-api-azure-unified` - Azure Functions (native invocation + HTTP)
-- `internal-api-local` - Local HTTP server for development
-- `internal-api-scaffold` - Local development scaffold with DynamoDB/MinIO/LocalStack containers (feature `local`)
+- `internal-api-local` - Local HTTP server for development; with `LOCAL_INFRA=1` it also starts the local emulator containers. Its own package, [`internal-api-local`](../internal-api-local)
+
+All features (`aws`, `azure`, `local`) are on by default and only add code. Which cloud a
+binary talks to and how it authenticates is chosen in its `main` (see `src/runtime.rs`), so
+`cargo build --bin <a> --bin <b> ...` builds any set of them together without one binary's
+features changing another.
 
 **Modules:**
 - `lib.rs` - Module exports and router
@@ -19,8 +23,7 @@ Multi-cloud serverless API for Infraweave. Supports HTTP (preferred) and native 
 - `auth_handler.rs` - JWT authentication and token validation
 - `auth_handler_tests.rs` - JWT authentication tests
 - `handlers.rs` - Shared request/response handler logic
-- `queries.rs` - Database query helpers
-- `local_setup.rs` - Local DynamoDB/MinIO container setup (feature `local`)
+- `runtime.rs` - Cloud backend selection, chosen by each binary's `main`, and the `MissingUserPolicy` for requests without a user
 - `common.rs` - CloudRuntime detection and utilities
 
 ## Build
@@ -40,10 +43,10 @@ file.
 
 ### Quick Start
 
-**1. Start the local server** (starts DynamoDB Local, MinIO, LocalStack, and Lambda containers via Docker):
+**1. Start the local server** (starts a [floci](https://hub.docker.com/r/floci/floci) container via Docker, which emulates DynamoDB and S3):
 
 ```bash
-LOCAL_INFRA=1 PORT=9090 cargo run -p internal-api --features local,swagger --bin internal-api-scaffold
+LOCAL_INFRA=1 PORT=9090 cargo run -p internal-api-local --features swagger
 ```
 
 > `LOCAL_INFRA=1` enables the embedded containers. Omit it to keep the auth bypass while
@@ -51,9 +54,8 @@ LOCAL_INFRA=1 PORT=9090 cargo run -p internal-api --features local,swagger --bin
 
 > **API docs:** build with the `swagger` feature to serve interactive Swagger UI at
 > `http://127.0.0.1:<PORT>/swagger-ui` (raw spec at `/api-docs/openapi.json`). The feature is
-> orthogonal to `aws`/`azure`/`local`, so it can be combined with any of them (e.g.
-> `--features local,swagger`) or left off entirely. Add `swagger` to the `--features` list of
-> whichever binary you run.
+> orthogonal to `aws`/`azure`/`local` (all on by default), so add `--features swagger` to
+> whichever binary you run, or leave it off.
 
 **2. In a separate terminal, configure the CLI** to point at the local server:
 
@@ -63,7 +65,7 @@ cargo run -p cli login --api-endpoint http://127.0.0.1:9090
 
 This stores the API endpoint in `~/.infraweave/tokens.json`. All subsequent CLI commands will use HTTP mode automatically.
 
-> **Note:** The local scaffold disables JWT authentication, so the login will succeed without real credentials. For CI or scripting, you can alternatively set the `INFRAWEAVE_API_ENDPOINT` environment variable instead of running `login`.
+> **Note:** `internal-api-local` disables JWT authentication, so the login will succeed without real credentials. For CI or scripting, you can alternatively set the `INFRAWEAVE_API_ENDPOINT` environment variable instead of running `login`.
 
 **3. Publish a provider:**
 
@@ -110,17 +112,20 @@ cargo run -p cli -- deployments list --project 123456789012 --region us-west-2
 cargo run -p cli -- get-claim --project 123456789012 --region us-west-2
 ```
 
-### What the scaffold does
+### What `LOCAL_INFRA=1` does
 
-The `internal-api-scaffold` binary (behind the `local` feature) uses the integration test scaffold to spin up a fully functional local environment:
+With `LOCAL_INFRA=1`, `internal-api-local` starts a local environment before serving:
 
-- **DynamoDB Local** on port 8000: stores modules, providers, deployments, events, etc.
-- **MinIO** (S3-compatible) on port 9000: stores module/provider zip artifacts
-- **LocalStack** on port 4566: provides AWS service emulation for Terraform
-- **Lambda containers** on ports 8080/8081: emulate Lambda function execution
-- **HTTP API** on the configured `PORT` (default 3000)
+- **floci** (`floci/floci`, in-memory): one container emulating DynamoDB and S3. Its
+  endpoint is exported as `AWS_ENDPOINT_URL_DYNAMODB` / `AWS_ENDPOINT_URL_S3`, with dummy
+  AWS credentials.
+- **Runner**: deployments run in Docker with `infraweave/runner:latest` unless
+  `INFRAWEAVE_DOCKER_RUNNER` is set.
+- **HTTP API** on the configured `PORT` (default 8080).
 
-All DynamoDB tables and S3 buckets are automatically created and seeded on startup. The scaffold also publishes a sample provider (`aws-5` v0.1.2) and module (`s3bucket-simple` v1.0.0 on the `stable` track) from the integration tests so there is data to query immediately.
+All DynamoDB tables and S3 buckets are created on startup. It also publishes a sample provider (`aws-5` v0.1.2) and module (`s3bucket-simple` v1.0.0 on the `stable` track) from `integration-tests/` so there is data to query immediately. Run it from the workspace root so those paths resolve.
+
+Only AWS is emulated today; `CLOUD_PROVIDER=azure` with `LOCAL_INFRA=1` is not supported yet.
 
 ### HTTP mode
 
@@ -137,17 +142,21 @@ In HTTP mode, the CLI cannot auto-discover project and region from the cloud pro
 |---|---|---|
 | `PORT` | HTTP server port | `3000` |
 | `INFRAWEAVE_API_ENDPOINT` | Alternative to `infraweave login` for setting the API endpoint | *(optional)* |
-| `LOCAL_INFRA` | When `1`/`true`, start embedded DynamoDB/MinIO containers; otherwise use the cloud resources from the environment (auth stays bypassed) | `false` |
-| `LOCAL_ALLOWED_PROJECTS` | *(local builds only)* Comma-separated project IDs the local user may access. Unset or `*` allows **all** projects. Stands in for the JWT `allowed_projects` claim, which local builds have no token to carry | *(all projects)* |
+| `LOCAL_INFRA` | When `1`/`true`, start the embedded floci container; otherwise use the cloud resources from the environment (auth stays bypassed) | `false` |
+| `LOCAL_ALLOWED_PROJECTS` | *(local binaries only)* Comma-separated project IDs the local user may access. Unset or `*` allows **all** projects. Stands in for the JWT `allowed_projects` claim, which local builds have no token to carry | *(all projects)* |
 | `AWS_REGION` | Fallback region when `--region` is not provided in HTTP mode | *(optional)* |
 
-> **Auth in local builds:** any binary compiled with `--features local` bypasses JWT
-> authentication entirely (see `src/http_authz.rs`). It is a compile-time flag, so the
-> bypass can never reach a production binary. There is no runtime auth toggle.
+> **Auth in local binaries:** `internal-api-local` builds its
+> router with its own policy (`internal-api-local/src/policy.rs`), which lets requests
+> without a user through. The deployed binaries use the strict default from
+> `src/runtime.rs`, and never link the bypass: it lives in the `internal-api-local`
+> package. The policy is set in code by each `main` and carried in request extensions,
+> which a client can't set; there is no env var or header that switches it. It picks its cloud from
+> `CLOUD_PROVIDER` (default `aws`).
 
 ### Connecting to real cloud resources
 
-The `local` feature controls auth; `LOCAL_INFRA` controls the data source. To keep the
+The local binaries control auth; `LOCAL_INFRA` controls the data source. To keep the
 auth bypass but talk to **real** AWS resources instead of the embedded containers, leave
 `LOCAL_INFRA` unset and provide the cloud config in the environment:
 
@@ -155,21 +164,21 @@ auth bypass but talk to **real** AWS resources instead of the embedded container
 # .env is a reference file — it is NOT auto-loaded. Source it (or export the vars) first.
 set -a && source internal-api/.env && set +a
 
-# Auth bypassed (feature local), real AWS data (LOCAL_INFRA unset)
-PORT=9090 cargo run -p internal-api --features local,swagger --bin internal-api-local
+# Auth bypassed (local binary), real AWS data (LOCAL_INFRA unset)
+PORT=9090 cargo run -p internal-api-local --features swagger
 ```
 
 > **Warning:** the committed `.env` points at the **prod** environment
 > (`INFRAWEAVE_ENVIRONMENT=prod`) and uses `AWS_PROFILE=central` with `CLOUD_PROVIDER=aws`.
 > You will be reading and writing real prod tables/buckets — adjust those values for a
 > non-prod target before running. With `LOCAL_INFRA` unset, `start_local_infrastructure`
-> does not run, so the dummy MinIO credentials are not injected and the AWS SDK uses your
+> does not run, so the dummy floci credentials are not injected and the AWS SDK uses your
 > profile/credentials as normal.
 
 ### Notes
 
 - Data is **ephemeral**: restarting the server creates fresh containers and all published modules/providers are lost.
-- The scaffold requires Docker to be running.
+- `LOCAL_INFRA=1` requires Docker to be running.
 - Use `Ctrl+C` to gracefully shut down the server and stop all containers.
 
 ## HTTP API
@@ -289,9 +298,11 @@ Key variables:
 
 ## Feature Flags
 
-- `aws` - AWS Lambda support (default)
-- `azure` - Azure Functions support
-- `local` - Local development mode: bypasses JWT authentication and enables direct DB access. Starts embedded DynamoDB/MinIO containers only when `LOCAL_INFRA` is set; otherwise connects to the cloud resources from the environment
-- `swagger` - Serves interactive Swagger UI at `/swagger-ui` (spec at `/api-docs/openapi.json`). Orthogonal to the above; combine with any of them or use standalone
+- `aws` - AWS backend and the Lambda binary (default)
+- `azure` - Azure backend and the Azure Functions binary (default)
+- `swagger` - Serves interactive Swagger UI at `/swagger-ui` (spec at `/api-docs/openapi.json`)
 
-`aws` and `azure` are mutually exclusive. `local` can be combined with `aws` for local development.
+All features are additive and can be combined; none of them changes how another binary
+behaves. Which cloud a binary uses is decided by its `main` (see `src/runtime.rs`), not by
+the features it was compiled with. `internal-api-local` forwards the same `aws`, `azure`
+and `swagger` features.

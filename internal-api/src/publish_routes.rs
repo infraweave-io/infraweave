@@ -10,6 +10,7 @@ use crate::{
     handlers,
     http_authz::ensure_publish_access,
     http_response::{bad_request, handle_result},
+    runtime::AuthMode,
 };
 
 #[derive(Deserialize)]
@@ -30,11 +31,12 @@ pub(crate) struct DeprecateModuleBody {
     responses((status = 200, description = "Module deprecated"))
 ))]
 pub(crate) async fn deprecate_module(
+    mode: AuthMode,
     headers: HeaderMap,
     Path((track, module, version)): Path<(String, String, String)>,
     Json(body): Json<DeprecateModuleBody>,
 ) -> Response {
-    if let Err(e) = ensure_publish_access(&headers, "module", &module, Some(&track)).await {
+    if let Err(e) = ensure_publish_access(mode, &headers, "module", &module, Some(&track)).await {
         return e.into_response();
     }
 
@@ -64,11 +66,12 @@ pub(crate) async fn deprecate_module(
     responses((status = 200, description = "Stack deprecated"))
 ))]
 pub(crate) async fn deprecate_stack(
+    mode: AuthMode,
     headers: HeaderMap,
     Path((track, stack, version)): Path<(String, String, String)>,
     Json(body): Json<DeprecateModuleBody>,
 ) -> Response {
-    if let Err(e) = ensure_publish_access(&headers, "stack", &stack, Some(&track)).await {
+    if let Err(e) = ensure_publish_access(mode, &headers, "stack", &stack, Some(&track)).await {
         return e.into_response();
     }
 
@@ -161,6 +164,7 @@ pub(crate) async fn download_provider(Json(body): Json<Value>) -> impl IntoRespo
     responses((status = 200, description = "Module published"))
 ))]
 pub(crate) async fn publish_module(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<PublishModuleBody>,
 ) -> Response {
@@ -171,7 +175,7 @@ pub(crate) async fn publish_module(
     };
 
     if let Err(e) =
-        ensure_publish_access(&headers, "module", &module_name, Some(&module_track)).await
+        ensure_publish_access(mode, &headers, "module", &module_name, Some(&module_track)).await
     {
         return e.into_response();
     }
@@ -200,6 +204,7 @@ pub(crate) async fn publish_module(
     responses((status = 200, description = "Stack published"))
 ))]
 pub(crate) async fn publish_stack(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<PublishModuleBody>,
 ) -> Response {
@@ -208,7 +213,8 @@ pub(crate) async fn publish_stack(
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
 
-    if let Err(e) = ensure_publish_access(&headers, "stack", &stack_name, Some(&stack_track)).await
+    if let Err(e) =
+        ensure_publish_access(mode, &headers, "stack", &stack_name, Some(&stack_track)).await
     {
         return e.into_response();
     }
@@ -249,6 +255,7 @@ pub(crate) struct PublishPolicyBody {
     responses((status = 200, description = "Provider published"))
 ))]
 pub(crate) async fn publish_provider(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<PublishProviderBody>,
 ) -> Response {
@@ -259,7 +266,7 @@ pub(crate) async fn publish_provider(
         .unwrap_or("unknown")
         .to_string();
 
-    if let Err(e) = ensure_publish_access(&headers, "provider", &provider_name, None).await {
+    if let Err(e) = ensure_publish_access(mode, &headers, "provider", &provider_name, None).await {
         return e.into_response();
     }
 
@@ -282,6 +289,7 @@ pub(crate) async fn publish_provider(
     responses((status = 200, description = "Policy published"))
 ))]
 pub(crate) async fn publish_policy(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<PublishPolicyBody>,
 ) -> Response {
@@ -292,7 +300,7 @@ pub(crate) async fn publish_policy(
         .unwrap_or("unknown")
         .to_string();
 
-    if let Err(e) = ensure_publish_access(&headers, "policy", &policy_name, None).await {
+    if let Err(e) = ensure_publish_access(mode, &headers, "policy", &policy_name, None).await {
         return e.into_response();
     }
 

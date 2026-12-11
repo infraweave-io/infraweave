@@ -69,10 +69,10 @@ Clients must preserve the transcript for the next turn:
 See [`internal-api/README.md`](../internal-api/README.md). With Docker running:
 
 ```bash
-PORT=9090 cargo run -p internal-api --features local --bin internal-api-scaffold
+LOCAL_INFRA=1 PORT=9090 cargo run -p internal-api-local
 ```
 
-Auth is skipped, so any bearer token works. The scaffold seeds a sample provider and `s3bucket-simple` module.
+Auth is skipped, so any bearer token works. `LOCAL_INFRA=1` seeds a sample provider and `s3bucket-simple` module.
 
 ### 2. Bedrock prerequisites
 
@@ -144,7 +144,7 @@ The image defaults the Lambda Web Adapter to `AWS_LWA_INVOKE_MODE=buffered`, whi
 
 | Var | Default | Notes |
 |---|---|---|
-| `INFRAWEAVE_API_ENDPOINT` | *(required)* | URL of `internal-api` (local scaffold or API Gateway). |
+| `INFRAWEAVE_API_ENDPOINT` | *(required)* | URL of `internal-api` (`internal-api-local` or API Gateway). |
 | `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-5` | Override to a model you have access to in your region. |
 | `AWS_REGION` | *(SDK default)* | Region for Bedrock calls. |
 | `PORT` | `8090` | HTTP port for `/chat`. |

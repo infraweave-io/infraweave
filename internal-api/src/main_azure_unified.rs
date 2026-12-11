@@ -1,7 +1,7 @@
 // Azure Functions Custom Handler - Simple HTTP server for Azure Functions
 use env_common::interface::initialize_project_id_and_region;
 use env_common::telemetry;
-use internal_api::http_router;
+use internal_api::{http_router, runtime, CloudRuntime};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -37,6 +37,8 @@ async fn normalize_azure_headers(mut req: Request, next: Next) -> Response {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    runtime::select_cloud(CloudRuntime::Azure);
+
     if let Err(e) = telemetry::init_tracing("internal-api-azure").await {
         eprintln!("Failed to initialize OpenTelemetry: {}", e);
         env_logger::init();

@@ -1,6 +1,9 @@
+//! Handlers shared by every cloud. Each call goes to the backend selected in
+//! [`crate::runtime`]; see there for why that is not a Cargo feature.
+
+#[allow(unused_imports)]
 use crate::api_common::{self, DatabaseQuery};
 use crate::get_param;
-use crate::queries::*;
 use anyhow::{anyhow, Result};
 use axum::response::{IntoResponse, Response};
 use env_defs::CloudProvider;
@@ -8,27 +11,14 @@ use log::info;
 use serde_json::{json, Value};
 use std::future::Future;
 
-#[cfg(feature = "aws")]
-use crate::aws_handlers::{
-    download_file, download_file_as_string_from_region, get_bucket_name,
-    get_bucket_name_for_region, with_publish_scope as provider_with_publish_scope,
-    with_workload_account as provider_with_workload_account, AwsBackend as Backend,
-};
-
-#[cfg(feature = "azure")]
-use crate::azure_handlers::{
-    download_file, download_file_as_string_from_region,
-    with_publish_scope as provider_with_publish_scope,
-    with_workload_account as provider_with_workload_account, AzureBackend as Backend,
-};
-#[cfg(feature = "azure")]
-use crate::common::get_env_var;
-
 pub async fn with_workload_account<F, T>(workload_account: String, future: F) -> T
 where
     F: Future<Output = T>,
 {
-    provider_with_workload_account(workload_account, future).await
+    on_cloud!(
+        aws => crate::aws_handlers::with_workload_account(workload_account, future).await,
+        azure => crate::azure_handlers::with_workload_account(workload_account, future).await,
+    )
 }
 
 pub async fn with_publish_scope<F, T>(
@@ -40,29 +30,83 @@ pub async fn with_publish_scope<F, T>(
 where
     F: Future<Output = T>,
 {
-    provider_with_publish_scope(resource_type, resource_name, track, future).await
+    on_cloud!(
+        aws => crate::aws_handlers::with_publish_scope(resource_type, resource_name, track, future).await,
+        azure => crate::azure_handlers::with_publish_scope(resource_type, resource_name, track, future).await,
+    )
+}
+
+/// The bucket (AWS) or storage container (Azure) that holds modules, stacks and providers.
+fn modules_bucket() -> Result<String> {
+    on_cloud!(
+        aws => crate::aws_handlers::get_bucket_name("modules"),
+        // MODULE_S3_BUCKET is the env var name for the modules storage container on Azure
+        azure => crate::common::get_env_var("MODULE_S3_BUCKET"),
+    )
+}
+
+/// The bucket (AWS) or storage container (Azure) that holds change records in `region`.
+#[allow(unused_variables)]
+fn change_records_bucket(region: &str) -> Result<String> {
+    on_cloud!(
+        aws => crate::aws_handlers::get_bucket_name_for_region("change_records", region),
+        azure => crate::common::get_env_var("CHANGE_RECORD_S3_BUCKET"),
+    )
+}
+
+async fn download_file(bucket: &str, key: &str) -> Result<Response> {
+    on_cloud!(
+        aws => crate::aws_handlers::download_file(bucket, key).await,
+        azure => crate::azure_handlers::download_file(bucket, key).await,
+    )
+}
+
+async fn download_file_as_string_from_region(
+    bucket: &str,
+    key: &str,
+    region: Option<&str>,
+) -> Result<String> {
+    on_cloud!(
+        aws => crate::aws_handlers::download_file_as_string_from_region(bucket, key, region).await,
+        azure => crate::azure_handlers::download_file_as_string_from_region(bucket, key, region).await,
+    )
 }
 
 pub async fn describe_deployment(payload: &Value) -> Result<Value> {
-    api_common::describe_deployment_impl(&Backend, payload, get_deployment_and_dependents_query)
-        .await
+    with_backend!(|b, q| api_common::describe_deployment_impl(
+        b,
+        payload,
+        q::get_deployment_and_dependents_query
+    )
+    .await)
 }
 
 pub async fn describe_plan_deployment(payload: &Value) -> Result<Value> {
-    api_common::get_plan_deployment_impl(&Backend, payload, get_plan_deployment_query).await
+    with_backend!(|b, q| api_common::get_plan_deployment_impl(
+        b,
+        payload,
+        q::get_plan_deployment_query
+    )
+    .await)
 }
 
 pub async fn get_deployments(payload: &Value) -> Result<Value> {
-    api_common::get_deployments_impl(&Backend, payload, get_all_deployments_query).await
+    with_backend!(
+        |b, q| api_common::get_deployments_impl(b, payload, q::get_all_deployments_query).await
+    )
 }
 
 pub async fn get_modules(payload: &Value) -> Result<Value> {
-    api_common::get_modules_impl(&Backend, payload, get_all_latest_modules_query).await
+    with_backend!(
+        |b, q| api_common::get_modules_impl(b, payload, q::get_all_latest_modules_query).await
+    )
 }
 
 pub async fn get_projects(payload: &Value) -> Result<Value> {
     let mut result =
-        api_common::get_projects_impl(&Backend, payload, get_all_projects_query).await?;
+        with_backend!(
+            |b, q| api_common::get_projects_impl(b, payload, q::get_all_projects_query).await
+        )?;
 
     // Filter projects based on user access
     let allowed_projects =
@@ -103,38 +147,50 @@ pub async fn get_projects(payload: &Value) -> Result<Value> {
 }
 
 pub async fn get_stacks(payload: &Value) -> Result<Value> {
-    api_common::get_stacks_impl(&Backend, payload, get_all_latest_stacks_query).await
+    with_backend!(
+        |b, q| api_common::get_stacks_impl(b, payload, q::get_all_latest_stacks_query).await
+    )
 }
 
 pub async fn get_providers(payload: &Value) -> Result<Value> {
-    api_common::get_providers_impl(&Backend, payload, get_all_latest_providers_query).await
+    with_backend!(|b, q| api_common::get_providers_impl(
+        b,
+        payload,
+        q::get_all_latest_providers_query
+    )
+    .await)
 }
 
 pub async fn get_policies(payload: &Value) -> Result<Value> {
-    api_common::get_policies_impl(&Backend, payload, get_all_policies_query).await
+    with_backend!(|b, q| api_common::get_policies_impl(b, payload, q::get_all_policies_query).await)
 }
 
 pub async fn get_policy_version(payload: &Value) -> Result<Value> {
-    api_common::get_policy_version_impl(&Backend, payload, get_policy_query).await
+    with_backend!(|b, q| api_common::get_policy_version_impl(b, payload, q::get_policy_query).await)
 }
 
 pub async fn get_module_version(payload: &Value) -> Result<Value> {
-    api_common::get_module_version_impl(&Backend, payload, get_module_version_query).await
+    with_backend!(|b, q| api_common::get_module_version_impl(
+        b,
+        payload,
+        q::get_module_version_query
+    )
+    .await)
 }
 
 pub async fn get_module_download_url(payload: &Value) -> Result<Response> {
-    let module_version =
-        api_common::get_module_version_impl(&Backend, payload, get_module_version_query).await?;
+    let module_version = with_backend!(|b, q| api_common::get_module_version_impl(
+        b,
+        payload,
+        q::get_module_version_query
+    )
+    .await)?;
     let s3_key = module_version
         .get("s3_key")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Module has no s3_key"))?;
 
-    #[cfg(feature = "aws")]
-    let bucket = get_bucket_name("modules")?;
-    // Note: MODULE_S3_BUCKET is the env var name for the modules storage container on Azure
-    #[cfg(feature = "azure")]
-    let bucket = get_env_var("MODULE_S3_BUCKET")?;
+    let bucket = modules_bucket()?;
 
     log::info!(
         "Downloading module from bucket: {}, key: {}",
@@ -148,23 +204,28 @@ pub async fn get_module_download_url(payload: &Value) -> Result<Response> {
 }
 
 pub async fn get_provider_version(payload: &Value) -> Result<Value> {
-    api_common::get_provider_version_impl(&Backend, payload, get_provider_version_query).await
+    with_backend!(|b, q| api_common::get_provider_version_impl(
+        b,
+        payload,
+        q::get_provider_version_query
+    )
+    .await)
 }
 
 pub async fn get_provider_download_url(payload: &Value) -> Result<Response> {
-    let provider_version =
-        api_common::get_provider_version_impl(&Backend, payload, get_provider_version_query)
-            .await?;
+    let provider_version = with_backend!(|b, q| api_common::get_provider_version_impl(
+        b,
+        payload,
+        q::get_provider_version_query
+    )
+    .await)?;
     let s3_key = provider_version
         .get("s3_key")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Provider has no s3_key"))?;
 
     // Providers are stored in the modules bucket
-    #[cfg(feature = "aws")]
-    let bucket = get_bucket_name("modules")?;
-    #[cfg(feature = "azure")]
-    let bucket = get_env_var("MODULE_S3_BUCKET")?;
+    let bucket = modules_bucket()?;
 
     log::info!(
         "Downloading provider from bucket: {}, key: {}",
@@ -178,78 +239,103 @@ pub async fn get_provider_download_url(payload: &Value) -> Result<Response> {
 }
 
 pub async fn get_stack_version(payload: &Value) -> Result<Value> {
-    api_common::get_stack_version_impl(&Backend, payload, get_stack_version_query).await
+    with_backend!(
+        |b, q| api_common::get_stack_version_impl(b, payload, q::get_stack_version_query).await
+    )
 }
 
 pub async fn get_stack_download_url(payload: &Value) -> Result<Response> {
-    let stack_version =
-        api_common::get_stack_version_impl(&Backend, payload, get_stack_version_query).await?;
+    let stack_version = with_backend!(|b, q| api_common::get_stack_version_impl(
+        b,
+        payload,
+        q::get_stack_version_query
+    )
+    .await)?;
     let s3_key = stack_version
         .get("s3_key")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Stack has no s3_key"))?;
 
-    #[cfg(feature = "aws")]
-    let bucket = get_bucket_name("modules")?;
-    #[cfg(feature = "azure")]
-    let bucket = get_env_var("MODULE_S3_BUCKET")?;
+    let bucket = modules_bucket()?;
 
     download_file(&bucket, s3_key).await
 }
 
 pub async fn get_all_versions_for_module(payload: &Value) -> Result<Value> {
-    api_common::get_all_versions_for_module_impl(&Backend, payload, get_all_module_versions_query)
-        .await
+    with_backend!(|b, q| api_common::get_all_versions_for_module_impl(
+        b,
+        payload,
+        q::get_all_module_versions_query
+    )
+    .await)
 }
 
 pub async fn get_all_versions_for_stack(payload: &Value) -> Result<Value> {
-    api_common::get_all_versions_for_stack_impl(&Backend, payload, get_all_stack_versions_query)
-        .await
+    with_backend!(|b, q| api_common::get_all_versions_for_stack_impl(
+        b,
+        payload,
+        q::get_all_stack_versions_query
+    )
+    .await)
 }
 
 pub async fn get_deployments_for_module(payload: &Value) -> Result<Value> {
-    api_common::get_deployments_for_module_impl(
-        &Backend,
+    with_backend!(|b, q| api_common::get_deployments_for_module_impl(
+        b,
         payload,
-        get_deployments_using_module_query,
+        q::get_deployments_using_module_query
     )
-    .await
+    .await)
 }
 
 pub async fn get_deployments_for_module_globally(payload: &Value) -> Result<Value> {
-    api_common::get_deployments_for_module_globally_impl(
-        &Backend,
+    with_backend!(|b, q| api_common::get_deployments_for_module_globally_impl(
+        b,
         payload,
-        get_global_deployments_using_module_query,
+        q::get_global_deployments_using_module_query
     )
-    .await
+    .await)
 }
 
 pub async fn get_fleet_deployments(payload: &Value) -> Result<Value> {
-    api_common::get_fleet_deployments_impl(&Backend, payload, get_fleet_deployments_query).await
+    with_backend!(|b, q| api_common::get_fleet_deployments_impl(
+        b,
+        payload,
+        q::get_fleet_deployments_query
+    )
+    .await)
 }
 
 pub async fn get_events(payload: &Value) -> Result<Value> {
-    api_common::get_events_impl(&Backend, payload, get_events_query).await
+    with_backend!(|b, q| api_common::get_events_impl(b, payload, q::get_events_query).await)
 }
 
 pub async fn get_change_records(payload: &Value) -> Result<Value> {
-    api_common::get_change_records_impl(&Backend, payload, get_change_records_for_deployment_query)
-        .await
+    with_backend!(|b, q| api_common::get_change_records_impl(
+        b,
+        payload,
+        q::get_change_records_for_deployment_query
+    )
+    .await)
 }
 
 pub async fn get_change_record(payload: &Value) -> Result<Value> {
-    api_common::get_change_record_impl(&Backend, payload, get_change_records_query).await
+    with_backend!(|b, q| api_common::get_change_record_impl(
+        b,
+        payload,
+        q::get_change_records_query
+    )
+    .await)
 }
 
 pub async fn get_deployment_history(payload: &Value) -> Result<Value> {
-    api_common::get_deployment_history_impl(
-        &Backend,
+    with_backend!(|b, q| api_common::get_deployment_history_impl(
+        b,
         payload,
-        get_deployment_history_plans_query,
-        get_deployment_history_deleted_query,
+        q::get_deployment_history_plans_query,
+        q::get_deployment_history_deleted_query
     )
-    .await
+    .await)
 }
 
 pub async fn get_change_record_graph(payload: &Value) -> Result<Response> {
@@ -257,16 +343,19 @@ pub async fn get_change_record_graph(payload: &Value) -> Result<Response> {
 
     with_workload_account(project, async {
         info!("get_change_record_graph payload: {:?}", payload);
-        let change_record =
-            match api_common::get_change_record_impl(&Backend, payload, get_change_records_query)
-                .await
-            {
-                Ok(cr) => cr,
-                Err(e) => {
-                    log::error!("Failed to fetch change record: {:?}", e);
-                    return Err(e);
-                }
-            };
+        let change_record = match with_backend!(|b, q| api_common::get_change_record_impl(
+            b,
+            payload,
+            q::get_change_records_query
+        )
+        .await)
+        {
+            Ok(cr) => cr,
+            Err(e) => {
+                log::error!("Failed to fetch change record: {:?}", e);
+                return Err(e);
+            }
+        };
 
         let plan_key = change_record
             .get("plan_raw_json_key")
@@ -290,10 +379,7 @@ pub async fn get_change_record_graph(payload: &Value) -> Result<Response> {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("Missing region in payload"))?;
 
-        #[cfg(feature = "aws")]
-        let container_name = get_bucket_name_for_region("change_records", region)?;
-        #[cfg(feature = "azure")]
-        let container_name = get_env_var("CHANGE_RECORD_S3_BUCKET")?;
+        let container_name = change_records_bucket(region)?;
 
         info!(
             "Fetching plan from container: {}, key: {}",
@@ -343,17 +429,18 @@ pub async fn get_deployment_graph(payload: &Value) -> Result<Response> {
         // Fetch the change record. MUTATE also reads legacy APPLY/DESTROY records.
         let mut change_record: Option<Value> = None;
         for change_type in ["MUTATE", "APPLY", "DESTROY"] {
-            let cr_query = get_change_records_query(
-                project,
-                region,
-                environment,
-                deployment_id,
-                job_id,
-                change_type,
-            );
-            let cr_resp = Backend
-                .query_workload_account(project, "change_records", &cr_query, Some(region))
-                .await?;
+            let cr_resp = with_backend!(|b, q| {
+                let cr_query = q::get_change_records_query(
+                    project,
+                    region,
+                    environment,
+                    deployment_id,
+                    job_id,
+                    change_type,
+                );
+                b.query_workload_account(project, "change_records", &cr_query, Some(region))
+                    .await
+            })?;
             if let Some(record) = cr_resp
                 .get("Items")
                 .and_then(|v| v.as_array())
@@ -374,10 +461,7 @@ pub async fn get_deployment_graph(payload: &Value) -> Result<Response> {
         let state_key = plan_key.replace("_mutate_output.json", "_state_output.json");
         let graph_key = plan_key.replace("_mutate_output.json", "_graph.dot");
 
-        #[cfg(feature = "aws")]
-        let container_name = get_bucket_name_for_region("change_records", region)?;
-        #[cfg(feature = "azure")]
-        let container_name = get_env_var("CHANGE_RECORD_S3_BUCKET")?;
+        let container_name = change_records_bucket(region)?;
 
         info!(
             "Fetching state from container: {}, key: {}",
@@ -571,23 +655,52 @@ pub async fn publish_policy(payload: &Value) -> Result<Value> {
     .await
 }
 
-// Re-export or delegate remaining handlers if needed, assuming they are imported from handlers module
+/// Handlers that each cloud implements in its own module, forwarded to the selected one.
+macro_rules! per_cloud_handlers {
+    ($($name:ident),* $(,)?) => {$(
+        pub async fn $name(payload: &Value) -> Result<Value> {
+            on_cloud!(
+                aws => crate::aws_handlers::$name(payload).await,
+                azure => crate::azure_handlers::$name(payload).await,
+            )
+        }
+    )*};
+}
 
-// Specialized handlers
-#[cfg(feature = "aws")]
-pub use crate::aws_handlers::{
-    download_provider, generate_presigned_url, get_account_costs, get_cost_tag_keys,
-    get_deployment_cost, get_environment_variables, get_job_status, get_resource_costs, insert_db,
-    publish_notification, publish_provider, read_db, read_logs, start_runner, transact_write,
-    upload_file_base64, upload_file_url,
-};
+per_cloud_handlers!(
+    generate_presigned_url,
+    get_account_costs,
+    get_cost_tag_keys,
+    get_deployment_cost,
+    get_environment_variables,
+    get_job_status,
+    get_resource_costs,
+    insert_db,
+    publish_notification,
+    read_db,
+    read_logs,
+    start_runner,
+    transact_write,
+    upload_file_base64,
+    upload_file_url,
+);
 
-#[cfg(feature = "azure")]
-pub use crate::azure_handlers::{
-    generate_presigned_url, get_account_costs, get_cost_tag_keys, get_deployment_cost,
-    get_environment_variables, get_job_status, get_resource_costs, insert_db, publish_notification,
-    read_db, read_logs, start_runner, transact_write, upload_file_base64, upload_file_url,
-};
+/// Handlers only the AWS backend has.
+macro_rules! aws_only_handlers {
+    ($($name:ident),* $(,)?) => {$(
+        pub async fn $name(payload: &Value) -> Result<Value> {
+            on_cloud!(
+                aws => crate::aws_handlers::$name(payload).await,
+                azure => {
+                    let _ = payload;
+                    Err(anyhow!(concat!(stringify!($name), " is not supported on Azure")))
+                },
+            )
+        }
+    )*};
+}
+
+aws_only_handlers!(download_provider, publish_provider);
 
 pub async fn handle_lambda_invocation(
     axum::extract::Path(_function_name): axum::extract::Path<String>,

@@ -15,6 +15,7 @@ members = [
     "infraweave-mcp",
     "infraweave-tools",
     "internal-api",
+    "internal-api-local",
     "operator",
     "reconciler",
     "terraform_runner",

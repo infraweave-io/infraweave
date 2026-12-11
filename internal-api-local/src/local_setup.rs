@@ -1,4 +1,3 @@
-#![cfg(feature = "local")]
 use env_common::interface::GenericCloudHandler;
 use env_common::logic::{build_module, publish_module, publish_provider};
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -17,8 +16,8 @@ pub struct LocalInfra {
 ///
 /// When `false`, the server skips local infrastructure and talks to whatever
 /// cloud resources the process environment points at (e.g. a sourced `.env`
-/// with real AWS credentials). Auth verification remains bypassed because the
-/// `local` feature is compiled in regardless. Controlled by `LOCAL_INFRA`
+/// with real AWS credentials). Auth stays bypassed either way: that is the
+/// policy `internal-api-local` builds its router with. Controlled by `LOCAL_INFRA`
 /// (`1`/`true`/`yes`/`on`).
 pub fn local_infra_enabled() -> bool {
     match std::env::var("LOCAL_INFRA") {
@@ -158,8 +157,8 @@ async fn bootstrap_resources() -> anyhow::Result<()> {
     }
 
     println!("\nLocal infrastructure ready!");
-    println!("To use the CLI with local mode:");
-    println!("  cargo run --bin cli --features local -- module list dev");
+    println!("To point the CLI at it:");
+    println!("  cargo run -p cli -- login --api-endpoint http://127.0.0.1:<PORT>");
 
     Ok(())
 }
@@ -171,7 +170,7 @@ pub fn start_test_server() -> u16 {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("Failed to create server runtime");
         rt.block_on(async {
-            let app = crate::http_router::create_router();
+            let app = internal_api::http_router::create_router_with_auth(crate::LOCAL_BYPASS);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("Failed to bind test server");
