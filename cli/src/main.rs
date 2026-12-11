@@ -531,10 +531,10 @@ enum PolicyCommands {
     Get {
         /// Policy name to get, e.g. s3bucket
         policy: String,
-        /// Environment id to get from, e.g. cli/default (optional, will prompt if not provided)
-        environment_id: Option<String>,
         /// Version to get, e.g. 0.1.4
         version: String,
+        /// Environment id to get from, e.g. cli/default (optional, will prompt if not provided)
+        environment_id: Option<String>,
     },
 }
 
