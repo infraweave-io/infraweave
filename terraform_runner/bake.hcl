@@ -1,5 +1,7 @@
 variable "REGISTRY" {}
 variable "VERSION" {}
+# OpenTofu version for the tofu stage, from .tofu-version (no default on purpose).
+variable "TOFU_VERSION" {}
 variable "PLATFORMS" {
   default = "linux/arm64"
 }
@@ -8,6 +10,9 @@ target "tofu-stage" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.tofu.alpine"
   target = "tofu"
+  args = {
+    TOFU_VERSION = TOFU_VERSION
+  }
   platforms = ["linux/arm64", "linux/amd64"]
 }
 

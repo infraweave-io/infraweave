@@ -28,10 +28,6 @@
         "to": "k3s:v1.31.5-k3s1"
     },
     {
-        "from": "ghcr.io/opentofu/opentofu:1",
-        "to": "opentofu:1"
-    },
-    {
         "from": "floci/floci:2.5.0",
         "to": "floci:2.5.0"
     },
