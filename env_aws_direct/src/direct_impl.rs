@@ -1220,7 +1220,7 @@ pub async fn get_job_status_cross_account(
     project_id: &str,
     region: &str,
 ) -> Result<Value> {
-    let environment = std::env::var("ECS_ENVIRONMENT").unwrap_or_else(|_| "prod".to_string());
+    let environment = get_env_var("ENVIRONMENT")?;
 
     let assumed_config = assume_role_config(
         project_id,
