@@ -25,7 +25,7 @@ testcontainers-modules = { workspace = true, features = ["k3s"] }
 bollard = { workspace = true }
 
 env_defs = { path = "../defs" }
-env_azure = { path = "../env_azure", features = ["test-mode"] }
+env_azure = { path = "../env_azure" }
 env_common = { path = "../env_common", features = ["otel"] }
 env_utils = { path = "../utils", features = ["otel"] }
 terraform_runner = { path = "../terraform_runner" }

@@ -25,5 +25,3 @@ urlencoding = { workspace = true }
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils" }
 
-[features]
-test-mode = []
