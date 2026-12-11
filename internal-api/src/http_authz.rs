@@ -69,7 +69,7 @@ pub(crate) fn extract_jwt_claims(headers: &HeaderMap) -> Option<Value> {
     }
 }
 
-fn extract_verified_claims(headers: &HeaderMap) -> Option<Value> {
+pub(crate) fn extract_verified_claims(headers: &HeaderMap) -> Option<Value> {
     let claims_header = headers
         .get("x-infraweave-verified-claims")
         .and_then(|v| v.to_str().ok())?;

@@ -16,7 +16,7 @@ use crate::deployment_routes::{
     reapply_deployment_from_body,
 };
 use crate::handlers;
-use crate::http_authz::{auth_middleware, extract_jwt_claims};
+use crate::http_authz::auth_middleware;
 use crate::http_response::handle_result;
 use crate::publish_routes::{
     deprecate_module, deprecate_stack, download_provider, publish_module, publish_policy,
@@ -1365,8 +1365,16 @@ fn apply_project_scope(
 
     payload["user_id"] = json!(user_id);
 
-    // Extract allowed_projects from JWT claims (configurable claim key)
-    if let Some(claims) = extract_jwt_claims(headers) {
+    // Only claims the gateway verified count: this filter is the sole protection
+    // for routes that read across every project, so an unverified Authorization
+    // header must not be able to widen it. Without them the caller sees nothing.
+    // Azure never sets the verified-claims header; EasyAuth validates the bearer
+    // before the request arrives, so it keeps reading the Authorization header.
+    #[cfg(not(feature = "azure"))]
+    let claims = crate::http_authz::extract_verified_claims(headers);
+    #[cfg(feature = "azure")]
+    let claims = crate::http_authz::extract_jwt_claims(headers);
+    if let Some(claims) = claims {
         let claim_key = crate::auth_handler::allowed_projects_claim_key();
         if let Some(allowed_projects_str) = claims.get(&claim_key).and_then(|v| v.as_str()) {
             let allowed_projects: Vec<String> = allowed_projects_str
@@ -1989,6 +1997,55 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// The scope of the cross-project lists comes only from claims the gateway verified.
+    /// A bearer the client wrote itself, with a claim granting more, must not widen it.
+    #[cfg(not(any(feature = "azure", feature = "local")))]
+    #[test]
+    fn project_scope_ignores_an_unverified_bearer() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let forged = URL_SAFE_NO_PAD.encode(
+            json!({ crate::auth_handler::allowed_projects_claim_key(): "999999999999" })
+                .to_string(),
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-auth-user", "someone".parse().unwrap());
+        headers.insert(
+            "authorization",
+            format!("Bearer e30.{forged}.sig").parse().unwrap(),
+        );
+
+        let mut payload = json!({});
+        assert!(apply_project_scope(&headers, &mut payload).is_none());
+
+        assert!(
+            payload.get("allowed_projects").is_none(),
+            "unverified claims were used: {payload}"
+        );
+        assert_eq!(payload["user_id"], "someone");
+    }
+
+    /// The same claim, verified by the gateway, does scope the list.
+    #[cfg(not(feature = "local"))]
+    #[test]
+    fn project_scope_uses_verified_claims() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let claims = URL_SAFE_NO_PAD.encode(
+            json!({ crate::auth_handler::allowed_projects_claim_key(): "111122223333, 222233334444" })
+                .to_string(),
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-auth-user", "someone".parse().unwrap());
+        headers.insert("x-infraweave-verified-claims", claims.parse().unwrap());
+
+        let mut payload = json!({});
+        assert!(apply_project_scope(&headers, &mut payload).is_none());
+
+        assert_eq!(
+            payload["allowed_projects"],
+            json!(["111122223333", "222233334444"])
+        );
     }
 
     #[tokio::test]
