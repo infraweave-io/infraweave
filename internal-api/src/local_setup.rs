@@ -140,7 +140,7 @@ async fn bootstrap_resources() -> anyhow::Result<()> {
     if std::path::Path::new(module_path).exists() {
         println!("Publishing sample module: {}", module_path);
         // Using "stable" track and version "1.0.0"
-        let result = match build_module(&handler, module_path).await {
+        let result = match build_module(&handler, module_path, false).await {
             Ok((module, zip)) => {
                 publish_module(&handler, Some("1.0.0"), "stable", module, zip).await
             }

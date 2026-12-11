@@ -315,7 +315,12 @@ enum ModuleCommands {
     /// Promote a module to a track
     Promote(commands::module::ModulePromoteArgs),
     /// Check that a module builds and prints variables and outputs
-    Check { path: String },
+    Check {
+        path: String,
+        /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
+        #[arg(long)]
+        generate_sbom: bool,
+    },
     /// List all latest versions of modules from a specific track
     #[command(after_help = r#"Example:
 ```
@@ -411,6 +416,9 @@ struct ModulePublishArgs {
     /// Do not fail if the module version already exists
     #[arg(long)]
     no_fail_on_exist: bool,
+    /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
+    #[arg(long)]
+    generate_sbom: bool,
 }
 
 #[derive(Subcommand)]
@@ -485,7 +493,12 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         message: Option<String>,
     },
     /// Check that a stack builds and prints variables and outputs
-    Check { path: String },
+    Check {
+        path: String,
+        /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
+        #[arg(long)]
+        generate_sbom: bool,
+    },
 }
 
 #[derive(Args)]
@@ -506,6 +519,9 @@ struct StackPublishArgs {
     /// Do not fail if the stack version already exists
     #[arg(long)]
     no_fail_on_exist: bool,
+    /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
+    #[arg(long)]
+    generate_sbom: bool,
 }
 
 #[derive(Subcommand)]
@@ -802,14 +818,18 @@ async fn main() {
                     args.comment.as_deref(),
                     args.version.as_deref(),
                     args.no_fail_on_exist,
+                    args.generate_sbom,
                 )
                 .await;
             }
             ModuleCommands::Promote(args) => {
                 commands::module::handle_promote(args).await;
             }
-            ModuleCommands::Check { path } => {
-                commands::module::handle_check(&path).await;
+            ModuleCommands::Check {
+                path,
+                generate_sbom,
+            } => {
+                commands::module::handle_check(&path, generate_sbom).await;
             }
             ModuleCommands::List { track } => {
                 commands::module::handle_list(&track).await;
@@ -852,6 +872,7 @@ async fn main() {
                     args.comment.as_deref(),
                     args.version.as_deref(),
                     args.no_fail_on_exist,
+                    args.generate_sbom,
                 )
                 .await;
             }
@@ -880,8 +901,11 @@ async fn main() {
                 commands::stack::handle_deprecate(&stack, &track, &version, message.as_deref())
                     .await;
             }
-            StackCommands::Check { path } => {
-                commands::stack::handle_check(&path).await;
+            StackCommands::Check {
+                path,
+                generate_sbom,
+            } => {
+                commands::stack::handle_check(&path, generate_sbom).await;
             }
         },
         Commands::Policy { command } => match command {

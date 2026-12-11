@@ -38,5 +38,9 @@
     {
         "from": "floci/floci-az:0.17.0",
         "to": "floci-az:0.17.0"
+    },
+    {
+        "from": "anchore/syft:v1.44.0",
+        "to": "syft:v1.44.0"
     }
 ]

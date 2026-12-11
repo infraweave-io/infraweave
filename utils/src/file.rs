@@ -98,6 +98,7 @@ fn should_be_excluded(entry: &walkdir::DirEntry) -> bool {
     is_terraform_dir(entry)
         || entry.file_name() == ".git"
         || entry.file_name() == ".terraform-version"
+        || entry.file_name() == "providers-sbom.json"
         || entry.file_name() == "terraform.tfstate"
         || entry.file_name() == "terraform.tfstate.backup"
         || entry.file_name() == "terraform.tfvars"

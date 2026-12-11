@@ -56,6 +56,7 @@ use crate::{
 pub async fn build_stack(
     handler: &GenericCloudHandler,
     manifest_path: &str,
+    generate_sbom: bool,
 ) -> anyhow::Result<(ModuleResp, Vec<u8>), ModuleError> {
     println!("Building stack from {}", manifest_path);
 
@@ -336,10 +337,19 @@ pub async fn build_stack(
         .expect("Unable to write root main.tf");
 
     // Create lock-file
-    let tf_lock_file_content = run_terraform_provider_lock(temp_dir).await.unwrap(); // runs docker
-    tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), &tf_lock_file_content)
+    let lock_result = run_terraform_provider_lock(temp_dir, generate_sbom)
+        .await
+        .unwrap(); // runs docker
+    tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), &lock_result.lockfile)
         .await
         .expect("Unable to write lock-file to stack");
+
+    if let Some(sbom) = &lock_result.sbom {
+        tokio::fs::write("providers-sbom.json", sbom)
+            .await
+            .expect("Unable to write SBOM file");
+        println!("Generated providers SBOM: providers-sbom.json");
+    }
 
     let _tf_variables: Vec<TfVariable> = variable_collection
         .iter()
@@ -401,7 +411,7 @@ pub async fn build_stack(
             panic!("required_provider {} has and incorrect body", a.key())
         })
         .collect::<Vec<TfRequiredProvider>>();
-    let tf_lock_providers = get_providers_from_lockfile(&tf_lock_file_content).unwrap();
+    let tf_lock_providers = get_providers_from_lockfile(&lock_result.lockfile).unwrap();
     let providers: Vec<Provider> = stack_providers
         .iter()
         .map(|tf_provider| Provider {

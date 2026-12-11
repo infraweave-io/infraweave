@@ -86,9 +86,10 @@ pub async fn handle_publish(
     comment: Option<&str>,
     version: Option<&str>,
     no_fail_on_exist: bool,
+    generate_sbom: bool,
 ) {
     let handler = &current_region_handler().await;
-    match build_module(handler, path).await {
+    match build_module(handler, path, generate_sbom).await {
         Ok((module, zip)) => {
             println!("Built module");
             let mut module = module;
@@ -125,9 +126,9 @@ pub async fn handle_publish(
     }
 }
 
-pub async fn handle_check(path: &str) {
+pub async fn handle_check(path: &str, generate_sbom: bool) {
     const REQUIRED_CONTENT: &str = "Y";
-    match build_module(&current_region_handler().await, path).await {
+    match build_module(&current_region_handler().await, path, generate_sbom).await {
         Ok((module_resp, _)) => {
             println!(
                 "Module \"{}\" @ {} builds",
