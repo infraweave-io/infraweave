@@ -105,7 +105,61 @@ pub async fn get_provider_url_key(
 use bollard::Docker;
 use futures_util::stream::StreamExt;
 
-pub async fn run_terraform_provider_lock(temp_module_path: &Path) -> Result<String, anyhow::Error> {
+/// Runs terraform init + validate, extracts the lockfile, and optionally generates
+/// a CycloneDX JSON SBOM of the downloaded providers using the official `anchore/syft`
+/// Docker image.
+pub async fn run_terraform_provider_lock(
+    temp_module_path: &Path,
+    generate_sbom: bool,
+) -> Result<ProviderLockResult, anyhow::Error> {
+    let (docker, id, name) = init_tf_container_with_module(temp_module_path).await?;
+
+    // Extract lockfile
+    let lockfile_content =
+        match exec(&docker, &id, "cat", &["/workspace/.terraform.lock.hcl"]).await {
+            Ok(content) => {
+                println!("lockfile_content:\n{}", &content);
+                content
+            }
+            Err(e) => {
+                stop(&docker, &name).await?;
+                return Err(e);
+            }
+        };
+
+    let sbom = if generate_sbom {
+        let sbom_content = generate_sbom_with_syft_container(&docker, &id).await;
+
+        if let Err(e) = stop(&docker, &name).await {
+            warn!("Failed to stop TF container: {}", e);
+        }
+
+        Some(sbom_content?)
+    } else {
+        if let Err(e) = stop(&docker, &name).await {
+            warn!("Failed to stop and remove docker: {}", e);
+        }
+        None
+    };
+
+    Ok(ProviderLockResult {
+        lockfile: lockfile_content,
+        sbom,
+    })
+}
+
+/// Result of provider lock operation.
+pub struct ProviderLockResult {
+    pub lockfile: String,
+    /// CycloneDX JSON SBOM of downloaded providers (only when `generate_sbom` is true).
+    pub sbom: Option<String>,
+}
+
+/// Starts a TF container, copies the module, runs init + validate, and returns
+/// the Docker handle along with the running container id/name.
+async fn init_tf_container_with_module(
+    temp_module_path: &Path,
+) -> Result<(Docker, String, String), anyhow::Error> {
     let docker = Docker::connect_with_local_defaults()?;
 
     let (id, name) = start_tf_container().await?;
@@ -128,20 +182,141 @@ pub async fn run_terraform_provider_lock(temp_module_path: &Path) -> Result<Stri
         }
     };
 
-    match exec(&docker, &id, "cat", &["/workspace/.terraform.lock.hcl"]).await {
-        Ok(lockfile_content) => {
-            let stop_request = stop(&docker, &name);
-            println!("lockfile_content:\n{}", &lockfile_content);
-            if let Err(e) = stop_request.await {
-                warn!("Failed to stop and remove docker: {}", e);
+    Ok((docker, id, name))
+}
+
+/// Runs the official anchore/syft Docker image to produce a CycloneDX JSON SBOM
+/// by streaming providers directly from the TF container into the syft container.
+async fn generate_sbom_with_syft_container(
+    docker: &Docker,
+    tf_container_id: &str,
+) -> Result<String, anyhow::Error> {
+    let syft_image = std::env::var("INFRAWEAVE_SYFT_IMAGE")
+        .unwrap_or_else(|_| "anchore/syft:v1.44.0".to_string());
+
+    crate::pull_image(docker, &syft_image, None)
+        .await
+        .context("Failed to pull syft image")?;
+
+    let syft_container_name = format!("syft-sbom-{}", Uuid::new_v4());
+
+    let config = ContainerCreateBody {
+        image: Some(syft_image.clone()),
+        cmd: Some(vec![
+            "dir:/workspace/".to_string(),
+            "-o".to_string(),
+            "cyclonedx-json".to_string(),
+        ]),
+        ..Default::default()
+    };
+
+    let container = docker
+        .create_container(
+            Some(
+                CreateContainerOptionsBuilder::default()
+                    .name(&syft_container_name)
+                    .build(),
+            ),
+            config,
+        )
+        .await?;
+
+    // Stream entire workspace (lockfile + providers) from TF container into syft container
+    let tar_stream = docker.download_from_container(
+        tf_container_id,
+        Some(
+            bollard::query_parameters::DownloadFromContainerOptionsBuilder::default()
+                .path("/workspace/")
+                .build(),
+        ),
+    );
+    // upload_to_container_streaming expects Stream<Item = Bytes>, so unwrap the Result stream
+    let byte_stream = tar_stream.filter_map(|chunk| async {
+        match chunk {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                warn!("Error streaming providers tar: {}", e);
+                None
             }
-            Ok(lockfile_content)
         }
-        Err(e) => {
-            stop(&docker, &name).await?;
-            return Err(e);
+    });
+    let upload_opts = UploadToContainerOptionsBuilder::default().path("/").build();
+    if let Err(e) = docker
+        .upload_to_container(
+            &container.id,
+            Some(upload_opts),
+            bollard::body_stream(byte_stream),
+        )
+        .await
+    {
+        let _ = docker.remove_container(&container.id, None).await;
+        return Err(anyhow!(
+            "Failed to stream providers to syft container: {}",
+            e
+        ));
+    }
+
+    if let Err(e) = docker
+        .start_container(&container.id, None::<StartContainerOptions>)
+        .await
+    {
+        let _ = docker.remove_container(&container.id, None).await;
+        return Err(anyhow!("Failed to start syft container: {}", e));
+    }
+
+    let mut wait_stream = docker.wait_container(
+        &container.id,
+        None::<bollard::query_parameters::WaitContainerOptions>,
+    );
+    let mut exit_code: i64 = 0;
+    while let Some(result) = wait_stream.next().await {
+        match result {
+            Ok(response) => {
+                exit_code = response.status_code;
+            }
+            Err(e) => return Err(anyhow!("Error waiting for syft container: {}", e)),
         }
     }
+
+    if exit_code != 0 {
+        let mut err_output = String::new();
+        let log_opts = bollard::query_parameters::LogsOptionsBuilder::default()
+            .stdout(false)
+            .stderr(true)
+            .follow(false)
+            .build();
+        let mut log_stream = docker.logs(&container.id, Some(log_opts));
+        while let Some(log) = log_stream.next().await {
+            if let Ok(bollard::container::LogOutput::StdErr { message }) = log {
+                err_output.push_str(&String::from_utf8_lossy(&message));
+            }
+        }
+        let _ = docker.remove_container(&container.id, None).await;
+        return Err(anyhow!(
+            "syft exited with code {}: {}",
+            exit_code,
+            err_output
+        ));
+    }
+
+    let mut sbom_content = String::new();
+    let log_opts = bollard::query_parameters::LogsOptionsBuilder::default()
+        .stdout(true)
+        .stderr(false)
+        .follow(false)
+        .build();
+    let mut log_stream = docker.logs(&container.id, Some(log_opts));
+    while let Some(log) = log_stream.next().await {
+        if let Ok(bollard::container::LogOutput::StdOut { message }) = log {
+            sbom_content.push_str(&String::from_utf8_lossy(&message));
+        }
+    }
+
+    println!("SBOM content length: {} bytes", sbom_content.len());
+
+    let _ = docker.remove_container(&container.id, None).await;
+
+    Ok(sbom_content)
 }
 
 async fn stop(docker: &Docker, name: &String) -> Result<(), anyhow::Error> {

@@ -401,4 +401,61 @@ mod module_tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn test_module_build_with_sbom_generation() {
+        shared_scaffold(Fixture::Providers, |ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+
+            let manifest_path = current_dir
+                .join("modules/s3bucket-dev/")
+                .to_str()
+                .unwrap()
+                .to_string();
+
+            // Build module with SBOM generation enabled
+            let result = env_common::build_module(&handler, &manifest_path, true).await;
+            assert!(
+                result.is_ok(),
+                "build_module with generate_sbom=true should succeed"
+            );
+
+            // Verify the SBOM file was created in the current directory
+            let sbom_path = std::path::Path::new("providers-sbom.json");
+            assert!(
+                sbom_path.exists(),
+                "providers-sbom.json should be created in CWD"
+            );
+
+            let sbom_content = std::fs::read_to_string(sbom_path)
+                .expect("Should be able to read providers-sbom.json");
+
+            // Parse as JSON and validate CycloneDX structure
+            let sbom: serde_json::Value =
+                serde_json::from_str(&sbom_content).expect("SBOM should be valid JSON");
+
+            assert_eq!(sbom["bomFormat"], "CycloneDX", "Should be CycloneDX format");
+            assert!(
+                sbom["specVersion"].as_str().unwrap().starts_with("1."),
+                "Should have a valid CycloneDX spec version"
+            );
+            assert!(
+                sbom["components"].as_array().unwrap().len() > 0,
+                "SBOM should contain at least one component"
+            );
+
+            // Verify that the AWS provider is listed (from lockfile cataloger or binary scan)
+            let components = sbom["components"].as_array().unwrap();
+            let has_aws_provider = components.iter().any(|c| {
+                let name = c["name"].as_str().unwrap_or("");
+                name.contains("aws")
+            });
+            assert!(has_aws_provider, "SBOM should contain the AWS provider");
+
+            // Clean up
+            let _ = std::fs::remove_file(sbom_path);
+        })
+        .await;
+    }
 }

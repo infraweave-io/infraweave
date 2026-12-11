@@ -40,6 +40,7 @@ use uuid::Uuid;
 pub async fn build_module(
     handler: &GenericCloudHandler,
     manifest_path: &str,
+    generate_sbom: bool,
 ) -> Result<(ModuleResp, Vec<u8>), ModuleError> {
     let module_yaml_path = Path::new(manifest_path).join("module.yaml");
     let manifest = tokio::fs::read_to_string(&module_yaml_path)
@@ -79,17 +80,27 @@ pub async fn build_module(
     )
     .await?;
 
-    let tf_lock_file_content = run_terraform_provider_lock(&temp_dir_path).await?; // runs docker
+    let lock_result = run_terraform_provider_lock(&temp_dir_path, generate_sbom).await?; // runs docker
 
     tokio::fs::write(
         temp_dir_path.join(".terraform.lock.hcl"),
-        &tf_lock_file_content,
+        &lock_result.lockfile,
     )
     .await
     .map_err(|e| ModuleError::Other(anyhow!("Unable to write lock-file to root: {}", e)))?;
-    tokio::fs::write(module_dir.join(".terraform.lock.hcl"), tf_lock_file_content)
-        .await
-        .expect("Unable to write lock-file to module");
+    tokio::fs::write(
+        module_dir.join(".terraform.lock.hcl"),
+        &lock_result.lockfile,
+    )
+    .await
+    .expect("Unable to write lock-file to module");
+
+    if let Some(sbom) = &lock_result.sbom {
+        tokio::fs::write("providers-sbom.json", sbom)
+            .await
+            .expect("Unable to write SBOM file");
+        println!("Generated providers SBOM: providers-sbom.json");
+    }
 
     let zip_file = match env_utils::get_zip_file(Path::new(temp_dir_path), &module_yaml_path).await
     {

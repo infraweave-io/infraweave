@@ -1014,7 +1014,7 @@ mod stack_tests {
         track: &str,
         version_arg: Option<&str>,
     ) -> anyhow::Result<(), ModuleError> {
-        match env_common::build_stack(handler, manifest_path).await {
+        match env_common::build_stack(handler, manifest_path, false).await {
             Ok((stack_module, stack_zip)) => {
                 env_common::publish_stack(handler, version_arg, track, stack_module, stack_zip)
                     .await

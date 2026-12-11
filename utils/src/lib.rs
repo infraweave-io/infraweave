@@ -63,7 +63,7 @@ pub use tar::{get_diff_id_from_zip, targz_to_zip_bytes, zip_bytes_to_targz};
 pub use terraform::{
     get_extra_environment_variables, get_extra_environment_variables_all, get_provider_url_key,
     plan_get_destructive_changes, run_terraform_provider_lock, store_backend_file,
-    store_tf_vars_json, DestructiveChange,
+    store_tf_vars_json, DestructiveChange, ProviderLockResult,
 };
 pub use time::{epoch_to_timestamp, get_epoch, get_timestamp};
 pub use user_agent::{http_user_agent, set_http_user_agent_package};
