@@ -1,6 +1,5 @@
-mod utils;
+use crate::utils::test_scaffold;
 use integration_tests::shared::{shared_scaffold, Fixture};
-use utils::test_scaffold;
 
 #[cfg(test)]
 mod module_tests {

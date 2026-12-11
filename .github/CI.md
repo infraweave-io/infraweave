@@ -130,18 +130,18 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 The `integration-test` job in `test.yml` runs every shard once per provider (aws, azure). By default it uses two shards (`operator-runner`, `stack-module`), which suits the 4-vCPU public runners. Runners with less CPU or disk can use more, smaller shards:
 
 - **`TEST_SHARDS`**: a JSON array of `{ "name", "filter" }` that replaces the default shards. `filter` is a [nextest filterset](https://nexte.st/docs/filtersets/), and `name` shows up in the job name and the JUnit artifact name, so it must be unique.
-  - Keep each test binary in one shard. Each binary seeds its shared fixture once per runner, so splitting a binary repeats that work.
-  - Together the filters must select every integration test exactly once. Make the last filter the complement of the others, so new binaries land there.
+  - Keep each test module (the old per-file binaries, e.g. `operator::`) in one shard. Each module seeds its shared fixture once per runner, so splitting a module repeats that work.
+  - Together the filters must select every integration test exactly once. Make the last filter the complement of the others, so new modules land there.
 - **`TEST_JOBS`**: overrides the nextest `-j` (default `4` per provider). Use one job per vCPU.
 
-Example with four shards, balanced on serial test time per binary from a CI run (stack ~590s, infra without deprecation ~455s, module ~350s, deprecation ~290s, runner ~255s, cli_http ~230s, operator ~175s, the rest ~20s). That gives about 660s / 590s / 455s / 660s per shard:
+Example with four shards, balanced on serial test time per module from a CI run (stack ~590s, infra without deprecation ~455s, module ~350s, deprecation ~290s, runner ~255s, cli_http ~230s, operator ~175s, the rest ~20s). That gives about 660s / 590s / 455s / 660s per shard:
 
 ```json
 [
-  {"name":"operator-runner-cli","filter":"package(integration-tests) & (binary(operator) | binary(runner) | binary(runner_oci) | binary(cli_http))"},
-  {"name":"stack","filter":"package(integration-tests) & binary(stack)"},
-  {"name":"infra","filter":"package(integration-tests) & binary(infra) - test(/deprecation/)"},
-  {"name":"module-misc","filter":"package(integration-tests) - (binary(operator) | binary(runner) | binary(runner_oci) | binary(cli_http) | binary(stack) | (binary(infra) - test(/deprecation/)))"}
+  {"name":"operator-runner-cli","filter":"package(integration-tests) & (test(/^operator::/) | test(/^runner::/) | test(/^runner_oci::/) | test(/^cli_http::/))"},
+  {"name":"stack","filter":"package(integration-tests) & test(/^stack::/)"},
+  {"name":"infra","filter":"package(integration-tests) & test(/^infra::/) - test(/deprecation/)"},
+  {"name":"module-misc","filter":"package(integration-tests) - (test(/^operator::/) | test(/^runner::/) | test(/^runner_oci::/) | test(/^cli_http::/) | test(/^stack::/) | (test(/^infra::/) - test(/deprecation/)))"}
 ]
 ```
 

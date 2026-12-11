@@ -2,15 +2,13 @@
 //! A fixture that drifts from the real shape fails here, by name, instead of
 //! turning a success-path scenario into a quiet tool error.
 
-mod support;
-
+use crate::support::fixtures;
 use env_defs::{
     Dependency, DeploymentResp, EventData, InfraChangeRecord, PolicyResp, ProjectData,
     ProviderResp, SanitizedResourceChange,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use support::fixtures;
 
 fn parses<T: DeserializeOwned>(name: &str, value: Value) {
     if let Err(e) = serde_json::from_value::<T>(value) {

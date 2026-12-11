@@ -1,10 +1,8 @@
-mod support;
-
+use crate::support::fixtures::{policy, policy_named, provider, PROJECT_ID};
+use crate::support::scenario::Scenario;
+use crate::support::script::{result_sent_on_call, text_response, tool_call};
 use infraweave_chat::llm::LlmResponse;
 use serde_json::{json, Value};
-use support::fixtures::{policy, policy_named, provider, PROJECT_ID};
-use support::scenario::Scenario;
-use support::script::{result_sent_on_call, text_response, tool_call};
 
 const DEFAULT_POLICIES: &str = "/api/v1/policies/default";
 const STABLE_POLICIES: &str = "/api/v1/policies/stable";

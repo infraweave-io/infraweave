@@ -1,9 +1,7 @@
-mod support;
-
+use crate::support::fixtures::{one_project, PROJECTS, PROJECT_ID};
+use crate::support::scenario::Scenario;
 use infraweave_chat::llm::{LlmContent, LlmResponse, LlmUsage, StopReason};
 use serde_json::json;
-use support::fixtures::{one_project, PROJECTS, PROJECT_ID};
-use support::scenario::Scenario;
 
 fn text_response(text: &str) -> LlmResponse {
     LlmResponse {

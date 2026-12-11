@@ -2,7 +2,7 @@
 //!
 //! A fixture that fails to deserialize turns a success-path scenario into a
 //! silent tool error, so keep these in one place and match the real shapes.
-//! `tests/fixtures_deserialize.rs` checks each one against its `env_defs` type.
+//! `tests/it/fixtures_deserialize.rs` checks each one against its `env_defs` type.
 
 use serde_json::{json, Value};
 

@@ -1,8 +1,6 @@
-mod support;
-
+use crate::support::stub_api::StubApi;
 use infraweave_tools::ApiClient;
 use serde_json::json;
-use support::stub_api::StubApi;
 
 #[tokio::test]
 async fn serves_canned_json_and_records_requested_paths() {
