@@ -37,11 +37,7 @@ jobs:
           fetch-depth: 1
       
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Check Cargo.lock up to date
         run: cargo update --workspace --locked --quiet
@@ -76,16 +72,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          rustup target add "${{ matrix.rust_target }}"
-          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
-          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
-            rustup toolchain uninstall "$tc"
-          done
-          rustc -vV
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Set version in Cargo.toml
         shell: bash

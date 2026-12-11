@@ -28,15 +28,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
-          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
-            rustup toolchain uninstall "$tc"
-          done
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Run fmt
         run: cargo fmt --check
@@ -77,15 +69,7 @@ jobs:
           level: "standard"
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
-          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
-            rustup toolchain uninstall "$tc"
-          done
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Check Cargo.lock up to date
         run: cargo update --workspace --locked --quiet
@@ -130,15 +114,7 @@ jobs:
           tofu_version: 1.11.4
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
-          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
-            rustup toolchain uninstall "$tc"
-          done
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -225,15 +201,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
-          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
-            rustup toolchain uninstall "$tc"
-          done
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
