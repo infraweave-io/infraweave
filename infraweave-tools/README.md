@@ -13,13 +13,13 @@ The same registry is consumed by:
 
 | Name | Purpose |
 |---|---|
-| `list_modules` | Latest version of every published module, optionally filtered by track or name substring. |
-| `describe_module` | Inputs, outputs, required providers for a specific module version. |
+| `list_modules` | Latest version of every published module, optionally filtered by track or name substring. Deprecated modules only with `include_deprecated`. Follows every page. |
+| `describe_module` | Inputs, outputs, required providers for a specific module version. `include_deprecated` lets a deprecated version count as latest. |
 | `diff_module_versions` | Added / removed / changed manifest fields between two versions. |
-| `list_stacks` | Latest version of every published stack. |
+| `list_stacks` | Latest version of every published stack. Deprecated stacks only with `include_deprecated`. Follows every page. |
 | `describe_stack` | Component modules + inputs/outputs of a stack. |
 | `diff_stack_versions` | Added / removed / changed manifest fields between two stack versions. |
-| `list_deployments` | Deployments in a project/region; optionally filter by module or failure state. |
+| `list_deployments` | Deployments in a project/region; optionally filter by module or failure state. Follows every page. |
 | `debug_deployment` | Status + recent events + error text in one shot. |
 | `list_projects` | Projects visible to the caller. |
 | `get_deployment_logs` | Tail of the raw runner log for a job (follows the logs route to the end of the stream; last 120 lines). |
@@ -31,6 +31,9 @@ The same registry is consumed by:
 | `list_policies` | Policies by policy environment (`default`, `stable`; not a deployment environment), each with the id `describe_policy` takes. |
 | `describe_policy` | One policy: description, reference and rule data. |
 | `list_providers` | Published Terraform providers and their versions. |
+| `find_deployments` | Deployments across every project and region the token grants (the token-scoped fleet routes), filtered by module, deployment_id, project, region or failure state. |
+| `find_module_usage` | Every deployment that uses a module, directly or pinned by a deployed stack version, with the module version in use; optionally only versions below a semver bound. |
+| `read_module_file` | Source of one module or stack version: list its files, read one, or search every file for a string. |
 
 Order matters: the registry is the head of the cached prompt prefix, so append new tools and never reorder (`registry_order_is_stable` guards this). Tool output is markdown, never raw JSON.
 

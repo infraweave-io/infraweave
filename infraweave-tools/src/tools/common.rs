@@ -34,6 +34,10 @@ pub fn opt_str<'a>(args: &'a Value, field: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+pub fn opt_bool(args: &Value, field: &str) -> bool {
+    args.get(field).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 pub fn project(args: &Value, ctx: &ToolContext) -> Result<String> {
     arg_or_default(
         args,
@@ -149,18 +153,115 @@ pub fn utc_timestamp(epoch_ms: u128) -> String {
     )
 }
 
-pub fn latest_by_semver<T, F>(items: Vec<T>, version: F) -> Option<T>
+/// Pages a list route reads before stopping and saying the result is incomplete.
+pub const MAX_LIST_PAGES: usize = 20;
+
+/// Every row of a paginated list route, following `x-next-token`.
+///
+/// Returns whether the last page was reached. The token-scoped routes filter after
+/// reading, so a page can be empty with more behind it: only a missing token ends it.
+pub async fn get_all_pages(ctx: &ToolContext, path: &str) -> Result<(Vec<Value>, bool)> {
+    let mut rows = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..MAX_LIST_PAGES {
+        let url = match token.as_deref() {
+            None => path.to_string(),
+            Some(t) => format!(
+                "{path}{}next_token={}",
+                if path.contains('?') { '&' } else { '?' },
+                urlencoding::encode(t)
+            ),
+        };
+        let (body, next) = ctx.api.get_json_page(&url).await?;
+        match body {
+            Value::Array(page) => rows.extend(page),
+            _ => return Err(anyhow!("GET {path}: expected a list")),
+        }
+        match next {
+            Some(t) if token.as_deref() != Some(t.as_str()) => token = Some(t),
+            _ => return Ok((rows, true)),
+        }
+    }
+    Ok((rows, false))
+}
+
+/// Note appended to a list that stopped at [`MAX_LIST_PAGES`].
+pub fn incomplete_note(what: &str) -> String {
+    format!(
+        "\n_Stopped after {MAX_LIST_PAGES} pages of {what}; more exist, so this list is incomplete._\n"
+    )
+}
+
+/// `true` for a version strictly below `bound`. Versions that are not semver are kept,
+/// since dropping them would hide exactly the odd builds worth looking at.
+pub fn version_below(version: &str, bound: &str) -> bool {
+    match (Version::parse(version), Version::parse(bound)) {
+        // Precedence, not `<`: that orders build metadata too, which would put
+        // `1.0.0+aaaa` below `1.0.0+bbbb`.
+        (Ok(v), Ok(b)) => v.cmp_precedence(&b) == Ordering::Less,
+        _ => true,
+    }
+}
+
+/// The newest of `items`, and how many shared its version precedence.
+pub struct Latest<T> {
+    pub item: T,
+    /// Items, the chosen one included, whose versions differ only in build metadata,
+    /// e.g. dev builds `0.0.0-dev+<sha>`. Above one, "latest" was a judgement call.
+    pub tied: usize,
+}
+
+/// The highest version by semver precedence, which ignores build metadata. Builds
+/// that tie on it, such as dev builds differing only by commit, go to the one
+/// published last: ordering their commit hashes would pick one at random.
+pub fn latest_by_semver<T, V, S>(items: Vec<T>, version: V, timestamp: S) -> Option<Latest<T>>
 where
-    F: Fn(&T) -> &str,
+    V: Fn(&T) -> &str,
+    S: Fn(&T) -> &str,
 {
-    items
+    let best = items.iter().max_by(|a, b| {
+        compare_versions(version(a), version(b)).then_with(|| timestamp(a).cmp(timestamp(b)))
+    })?;
+    let tied = items
+        .iter()
+        .filter(|i| compare_versions(version(i), version(best)) == Ordering::Equal)
+        .count();
+    let best_version = version(best).to_string();
+    let best_timestamp = timestamp(best).to_string();
+    let item = items
         .into_iter()
-        .max_by(|a, b| compare_versions(version(a), version(b)))
+        .find(|i| version(i) == best_version && timestamp(i) == best_timestamp)?;
+    Some(Latest { item, tied })
+}
+
+/// Note for a `describe_*` result whose version list stopped at [`MAX_LIST_PAGES`].
+/// Versions are stored in key order, not publication order, so the newest build
+/// can be on a page that was not read.
+pub fn truncated_versions_note(complete: bool) -> String {
+    if complete {
+        return String::new();
+    }
+    format!(
+        "_The version list stopped after {MAX_LIST_PAGES} pages, so a newer version or build \
+         may exist. Pass `version` to describe a specific one._\n\n"
+    )
+}
+
+/// Note for a `describe_*` result whose "latest" was one of several tied builds.
+pub fn tied_note(latest_version: &str, tied: usize) -> String {
+    if tied <= 1 {
+        return String::new();
+    }
+    format!(
+        "_No `version` was given, so this is `{latest_version}`, the most recently published \
+         of {tied} builds that differ only by build metadata (e.g. commit). Pass `version` to \
+         pick a specific one._\n\n"
+    )
 }
 
 fn compare_versions(a: &str, b: &str) -> Ordering {
     match (Version::parse(a), Version::parse(b)) {
-        (Ok(a_semver), Ok(b_semver)) => a_semver.cmp(&b_semver).then_with(|| a.cmp(b)),
+        (Ok(a_semver), Ok(b_semver)) => a_semver.cmp_precedence(&b_semver),
         (Ok(_), Err(_)) => Ordering::Greater,
         (Err(_), Ok(_)) => Ordering::Less,
         (Err(_), Err(_)) => a.cmp(b),
@@ -217,17 +318,54 @@ mod tests {
     fn latest_by_semver_handles_multi_digit_components() {
         let versions = vec!["1.9.0", "1.10.0", "1.2.0"];
 
-        let latest = latest_by_semver(versions, |v| v).unwrap();
+        let latest = latest_by_semver(versions, |v| v, |_| "").unwrap();
 
-        assert_eq!(latest, "1.10.0");
+        assert_eq!(latest.item, "1.10.0");
+        assert_eq!(latest.tied, 1);
     }
 
     #[test]
     fn latest_by_semver_prefers_valid_semver_over_invalid_versions() {
         let versions = vec!["banana", "1.0.0"];
 
-        let latest = latest_by_semver(versions, |v| v).unwrap();
+        let latest = latest_by_semver(versions, |v| v, |_| "").unwrap();
 
-        assert_eq!(latest, "1.0.0");
+        assert_eq!(latest.item, "1.0.0");
+    }
+
+    #[test]
+    fn version_below_compares_precedence_not_build_metadata() {
+        assert!(!super::version_below("1.0.0+aaaa", "1.0.0+bbbb"));
+        assert!(!super::version_below("1.0.0", "1.0.0+bbbb"));
+        assert!(super::version_below("1.0.0-alpha+aaaa", "1.0.0"));
+        assert!(super::version_below("0.9.9", "1.0.0"));
+    }
+
+    #[test]
+    fn latest_by_semver_picks_the_newest_published_of_builds_that_tie() {
+        // The hashes sort the other way round, so ordering by them would pick `ffff`.
+        let versions = vec![
+            ("0.0.0-dev+ffff", "2026-08-31T10:00:00Z"),
+            ("0.0.0-dev+0000", "2026-12-08T10:00:00Z"),
+            ("0.0.0-dev+aaaa", "2026-10-12T10:00:00Z"),
+        ];
+
+        let latest = latest_by_semver(versions, |v| v.0, |v| v.1).unwrap();
+
+        assert_eq!(latest.item.0, "0.0.0-dev+0000");
+        assert_eq!(latest.tied, 3);
+    }
+
+    #[test]
+    fn latest_by_semver_still_prefers_a_higher_version_over_a_newer_build() {
+        let versions = vec![
+            ("1.0.0", "2026-01-01T00:00:00Z"),
+            ("0.9.0", "2026-12-01T00:00:00Z"),
+        ];
+
+        let latest = latest_by_semver(versions, |v| v.0, |v| v.1).unwrap();
+
+        assert_eq!(latest.item.0, "1.0.0");
+        assert_eq!(latest.tied, 1);
     }
 }

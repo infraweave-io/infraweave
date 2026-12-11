@@ -4,7 +4,9 @@ use env_defs::{DeploymentResp, EventData};
 use serde_json::{json, Value};
 use std::fmt::Write;
 
-use super::common::{environment, opt_str, project, region, validate_project_region};
+use super::common::{
+    environment, get_all_pages, incomplete_note, opt_str, project, region, validate_project_region,
+};
 use crate::{Tool, ToolContext, ToolDef};
 
 pub struct ListDeployments;
@@ -49,15 +51,15 @@ impl Tool for ListDeployments {
             Some(m) => format!("/api/v1/deployments/module/{project}/{region}/{m}"),
             None => format!("/api/v1/deployments/{project}/{region}"),
         };
-        let deployments: Vec<DeploymentResp> =
-            serde_json::from_value(ctx.api.get_json(&path).await?)?;
+        let (rows, complete) = get_all_pages(ctx, &path).await?;
+        let deployments: Vec<DeploymentResp> = serde_json::from_value(Value::Array(rows))?;
 
         let filtered: Vec<&DeploymentResp> = deployments
             .iter()
             .filter(|d| !failures_only || d.status.is_failure())
             .collect();
 
-        if filtered.is_empty() {
+        if filtered.is_empty() && complete {
             return Ok(format!(
                 "No deployments matched in `{project}` / `{region}`{}.",
                 if failures_only {
@@ -89,6 +91,9 @@ impl Tool for ListDeployments {
                     ""
                 }
             );
+        }
+        if !complete {
+            out.push_str(&incomplete_note("deployments"));
         }
         Ok(out)
     }

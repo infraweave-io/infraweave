@@ -34,13 +34,13 @@ pub fn render_zip_diff(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ZipFileContent {
+pub(super) enum ZipFileContent {
     Text(String),
     Binary { bytes: usize },
     TooLarge { bytes: usize },
 }
 
-fn extract_zip_text_files(bytes: &[u8]) -> Result<BTreeMap<String, ZipFileContent>> {
+pub(super) fn extract_zip_text_files(bytes: &[u8]) -> Result<BTreeMap<String, ZipFileContent>> {
     let cursor = Cursor::new(bytes);
     let mut archive = ZipArchive::new(cursor).context("invalid zip archive")?;
     let mut files = BTreeMap::new();

@@ -155,3 +155,15 @@ fn provider_fixture_matches_provider_resp() {
         fixtures::provider("aws", "5.60.0", "AWS provider"),
     );
 }
+
+#[test]
+fn module_fixtures_match_module_resp() {
+    parses::<env_defs::ModuleResp>(
+        "module_resp",
+        fixtures::module_resp("vpc", "7.0.0", false, None),
+    );
+    parses::<env_defs::ModuleResp>(
+        "module_resp (stack)",
+        fixtures::module_resp("webstack", "0.0.34", false, Some(&[("vpc", "5.0.0")])),
+    );
+}

@@ -5,7 +5,10 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 
 use super::archive_diff;
-use super::common::{latest_by_semver, opt_str, track};
+use super::common::{
+    get_all_pages, incomplete_note, latest_by_semver, opt_bool, opt_str, tied_note, track,
+    truncated_versions_note,
+};
 use crate::{Tool, ToolContext, ToolDef};
 
 pub struct ListModules;
@@ -17,21 +20,24 @@ impl Tool for ListModules {
             name: "list_modules",
             description: "List the latest version of every published InfraWeave module. \
                 Optionally filter by track (e.g. 'dev', 'stable') or substring search on the module name. \
-                Returns name, latest version, and short description for each.",
+                Returns name, latest version, and short description for each. Deprecated modules \
+                are hidden unless `include_deprecated` is true.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "track": { "type": "string", "description": "Optional release track to filter by (e.g. 'dev', 'stable')." },
-                    "search": { "type": "string", "description": "Optional case-insensitive substring to filter module names by." }
+                    "search": { "type": "string", "description": "Optional case-insensitive substring to filter module names by." },
+                    "include_deprecated": { "type": "boolean", "description": "Optional: also list deprecated (archived) modules." }
                 }
             }),
         }
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
+        let (rows, complete) =
+            get_all_pages(ctx, &with_deprecated("/api/v1/modules", &args)).await?;
         let modules: Vec<ModuleResp> =
-            serde_json::from_value(ctx.api.get_json("/api/v1/modules").await?)
-                .context("could not parse modules list")?;
+            serde_json::from_value(Value::Array(rows)).context("could not parse modules list")?;
 
         let track_filter = opt_str(&args, "track").map(|s| s.to_string());
         let search = opt_str(&args, "search").map(|s| s.to_lowercase());
@@ -56,7 +62,7 @@ impl Tool for ListModules {
             .collect();
         filtered.sort_by(|a, b| a.module.cmp(&b.module));
 
-        if filtered.is_empty() {
+        if filtered.is_empty() && complete {
             return Ok("No modules matched.".into());
         }
 
@@ -69,9 +75,17 @@ impl Tool for ListModules {
             };
             let _ = writeln!(
                 out,
-                "- **{}** `{}` (track: {}, version: {}) - {}",
-                m.module_name, m.module, m.track, m.version, desc
+                "- **{}** `{}` (track: {}, version: {}){} - {}",
+                m.module_name,
+                m.module,
+                m.track,
+                m.version,
+                deprecated_tag(m),
+                desc
             );
+        }
+        if !complete {
+            out.push_str(&incomplete_note("modules"));
         }
         Ok(out)
     }
@@ -86,13 +100,17 @@ impl Tool for DescribeModule {
             name: "describe_module",
             description: "Describe a specific module version: required and optional inputs, outputs, \
                 and required Terraform providers. Use this when the user asks 'what does module X take' \
-                or 'what does it output'. If `version` is omitted, the latest version on the track is used.",
+                or 'what does it output'. If `version` is omitted, the latest version on the track is used; \
+                deprecated versions only count towards that when `include_deprecated` is true. Pass an \
+                exact `version` whenever you know it, especially on tracks with dev builds \
+                (`0.0.0-dev+<commit>`), where 'latest' only means the most recently published build.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "module": { "type": "string", "description": "Module name (required)." },
                     "track": { "type": "string", "description": "Release track. Falls back to session default." },
-                    "version": { "type": "string", "description": "Optional specific version; omit for latest." }
+                    "version": { "type": "string", "description": "Optional specific version; omit for latest." },
+                    "include_deprecated": { "type": "boolean", "description": "Optional: let a deprecated version be the latest. Use for archived modules." }
                 },
                 "required": ["module"]
             }),
@@ -105,23 +123,30 @@ impl Tool for DescribeModule {
             .to_string();
         let track = track(&args, ctx)?;
 
-        let module_resp: ModuleResp = if let Some(v) = opt_str(&args, "version") {
-            serde_json::from_value(
-                ctx.api
-                    .get_json(&format!("/api/v1/module/{track}/{module}/{v}"))
-                    .await?,
-            )?
-        } else {
-            let versions: Vec<ModuleResp> = serde_json::from_value(
-                ctx.api
-                    .get_json(&format!("/api/v1/modules/versions/{track}/{module}"))
-                    .await?,
-            )?;
-            latest_by_semver(versions, |m| &m.version)
-                .context("module has no published versions")?
-        };
+        let (module_resp, tied, complete): (ModuleResp, usize, bool) =
+            if let Some(v) = opt_str(&args, "version") {
+                let resp = serde_json::from_value(
+                    ctx.api
+                        .get_json(&format!("/api/v1/module/{track}/{module}/{v}"))
+                        .await?,
+                )?;
+                (resp, 1, true)
+            } else {
+                let path =
+                    with_deprecated(&format!("/api/v1/modules/versions/{track}/{module}"), &args);
+                let (rows, complete) = get_all_pages(ctx, &path).await?;
+                let versions: Vec<ModuleResp> = serde_json::from_value(Value::Array(rows))?;
+                let latest = latest_by_semver(versions, |m| &m.version, |m| &m.timestamp)
+                    .with_context(|| no_versions_message("module", &module, &track, &args))?;
+                (latest.item, latest.tied, complete)
+            };
 
-        Ok(render_module(&module_resp))
+        Ok(format!(
+            "{}{}{}",
+            truncated_versions_note(complete),
+            tied_note(&module_resp.version, tied),
+            render_module(&module_resp)
+        ))
     }
 }
 
@@ -187,6 +212,7 @@ fn render_module(m: &ModuleResp) -> String {
             m.description.as_str()
         }
     );
+    out.push_str(&deprecated_notice(m));
 
     let (required, optional): (Vec<_>, Vec<_>) = m.tf_variables.iter().partition(|v| v.required());
     if !required.is_empty() {
@@ -243,7 +269,7 @@ fn render_module(m: &ModuleResp) -> String {
     out
 }
 
-async fn download_module_zip(
+pub(super) async fn download_module_zip(
     ctx: &ToolContext,
     track: &str,
     module: &str,
@@ -262,5 +288,49 @@ fn default_or_dash(s: &str) -> &str {
         "-"
     } else {
         s
+    }
+}
+
+/// `path` with `include_deprecated=true` when the tool args ask for it. Left off
+/// otherwise, so the default request is the one the route has always served.
+pub(super) fn with_deprecated(path: &str, args: &Value) -> String {
+    if opt_bool(args, "include_deprecated") {
+        format!("{path}?include_deprecated=true")
+    } else {
+        path.to_string()
+    }
+}
+
+pub(super) fn deprecated_tag(m: &ModuleResp) -> &'static str {
+    if m.deprecated {
+        " **deprecated**"
+    } else {
+        ""
+    }
+}
+
+pub(super) fn deprecated_notice(m: &ModuleResp) -> String {
+    if !m.deprecated {
+        return String::new();
+    }
+    match m
+        .deprecated_message
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(msg) => format!("**Deprecated:** {msg}\n\n"),
+        None => "**Deprecated.**\n\n".to_string(),
+    }
+}
+
+/// Why "latest" found nothing, pointing at the two usual causes.
+pub(super) fn no_versions_message(kind: &str, name: &str, track: &str, args: &Value) -> String {
+    if opt_bool(args, "include_deprecated") {
+        format!("{kind} `{name}` has no published versions on track `{track}`; it may be on another track")
+    } else {
+        format!(
+            "{kind} `{name}` has no non-deprecated versions on track `{track}`. \
+             Retry with `include_deprecated: true` if it is archived, or try another track."
+        )
     }
 }
