@@ -7,7 +7,7 @@
 //! label, then removes itself. This also covers the shared fixture containers,
 //! which outlive the process that started them.
 
-use crate::scaffold::TEST_CONTAINER_LABEL;
+use crate::scaffold::{get_image_name, RYUK_IMAGE, RYUK_TAG, TEST_CONTAINER_LABEL};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -20,8 +20,6 @@ use testcontainers::{runners::AsyncRunner, GenericImage, ImageExt};
 /// Label carrying the test run a container belongs to.
 pub const RUN_LABEL: &str = "infraweave.integration-test.run";
 
-const RYUK_IMAGE: &str = "testcontainers/ryuk";
-const RYUK_TAG: &str = "0.11.0";
 const RYUK_PORT: u16 = 8080;
 /// Long enough to bridge the gap between test processes in a run.
 const RECONNECTION_TIMEOUT: &str = "30s";
@@ -140,7 +138,8 @@ fn prune_finished_runs() {
 
 async fn start_ryuk() -> u16 {
     let socket = std::env::var(DOCKER_SOCKET_ENV).unwrap_or("/var/run/docker.sock".to_string());
-    let container = GenericImage::new(RYUK_IMAGE, RYUK_TAG)
+    let (ryuk_image, ryuk_tag) = get_image_name(RYUK_IMAGE, RYUK_TAG);
+    let container = GenericImage::new(ryuk_image, ryuk_tag)
         .with_exposed_port(RYUK_PORT.tcp())
         .with_mount(Mount::bind_mount(socket, "/var/run/docker.sock"))
         .with_env_var("RYUK_RECONNECTION_TIMEOUT", RECONNECTION_TIMEOUT)

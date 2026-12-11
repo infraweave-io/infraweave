@@ -131,4 +131,6 @@ jobs:
           REGISTRY: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REPO }}
           VERSION: ${{ env.SANITIZED_VERSION }}
           TOFU_VERSION: ${{ env.TOFU_VERSION }}
+          # Base images are pulled from this GHCR mirror (pull only; built images go to REGISTRY).
+          IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
           PLATFORMS: ${{ join(matrix.platforms, ',') }}

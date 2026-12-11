@@ -4,9 +4,24 @@ variable "PLATFORMS" {
   default = "linux/arm64"
 }
 
+# GHCR mirror to pull base images from, e.g. ghcr.io/infraweave-io/infraweave.
+# Empty: use the Dockerfile defaults (upstream registries). Pull only: images
+# built here are still tagged and pushed under REGISTRY.
+variable "IMAGE_MIRROR" {
+  default = ""
+}
+
+function "mirrored" {
+  params = [image]
+  result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
+}
+
 target "cli-common" {
   context = "."
   dockerfile = "cli/Dockerfile.alpine"
+  args = {
+    ALPINE_IMAGE = mirrored("alpine:3.20")
+  }
 }
 
 target "cli-multiarch" {
