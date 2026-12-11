@@ -265,3 +265,75 @@ pub fn provider(name: &str, version: &str, description: &str) -> Value {
         "s3_key": format!("providers/{name}-{version}.zip"),
     })
 }
+
+/// One `env_defs::ModuleResp`, as the module and stack routes return it. `components`
+/// makes it a stack pinning those `(module, version)` pairs.
+pub fn module_resp(
+    name: &str,
+    version: &str,
+    deprecated: bool,
+    components: Option<&[(&str, &str)]>,
+) -> Value {
+    let stack_data = components.map(|c| {
+        json!({
+            "modules": c.iter().map(|(m, v)| json!({
+                "module": m,
+                "version": v,
+                "s3_key": format!("{m}/{m}-{v}.zip"),
+                "track": "stable",
+            })).collect::<Vec<_>>()
+        })
+    });
+    json!({
+        "track": "stable",
+        "track_version": format!("stable#{version}"),
+        "version": version,
+        "timestamp": "2026-08-01T00:00:00Z",
+        "module_name": name,
+        "module": name,
+        "module_type": if components.is_some() { "stack" } else { "module" },
+        "description": format!("{name} description"),
+        "reference": "",
+        "manifest": {
+            "metadata": { "name": name },
+            "apiVersion": "infraweave.io/v1",
+            "kind": if components.is_some() { "Stack" } else { "Module" },
+            "spec": { "moduleName": name, "description": "", "reference": "" }
+        },
+        "tf_variables": [],
+        "tf_outputs": [],
+        "s3_key": format!("{name}/{name}-{version}.zip"),
+        "stack_data": stack_data,
+        "cpu": "1024",
+        "memory": "2048",
+        "deprecated": deprecated,
+    })
+}
+
+/// One summary row of the token-scoped fleet routes (`/fleet/deployments/{region}`,
+/// `/deployments/module/{region}/{module}`), which project a subset of a deployment.
+pub fn fleet_row(
+    project_id: &str,
+    region: &str,
+    deployment_id: &str,
+    module: &str,
+    module_type: &str,
+    module_version: &str,
+    status: &str,
+) -> Value {
+    json!({
+        "project_id": project_id,
+        "region": region,
+        "environment": "aws/dev",
+        "deployment_id": deployment_id,
+        "module": module,
+        "module_type": module_type,
+        "module_version": module_version,
+        "module_track": "stable",
+        "status": status,
+        "epoch": 1_757_000_000_000u64,
+        "job_id": "job-1",
+        "has_drifted": false,
+        "deleted": 0,
+    })
+}

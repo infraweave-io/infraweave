@@ -5,9 +5,11 @@ mod catalog;
 mod changes;
 mod common;
 mod deployments;
+mod fleet;
 mod jobs;
 mod modules;
 mod projects;
+mod source;
 mod stacks;
 mod topology;
 
@@ -33,6 +35,9 @@ pub fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(catalog::ListPolicies),
         Box::new(catalog::DescribePolicy),
         Box::new(catalog::ListProviders),
+        Box::new(fleet::FindDeployments),
+        Box::new(fleet::FindModuleUsage),
+        Box::new(source::ReadModuleFile),
     ]
 }
 
@@ -67,6 +72,9 @@ mod tests {
                 "list_policies",
                 "describe_policy",
                 "list_providers",
+                "find_deployments",
+                "find_module_usage",
+                "read_module_file",
             ]
         );
     }

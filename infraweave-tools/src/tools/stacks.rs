@@ -5,7 +5,11 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 
 use super::archive_diff;
-use super::common::{latest_by_semver, opt_str, track};
+use super::common::{
+    get_all_pages, incomplete_note, latest_by_semver, opt_str, tied_note, track,
+    truncated_versions_note,
+};
+use super::modules::{deprecated_notice, deprecated_tag, no_versions_message, with_deprecated};
 use crate::{Tool, ToolContext, ToolDef};
 
 pub struct ListStacks;
@@ -16,20 +20,23 @@ impl Tool for ListStacks {
         ToolDef {
             name: "list_stacks",
             description: "List the latest version of every published InfraWeave stack. \
-                Stacks are bundles of modules wired together. Optionally filter by track or name substring.",
+                Stacks are bundles of modules wired together. Optionally filter by track or name substring. \
+                Deprecated stacks are hidden unless `include_deprecated` is true.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "track": { "type": "string" },
-                    "search": { "type": "string" }
+                    "search": { "type": "string" },
+                    "include_deprecated": { "type": "boolean", "description": "Optional: also list deprecated (archived) stacks." }
                 }
             }),
         }
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let stacks: Vec<ModuleResp> =
-            serde_json::from_value(ctx.api.get_json("/api/v1/stacks").await?)?;
+        let (rows, complete) =
+            get_all_pages(ctx, &with_deprecated("/api/v1/stacks", &args)).await?;
+        let stacks: Vec<ModuleResp> = serde_json::from_value(Value::Array(rows))?;
         let track_filter = opt_str(&args, "track").map(|s| s.to_string());
         let search = opt_str(&args, "search").map(|s| s.to_lowercase());
         let mut filtered: Vec<&ModuleResp> = stacks
@@ -52,7 +59,7 @@ impl Tool for ListStacks {
             .collect();
         filtered.sort_by(|a, b| a.module.cmp(&b.module));
 
-        if filtered.is_empty() {
+        if filtered.is_empty() && complete {
             return Ok("No stacks matched.".into());
         }
         let mut out = format!("Found {} stack(s):\n\n", filtered.len());
@@ -65,9 +72,18 @@ impl Tool for ListStacks {
             };
             let _ = writeln!(
                 out,
-                "- **{}** `{}` (track: {}, version: {}, {} module(s)) - {}",
-                s.module_name, s.module, s.track, s.version, component_count, desc
+                "- **{}** `{}` (track: {}, version: {}, {} module(s)){} - {}",
+                s.module_name,
+                s.module,
+                s.track,
+                s.version,
+                component_count,
+                deprecated_tag(s),
+                desc
             );
+        }
+        if !complete {
+            out.push_str(&incomplete_note("stacks"));
         }
         Ok(out)
     }
@@ -88,7 +104,8 @@ impl Tool for DescribeStack {
                 "properties": {
                     "stack": { "type": "string" },
                     "track": { "type": "string" },
-                    "version": { "type": "string", "description": "Omit for latest." }
+                    "version": { "type": "string", "description": "Exact version. Omit for latest; on tracks with dev builds (`0.0.0-dev+<commit>`) that is only the most recently published build, so pass one whenever you know it." },
+                    "include_deprecated": { "type": "boolean", "description": "Optional: let a deprecated version be the latest. Use for archived stacks." }
                 },
                 "required": ["stack"]
             }),
@@ -99,22 +116,28 @@ impl Tool for DescribeStack {
         let stack = opt_str(&args, "stack").context("`stack` is required")?;
         let track = track(&args, ctx)?;
 
-        let resp: ModuleResp = if let Some(v) = opt_str(&args, "version") {
-            serde_json::from_value(
+        let (resp, tied, complete): (ModuleResp, usize, bool) = if let Some(v) =
+            opt_str(&args, "version")
+        {
+            let resp = serde_json::from_value(
                 ctx.api
                     .get_json(&format!("/api/v1/stack/{track}/{stack}/{v}"))
                     .await?,
-            )?
-        } else {
-            let versions: Vec<ModuleResp> = serde_json::from_value(
-                ctx.api
-                    .get_json(&format!("/api/v1/stacks/versions/{track}/{stack}"))
-                    .await?,
             )?;
-            latest_by_semver(versions, |s| &s.version).context("stack has no published versions")?
+            (resp, 1, true)
+        } else {
+            let path = with_deprecated(&format!("/api/v1/stacks/versions/{track}/{stack}"), &args);
+            let (rows, complete) = get_all_pages(ctx, &path).await?;
+            let versions: Vec<ModuleResp> = serde_json::from_value(Value::Array(rows))?;
+            let latest = latest_by_semver(versions, |s| &s.version, |s| &s.timestamp)
+                .with_context(|| no_versions_message("stack", stack, &track, &args))?;
+            (latest.item, latest.tied, complete)
         };
 
-        let mut out = format!(
+        let mut out = truncated_versions_note(complete);
+        out.push_str(&tied_note(&resp.version, tied));
+        let _ = write!(
+            out,
             "## Stack {} `{}` v{} (track: {})\n\n{}\n\n",
             resp.module_name,
             resp.module,
@@ -126,6 +149,7 @@ impl Tool for DescribeStack {
                 resp.description.as_str()
             }
         );
+        out.push_str(&deprecated_notice(&resp));
 
         if let Some(stack_data) = resp.stack_data.as_ref() {
             out.push_str("### Contained modules\n");
@@ -230,7 +254,7 @@ impl Tool for DiffStackVersions {
     }
 }
 
-async fn download_stack_zip(
+pub(super) async fn download_stack_zip(
     ctx: &ToolContext,
     track: &str,
     stack: &str,

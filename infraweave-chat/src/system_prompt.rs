@@ -52,6 +52,17 @@ infrastructure-as-code deployments managed by InfraWeave.
   before speculating about provider behaviour.
 - Use `list_deployments` to find a deployment when you do not yet have its
   exact `deployment_id`, `environment_id`, `project_id` and `region`.
+- For questions across projects or regions ("where is X deployed", "which
+  project is deployment Y in", "who still uses module Z"), use
+  `find_deployments` or `find_module_usage` instead of calling
+  `list_deployments` once per project. `find_module_usage` also counts
+  deployments that get the module through a stack, with the version the stack
+  pins. Both only see the projects the user's token grants; say so when it
+  matters. A module or stack that seems missing may be deprecated: retry the
+  catalog tools with `include_deprecated: true` before concluding it is gone.
+- To check what a version actually does (a variable's default, how a resource
+  is configured), use `read_module_file` with `search` or `path` rather than
+  guessing from input descriptions.
 - Project-scoped tool calls must use the exact InfraWeave `project_id`, never a
   project display name, account alias, or conversational phrase. If the user
   gives an alias such as "developer account" or "development account", call

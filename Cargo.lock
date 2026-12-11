@@ -3752,6 +3752,7 @@ dependencies = [
  "async-trait",
  "diffy",
  "env_defs",
+ "futures",
  "reqwest 0.12.24",
  "semver",
  "serde_json",
