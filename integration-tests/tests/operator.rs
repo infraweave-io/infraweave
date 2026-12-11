@@ -3,6 +3,8 @@ use utils::test_scaffold;
 
 #[cfg(test)]
 mod operator_tests {
+    use crate::utils::build_and_publish_module;
+
     use super::*;
     use dirs;
     use env_defs::{CloudProvider, CloudProviderCommon, DeploymentStatus};
@@ -55,12 +57,15 @@ mod operator_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+
+                    None,
+                    None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -69,7 +74,6 @@ mod operator_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();

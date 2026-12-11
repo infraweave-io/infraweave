@@ -28,7 +28,7 @@ thiserror = { workspace = true }
 indexmap = "2.7.0"
 oci-client = "0.15.0"
 reqwest = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v7"] }
 
 env_aws_direct = { path = "../env_aws_direct" }
 env_azure = { path = "../env_azure" }

@@ -11,6 +11,8 @@ mod api_oci_registry;
 mod api_policy;
 mod api_provider;
 mod api_stack;
+#[cfg(test)]
+mod api_stack_test;
 mod common;
 mod tf_input_resolver;
 mod tf_provider_mgmt;
@@ -18,14 +20,17 @@ mod tf_root_module;
 mod utils;
 
 pub use api_module::{
-    compare_latest_version, deprecate_module, download_to_vec_from_modules,
-    get_modules_download_url, precheck_module, publish_module, publish_module_from_zip,
+    build_module, compare_latest_version, deprecate_module, download_to_vec_from_modules,
+    get_modules_download_url, promote_module, publish_module, publish_module_from_zip,
     server_publish_module, upload_module, write_module_to_path,
 };
 
 pub use utils::ModuleType;
 
-pub use api_stack::{deprecate_stack, get_stack_preview, publish_stack, server_publish_stack};
+pub use api_stack::{
+    build_stack, deprecate_stack, get_stack_preview, promote_stack, publish_stack,
+    server_publish_stack,
+};
 
 pub use api_deployment::set_deployment;
 

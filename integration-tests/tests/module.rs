@@ -4,8 +4,10 @@ use utils::test_scaffold;
 
 #[cfg(test)]
 mod module_tests {
+    use crate::utils::build_and_publish_module;
+
     use super::*;
-    use env_common::download_to_vec_from_modules;
+    use env_common::{download_to_vec_from_modules, logic::promote_module};
     use env_defs::CloudProvider;
     use env_utils::{get_terraform_lockfile, get_terraform_tfvars, read_tf_from_zip};
     use pretty_assertions::assert_eq;
@@ -16,7 +18,7 @@ mod module_tests {
         test_scaffold(|ctx| async move {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
-            let publish_attempt = env_common::publish_module(
+            let publish_attempt = build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -25,7 +27,6 @@ mod module_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await;
 
@@ -47,7 +48,7 @@ mod module_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -56,7 +57,6 @@ mod module_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -85,6 +85,20 @@ mod module_tests {
                     .flat_map(|provider| provider.tf_variables.iter())
                     .count(),
                 1
+            );
+
+            assert!(
+                module.s3_key.starts_with("s3bucket/s3bucket-"),
+                "s3_key should start with s3bucket/s3bucket"
+            );
+            assert!(
+                module.s3_key.ends_with("-IW0.1.0.zip"),
+                "s3_key should end with IW version 0.1.0"
+            );
+            assert_eq!(
+                module.s3_key.contains(&module.version),
+                false,
+                "Version should not be in s3_key"
             );
 
             let examples = module.clone().manifest.spec.examples.unwrap();
@@ -128,7 +142,7 @@ mod module_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-defaults/")
@@ -137,7 +151,6 @@ mod module_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -183,12 +196,11 @@ mod module_tests {
             let module_dir = current_dir.join("modules/s3bucket-simple/");
             let fixture_path = module_dir.to_str().unwrap();
             for i in 0..3 {
-                env_common::publish_module(
+                build_and_publish_module(
                     &handler,
                     fixture_path,
                     "dev",
                     Some(&format!("0.1.{}-dev", i)),
-                    None,
                 )
                 .await
                 .unwrap();
@@ -211,8 +223,7 @@ mod module_tests {
 
             // Ensure same version cannot be published twice
             let republish =
-                env_common::publish_module(&handler, fixture_path, "dev", Some("0.1.2-dev"), None)
-                    .await;
+                build_and_publish_module(&handler, fixture_path, "dev", Some("0.1.2-dev")).await;
             assert!(republish.is_err(), "republishing 0.1.2-dev must fail");
             assert_eq!(published_versions().await, expected_versions);
         })
@@ -225,7 +236,7 @@ mod module_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-with-backup/")
@@ -234,7 +245,6 @@ mod module_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -265,7 +275,7 @@ mod module_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/eks/")
@@ -274,7 +284,6 @@ mod module_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -312,6 +321,84 @@ mod module_tests {
                 "module.eks.kubernetes_endpoint",
                 "kubernetes_endpoint has not been mapped correctly"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn promote_module_dev_to_alpha() {
+        test_scaffold(|ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+
+            env_common::publish_provider(
+                &handler,
+                &current_dir
+                    .join("providers/aws-5/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                None,
+                None,
+                Some("0.1.2"),
+            )
+            .await
+            .unwrap();
+
+            build_and_publish_module(
+                &handler,
+                &current_dir
+                    .join("modules/s3bucket-dev/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                &"dev".to_string(),
+                Some("0.1.2-dev+test.10"),
+            )
+            .await
+            .unwrap();
+
+            let track = "".to_string();
+
+            let modules = match handler.get_all_latest_module(&track).await {
+                Ok(modules) => modules,
+                Err(_e) => {
+                    let empty: Vec<env_defs::ModuleResp> = vec![];
+                    empty
+                }
+            };
+
+            assert_eq!(modules.len(), 1);
+            assert_eq!(modules[0].module, "s3bucket");
+            assert_eq!(modules[0].version, "0.1.2-dev+test.10");
+            assert_eq!(modules[0].track, "dev");
+            let original_s3key = modules[0].s3_key.clone();
+
+            promote_module(
+                &handler,
+                &modules[0].module,
+                &modules[0].version,
+                &modules[0].track,
+                "0.1.2-alpha+test.10",
+                "alpha",
+                Some("It's a good idea"),
+            )
+            .await
+            .unwrap();
+
+            let modules = match handler.get_all_latest_module("alpha").await {
+                Ok(modules) => modules,
+                Err(_e) => {
+                    let empty: Vec<env_defs::ModuleResp> = vec![];
+                    empty
+                }
+            };
+
+            assert_eq!(modules.len(), 1);
+            assert_eq!(modules[0].module, "s3bucket");
+            assert_eq!(modules[0].version, "0.1.2-alpha+test.10");
+            assert_eq!(modules[0].track, "alpha");
+            assert_eq!(modules[0].s3_key, original_s3key);
         })
         .await;
     }

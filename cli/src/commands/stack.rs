@@ -1,17 +1,26 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
 use anyhow::Result;
+use clap::Args;
+use comfy_table::presets::UTF8_FULL;
+use comfy_table::{Cell, CellAlignment, ColumnConstraint, ContentArrangement, Row, Table, Width};
 use env_common::{
     errors::ModuleError,
-    logic::{deprecate_stack, get_stack_preview, publish_stack},
+    logic::{build_stack, deprecate_stack, get_stack_preview, publish_stack},
+    promote_stack,
 };
-use env_defs::CloudProvider;
+use env_defs::{CloudProvider, TfOutput, TfVariable};
+use env_utils::{read_stack_directory, to_camel_case};
 use http_client::{
     http_deprecate_stack, http_get_all_latest_stacks, http_get_all_versions_for_stack,
     http_get_stack_version, is_http_mode_enabled, is_not_found_error,
 };
 use log::{error, info};
+use semver::Prerelease;
 
 use super::{exit_on_err, exit_on_none};
-use crate::current_region_handler;
+use crate::{current_region_handler, table::format_table_with_title};
 
 async fn fetch_all_latest_stacks(track: &str) -> Result<Vec<env_defs::ModuleResp>> {
     if is_http_mode_enabled() {
@@ -79,29 +88,243 @@ pub async fn handle_preview(path: &str) {
     println!("{}", stack_module);
 }
 
+pub async fn handle_check(path: &str) {
+    const REQUIRED_CONTENT: &str = "Y";
+    match build_stack(&current_region_handler().await, path).await {
+        Ok((stack_module, _)) => {
+            println!(
+                "Stack \"{}\" @ {} builds",
+                stack_module.manifest.metadata.name, path
+            );
+
+            let mut claim_kind: BTreeMap<String, String> = read_stack_directory(Path::new(path))
+                .unwrap_or_default()
+                .iter()
+                .map(|d| (d.metadata.name.clone(), d.kind.clone()))
+                .collect();
+            claim_kind.insert("stack".into(), "Stack".into());
+            let claim_kind = claim_kind;
+
+            let missing_kind = "MISSING".to_string();
+            let mut rows: Vec<Vec<Cell>> = Vec::new();
+
+            let mut seen_provider_variables = HashSet::new();
+            stack_module
+                .tf_providers
+                .iter()
+                .flat_map(|p| p.tf_variables.iter())
+                .filter(|v| seen_provider_variables.insert(v.name.clone()))
+                .for_each(|v| {
+                    rows.push(vec![
+                        Cell::new(format!(
+                            "Variable: {}\nClaim: {}\nKind: {}",
+                            &v.name, "", "PROVIDER",
+                        )),
+                        if v.required() {
+                            Cell::new(REQUIRED_CONTENT)
+                                .fg(comfy_table::Color::Red)
+                                .add_attribute(comfy_table::Attribute::Bold)
+                        } else {
+                            Cell::new("N")
+                        },
+                        match &v.default {
+                            Some(val) => match serde_json::to_string_pretty(&val) {
+                                Ok(json_str) => Cell::new(json_str),
+                                Err(_) => Cell::new(val.to_string()),
+                            },
+                            None => Cell::new("N/A"),
+                        },
+                        match serde_yaml::to_string(
+                            &serde_json::json!({"variables": { to_camel_case(&v.name): "<value>"}}),
+                        ) {
+                            Ok(yaml_string) => Cell::new(format!(
+                                "YAML:\n{}\nPython:\n{}=<value>",
+                                yaml_string.replace("\"<value>\"", "<value>"),
+                                &v.name
+                            )),
+                            Err(err) => Cell::new(format!("{err}")),
+                        },
+                        Cell::new("N/A"),
+                    ]);
+                });
+            let mut variables_per_module = BTreeMap::<String, Vec<(&str, &TfVariable)>>::new();
+            stack_module.tf_variables.iter().for_each(|v| {
+                if let Some((claim, field)) = v.name.split_once("__") {
+                    variables_per_module
+                        .entry(claim.to_string())
+                        .or_insert_with(Vec::new)
+                        .push((field, v));
+                } else {
+                    eprintln!("Variable should be 'claim__field', missing separator");
+                    std::process::exit(1);
+                };
+            });
+            for (claim, variables) in variables_per_module {
+                for (field, v) in variables {
+                    let kind = claim_kind.get(&claim).unwrap_or(&missing_kind);
+                    rows.push(vec![
+                        Cell::new(
+                            format!(
+                                "Variable: {}\nClaim: {}\nKind: {}",
+                                &v.name,
+                                if claim == "stack" { "" } else { &claim},
+                                &kind,
+                            )
+                        ),
+                        if v.required() {
+                            Cell::new(REQUIRED_CONTENT).fg(comfy_table::Color::Red).add_attribute(comfy_table::Attribute::Bold)
+                        } else {
+                            Cell::new("N")
+                        },
+                        match &v.default {
+                            Some(val) =>  match serde_json::to_string_pretty(&val) {
+                                Ok(json_str) => Cell::new(json_str),
+                                Err(_) => Cell::new(val.to_string())
+                            },
+                            None => Cell::new("N/A")
+                        },
+                        match serde_yaml::to_string(&serde_json::json!({"variables": { to_camel_case(&claim): { to_camel_case(field): "<value>" }}})) {
+                            Ok(yaml_string) =>
+                                Cell::new(format!(
+                                    "YAML:\n{}\nPython:\n{}=<value>",
+                                    yaml_string.replace("\"<value>\"", "<value>"),
+                                    &v.name,
+                                )
+                            ),
+                            Err(err) => Cell::new(format!("{err}")),
+                        },
+                        Cell::new(format!(
+                            "{} {}::{}::{} {}",
+                            "{{",
+                            &kind,
+                            if kind == "Stack" { "variables" } else { &claim },
+                            to_camel_case(field),
+                            "}}"
+                        )),
+                    ]);
+                }
+            }
+
+            let mut required_variables_table = Table::new();
+            required_variables_table
+                .load_preset(UTF8_FULL)
+                .set_header(vec![
+                    "Identity", "Required", "Default", "Assign", "YAML Ref",
+                ]);
+            required_variables_table.set_content_arrangement(ContentArrangement::Dynamic);
+            if let Some(column) = required_variables_table.column_mut(1) {
+                column.set_cell_alignment(CellAlignment::Center);
+            }
+            if let Some(column) = required_variables_table.column_mut(2) {
+                column.set_constraint(ColumnConstraint::UpperBoundary(Width::Fixed(90)));
+            }
+            let mut variables_table = required_variables_table.clone();
+
+            for row in rows {
+                if row[1].content() == REQUIRED_CONTENT {
+                    required_variables_table.add_row(Row::from(row.clone()));
+                }
+                variables_table.add_row(Row::from(row.clone()));
+            }
+
+            println!(
+                "{}",
+                format_table_with_title(&required_variables_table, "Required Variables")
+            );
+            println!(
+                "{}",
+                format_table_with_title(&variables_table, "All variables")
+            );
+
+            let mut output_per_module = BTreeMap::<String, Vec<(&str, &TfOutput)>>::new();
+            stack_module.tf_outputs.iter().for_each(|o| {
+                if let Some((claim, field)) = o.name.split_once("__") {
+                    output_per_module
+                        .entry(claim.to_string())
+                        .or_insert_with(Vec::new)
+                        .push((field, o));
+                } else {
+                    eprintln!("Output should be 'claim__field', missing separator");
+                    std::process::exit(1);
+                }
+            });
+
+            let mut output_table = Table::new();
+            output_table
+                .load_preset(UTF8_FULL)
+                .set_header(vec!["Output", "Claim", "Kind", "YAML Ref"]);
+
+            for (claim, outputs) in output_per_module {
+                for (field, output) in outputs {
+                    let kind = claim_kind.get(&claim).unwrap_or(&missing_kind);
+                    output_table.add_row(vec![
+                        output.name.clone(),
+                        claim.clone(),
+                        kind.clone(),
+                        format!(
+                            "{} {}::{}::{} {}",
+                            "{{",
+                            kind,
+                            claim,
+                            to_camel_case(field),
+                            "}}"
+                        ),
+                    ]);
+                }
+            }
+
+            println!("{}", format_table_with_title(&output_table, "Outputs"));
+        }
+        Err(e) => {
+            error!("Failed to build stack: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
 pub async fn handle_publish(
     path: &str,
     track: &str,
+    revision: Option<&str>,
+    comment: Option<&str>,
     version: Option<&str>,
     no_fail_on_exist: bool,
 ) {
-    match publish_stack(&current_region_handler().await, path, track, version, None).await {
-        Ok(_) => {
-            info!("Stack published successfully");
-        }
-        Err(ModuleError::ModuleVersionExists(version, error)) => {
-            if no_fail_on_exist {
-                info!(
-                    "Stack version {} already exists: {}, but continuing due to --no-fail-on-exist exits with success",
-                    version, error
-                );
-            } else {
-                error!("Stack already exists, exiting with error: {}", error);
-                std::process::exit(1);
+    let handler = &current_region_handler().await;
+    match build_stack(handler, path).await {
+        Ok((stack_module, stack_zip)) => {
+            println!("Built stack");
+            let mut stack_module = stack_module;
+            stack_module.revision = revision.map(str::to_string);
+            stack_module.comment = Some(format!(
+                "{}@{}: {}",
+                whoami::username().unwrap_or_else(|_| "<unknown>".to_string()),
+                whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
+                comment.unwrap_or_else(|| "")
+            ));
+            match publish_stack(handler, version, track, stack_module, stack_zip).await {
+                Ok(_) => {
+                    println!("Published stack")
+                }
+                Err(ModuleError::ModuleVersionExists(version, error)) => {
+                    if no_fail_on_exist {
+                        println!(
+                            "Stack version {} already exists: {}, but continuing due to --no-fail-on-exist exits with success",
+                            version, error
+                        );
+                    } else {
+                        error!("Stack already exists, exiting with error: {}", error);
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    error!("Failed to publish stack: {}", e);
+                    std::process::exit(1);
+                }
             }
         }
         Err(e) => {
-            error!("Failed to publish stack: {}", e);
+            error!("Failed to build stack: {}", e);
             std::process::exit(1);
         }
     }
@@ -173,4 +396,93 @@ pub async fn handle_deprecate(stack: &str, track: &str, version: &str, message: 
         "Stack {} version {} in track {} has been deprecated",
         stack, version, track
     );
+}
+
+#[derive(Args)]
+pub struct StackPromoteArgs {
+    /// Name of stack to promote, e.g simpleeksstack,
+    stack: String,
+    /// From track, e.g. dev, beta, stable
+    #[arg(long)]
+    from_track: String,
+    /// Version in from track to promote
+    #[arg(long)]
+    from_version: String,
+    /// To track, e.g. dev, beta, stable
+    #[arg(long)]
+    to_track: String,
+    /// Version in the to track, can be left empty to keep version
+    #[arg(long)]
+    to_version: Option<String>,
+    /// Metadata field for storing details about the publish (might be runid from github, or a reason)
+    #[arg(short, long)]
+    comment: Option<String>,
+}
+
+pub async fn handle_promote(args: StackPromoteArgs) {
+    if is_http_mode_enabled() {
+        error!("Stack promote is not supported in HTTP mode");
+        std::process::exit(1);
+    }
+    let to_version = args
+        .to_version
+        .unwrap_or_else(|| version_for_track(&args.from_version, &args.to_track));
+    let handler = &current_region_handler().await;
+    let comment = Some(format!(
+        "{}@{}: {}",
+        whoami::username().unwrap_or_else(|_| "<unknown>".to_string()),
+        whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
+        args.comment.unwrap_or_default()
+    ));
+    match promote_stack(
+        handler,
+        &args.stack,
+        &args.from_version,
+        &args.from_track,
+        &to_version,
+        &args.to_track,
+        comment.as_deref(),
+    )
+    .await
+    {
+        Ok(_) => {
+            println!(
+                "Stack: {} {}@{} has been promoted to {}@{}",
+                &args.stack, &args.from_version, &args.from_track, &to_version, &args.to_track
+            );
+        }
+        Err(e) => {
+            error!("Promotion failed, {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn version_for_track(version: &str, track: &str) -> String {
+    let mut to_version = semver::Version::parse(version).unwrap();
+    if track != "stable" {
+        to_version.pre = Prerelease::new(track).unwrap();
+    } else {
+        to_version.pre = Prerelease::EMPTY;
+    }
+    to_version.to_string()
+}
+
+#[cfg(test)]
+mod test_version_for_track {
+
+    use super::version_for_track;
+
+    #[test]
+    fn from_dev_to_alpha() {
+        assert_eq!(
+            version_for_track("1.0.0-dev+abc", "alpha"),
+            "1.0.0-alpha+abc"
+        );
+    }
+
+    #[test]
+    fn from_dev_to_stable() {
+        assert_eq!(version_for_track("1.0.0-dev+abc", "stable"), "1.0.0+abc");
+    }
 }

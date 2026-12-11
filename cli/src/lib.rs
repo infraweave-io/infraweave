@@ -2,6 +2,7 @@ pub mod commands;
 mod defs;
 mod plan;
 mod run;
+mod table;
 pub mod tui;
 mod utils;
 
