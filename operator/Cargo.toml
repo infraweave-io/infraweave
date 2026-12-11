@@ -20,7 +20,7 @@ log = { workspace = true }
 fern = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
-rustls = { workspace = true, features = ["ring"] }
+rustls = { workspace = true }
 rustls-pemfile = "2.0"
 kube-leader-election = "0.45.1"
 axum = { workspace = true }

@@ -8,6 +8,10 @@ use tower_http::trace::TraceLayer;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does, rather than rely on rustls picking one from its enabled features.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     // Same tracing setup as the deployed binaries, so the TraceLayer spans below
     // are actually recorded and can be exported locally (e.g.
     // TELEMETRY_EXPORTER=otlp-http against a collector or Jaeger). Without an

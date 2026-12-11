@@ -13,6 +13,7 @@ name = "infraweave-mcp"
 path = "src/main.rs"
 
 [dependencies]
+rustls = { workspace = true }
 rmcp = { version = "3.4.0", features = ["transport-io"] }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["full"] }

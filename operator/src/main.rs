@@ -15,8 +15,9 @@ use webhook::start_webhook_server;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize rustls crypto provider
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does, rather than rely on rustls picking one from its enabled features.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     setup_logging().expect("Failed to initialize logging.");
 

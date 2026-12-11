@@ -37,6 +37,10 @@ async fn normalize_azure_headers(mut req: Request, next: Next) -> Response {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does, rather than rely on rustls picking one from its enabled features.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     runtime::select_cloud(CloudRuntime::Azure);
 
     if let Err(e) = telemetry::init_tracing("internal-api-azure").await {

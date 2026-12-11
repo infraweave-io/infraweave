@@ -385,6 +385,10 @@ async fn unified_handler(event: LambdaEvent<Value>) -> Result<Value, Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does, rather than rely on rustls picking one from its enabled features.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     runtime::select_cloud(CloudRuntime::Aws);
 
     // The Lambda executable is named `bootstrap`, which says nothing about the caller.

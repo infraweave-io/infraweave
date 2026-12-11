@@ -15,6 +15,7 @@ azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_storage_blo
 swagger = ["dep:utoipa", "dep:utoipa-swagger-ui"]
 
 [dependencies]
+rustls = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 serde_json = { workspace = true }
