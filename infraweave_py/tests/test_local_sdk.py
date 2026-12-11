@@ -13,7 +13,7 @@ import pytest
 # loudly at import rather than silently skip the suite.
 import infraweave
 
-# Matches what internal-api's local_setup seeds.
+# Matches what internal-api-local's local_setup seeds.
 SEED_MODULE = "s3bucketsimple"
 SEED_VERSION = "1.0.0"
 SEED_TRACK = "stable"

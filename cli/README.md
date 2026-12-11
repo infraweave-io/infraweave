@@ -13,7 +13,7 @@ CLI → HTTP → internal-api server → DynamoDB / S3
 **Setup:** Start the local server, then log in once to store the endpoint:
 
 ```bash
-PORT=9090 cargo run -p internal-api --features local,swagger --bin internal-api-scaffold
+LOCAL_INFRA=1 PORT=9090 cargo run -p internal-api-local --features swagger
 ```
 
 ```bash
@@ -93,4 +93,4 @@ For rapid iteration against a live cloud account:
 AWS_PROFILE=central AWS_REGION=us-west-2 cargo run -p cli -- <COMMAND> <ARG1> ...
 ```
 
-For local development, use the `internal-api-scaffold` as described in [HTTP mode](#1-http-mode-preferred) above.
+For local development, use `internal-api-local` as described in [HTTP mode](#1-http-mode-preferred) above.

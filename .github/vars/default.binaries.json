@@ -22,6 +22,13 @@
         ]
     },
     {
+        "bin": "internal-api-local",
+        "targets": [
+            "linux-amd64-musl",
+            "linux-arm64-musl"
+        ]
+    },
+    {
         "bin": "infraweave-chat",
         "targets": [
             "linux-amd64-musl",

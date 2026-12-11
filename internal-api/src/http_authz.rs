@@ -7,13 +7,16 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+use crate::runtime::AuthMode;
+
 pub(crate) async fn auth_middleware(
+    mode: AuthMode,
     headers: HeaderMap,
     Path(params): Path<HashMap<String, String>>,
     request: Request,
     next: Next,
 ) -> Response {
-    if let Err(e) = ensure_authenticated_user(&headers) {
+    if let Err(e) = ensure_authenticated_user(mode, &headers) {
         return e.into_response();
     }
 
@@ -21,7 +24,7 @@ pub(crate) async fn auth_middleware(
         for project in project_param.split(',') {
             let p = project.trim();
             if !p.is_empty() {
-                if let Err(e) = ensure_access(&headers, p).await {
+                if let Err(e) = ensure_access(mode, &headers, p).await {
                     return e.into_response();
                 }
             }
@@ -100,6 +103,7 @@ pub(crate) fn extract_verified_claims(headers: &HeaderMap) -> Option<Value> {
 }
 
 pub(crate) async fn ensure_access(
+    mode: AuthMode,
     headers: &HeaderMap,
     project_id: &str,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
@@ -137,40 +141,12 @@ pub(crate) async fn ensure_access(
             })),
         ))
     } else {
-        #[cfg(feature = "local")]
-        {
-            if crate::auth_handler::local_project_allowed(project_id) {
-                log::warn!(
-                    "Missing x-auth-user header, allowing access to project {} (LOCAL MODE ONLY)",
-                    project_id
-                );
-                Ok(())
-            } else {
-                log::warn!(
-                    "Project {} not in LOCAL_ALLOWED_PROJECTS; denying access (LOCAL MODE ONLY)",
-                    project_id
-                );
-                Err((
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "Access denied: project not in LOCAL_ALLOWED_PROJECTS"
-                    })),
-                ))
-            }
-        }
-        #[cfg(not(feature = "local"))]
-        {
-            Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({
-                    "error": "Missing authentication user context"
-                })),
-            ))
-        }
+        mode.project_access(project_id)
     }
 }
 
 fn ensure_authenticated_user(
+    mode: AuthMode,
     headers: &HeaderMap,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     if headers
@@ -181,26 +157,12 @@ fn ensure_authenticated_user(
         return Ok(());
     }
 
-    #[cfg(feature = "local")]
-    {
-        log::warn!(
-            "Missing x-auth-user header, allowing authenticated-only route (LOCAL MODE ONLY)"
-        );
-        Ok(())
-    }
-    #[cfg(not(feature = "local"))]
-    {
-        Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": "Missing authentication user context"
-            })),
-        ))
-    }
+    mode.authenticated_route()
 }
 
 /// Ensure the authenticated user has permission to publish a specific resource.
 pub(crate) async fn ensure_publish_access(
+    mode: AuthMode,
     headers: &HeaderMap,
     resource_type: &str,
     resource_name: &str,
@@ -228,22 +190,6 @@ pub(crate) async fn ensure_publish_access(
             })),
         ))
     } else {
-        #[cfg(feature = "local")]
-        {
-            log::warn!(
-                "Missing x-auth-user header, allowing publish access to {} (LOCAL MODE ONLY)",
-                resource_desc
-            );
-            Ok(())
-        }
-        #[cfg(not(feature = "local"))]
-        {
-            Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({
-                    "error": "Missing authentication user context"
-                })),
-            ))
-        }
+        mode.publish(&resource_desc)
     }
 }

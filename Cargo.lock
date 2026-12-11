@@ -3833,7 +3833,7 @@ dependencies = [
  "futures",
  "hcl-rs",
  "http_client",
- "internal-api",
+ "internal-api-local",
  "k8s-openapi",
  "kube",
  "kube-runtime",
@@ -3883,7 +3883,6 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "subtle",
- "testcontainers",
  "tokio",
  "tower 0.4.13",
  "tower-http 0.6.11",
@@ -3892,6 +3891,23 @@ dependencies = [
  "utoipa",
  "utoipa-swagger-ui",
  "uuid",
+]
+
+[[package]]
+name = "internal-api-local"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "env_aws_direct",
+ "env_common",
+ "env_logger",
+ "internal-api",
+ "log",
+ "serde_json",
+ "testcontainers",
+ "tokio",
+ "tower-http 0.6.11",
 ]
 
 [[package]]

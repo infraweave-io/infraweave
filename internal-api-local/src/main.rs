@@ -1,8 +1,7 @@
 use env_common::interface::initialize_project_id_and_region;
 use env_common::telemetry;
 use internal_api::http_router;
-#[cfg(feature = "local")]
-use internal_api::local_setup;
+use internal_api_local::{local_setup, LOCAL_BYPASS};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -13,12 +12,11 @@ async fn main() -> std::io::Result<()> {
     // are actually recorded and can be exported locally (e.g.
     // TELEMETRY_EXPORTER=otlp-http against a collector or Jaeger). Without an
     // exporter configured this is just logging, as before.
-    if let Err(e) = telemetry::init_tracing("internal-api-scaffold").await {
+    if let Err(e) = telemetry::init_tracing("internal-api-local").await {
         eprintln!("Failed to initialize OpenTelemetry: {}", e);
         env_logger::init();
     }
 
-    #[cfg(feature = "local")]
     let _infra = if local_setup::local_infra_enabled() {
         match local_setup::start_local_infrastructure().await {
             Ok(v) => Some(v),
@@ -37,24 +35,21 @@ async fn main() -> std::io::Result<()> {
 
     initialize_project_id_and_region().await;
 
-    let port: u16 = std::env::var("PORT")
-        .unwrap_or_else(|_| "3000".to_string())
-        .parse()
+    let port = std::env::var("PORT")
+        .unwrap_or_else(|_| "8080".to_string())
+        .parse::<u16>()
         .expect("Invalid port number");
 
-    let app = http_router::create_router().layer(TraceLayer::new_for_http());
+    let app = http_router::create_router_with_auth(LOCAL_BYPASS).layer(TraceLayer::new_for_http());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = TcpListener::bind(&addr).await?;
 
-    println!(
-        "\n=== Internal API server running at http://0.0.0.0:{} ===",
-        port
-    );
+    log::info!("Starting local HTTP server on http://0.0.0.0:{}", port);
+    println!("Server running at http://0.0.0.0:{}", port);
     println!("\nExample requests:");
     println!("  curl http://127.0.0.1:{}/api/v1/modules", port);
     println!("  curl http://127.0.0.1:{}/api/v1/projects", port);
-    println!("\nPress Ctrl+C to shut down.\n");
 
     let served = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -64,10 +59,7 @@ async fn main() -> std::io::Result<()> {
     // and that processor runs on this runtime.
     let _ = tokio::task::spawn_blocking(telemetry::shutdown_tracing).await;
 
-    served?;
-
-    println!("Shutting down... (containers will be stopped)");
-    Ok(())
+    served
 }
 
 async fn shutdown_signal() {
@@ -92,4 +84,6 @@ async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
+
+    println!("\nShutting down gracefully... (stopping containers)");
 }

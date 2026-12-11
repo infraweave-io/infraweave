@@ -9,6 +9,7 @@ use crate::{
     handlers,
     http_authz::ensure_access,
     http_response::{bad_request, conflict, handle_result},
+    runtime::AuthMode,
 };
 
 fn body_string_param(body: &Value, names: &[&str]) -> Result<String, anyhow::Error> {
@@ -98,10 +99,11 @@ fn deployment_selector_from_body(
     responses((status = 200, description = "Apply started (job info)"))
 ))]
 pub(crate) async fn apply_deployment_from_body(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    run_claim_action_from_body(headers, body, "apply").await
+    run_claim_action_from_body(mode, headers, body, "apply").await
 }
 
 #[cfg_attr(feature = "swagger", utoipa::path(
@@ -112,19 +114,25 @@ pub(crate) async fn apply_deployment_from_body(
     responses((status = 200, description = "Plan started (job info)"))
 ))]
 pub(crate) async fn plan_deployment_from_body(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    run_claim_action_from_body(headers, body, "plan").await
+    run_claim_action_from_body(mode, headers, body, "plan").await
 }
 
-async fn run_claim_action_from_body(headers: HeaderMap, body: Value, command: &str) -> Response {
+async fn run_claim_action_from_body(
+    mode: AuthMode,
+    headers: HeaderMap,
+    body: Value,
+    command: &str,
+) -> Response {
     use env_common::interface::GenericCloudHandler;
     use env_common::logic::validate_and_prepare_claim;
     use env_defs::ExtraData;
 
     if body.get("payload").is_some() || body.get("variables").is_some() {
-        return run_prepared_deployment_action(headers, body, command).await;
+        return run_prepared_deployment_action(mode, headers, body, command).await;
     }
 
     let project = match body_string_param(&body, &["project", "project_id"]) {
@@ -148,7 +156,7 @@ async fn run_claim_action_from_body(headers: HeaderMap, body: Value, command: &s
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
 
-    if let Err(e) = ensure_access(&headers, &project).await {
+    if let Err(e) = ensure_access(mode, &headers, &project).await {
         return e.into_response();
     }
 
@@ -207,6 +215,7 @@ async fn run_claim_action_from_body(headers: HeaderMap, body: Value, command: &s
     responses((status = 200, description = "Reapply started (job info)"))
 ))]
 pub(crate) async fn reapply_deployment_from_body(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
@@ -215,7 +224,7 @@ pub(crate) async fn reapply_deployment_from_body(
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
 
-    reapply_deployment(headers, project, region, environment, deployment_id).await
+    reapply_deployment(mode, headers, project, region, environment, deployment_id).await
 }
 
 #[cfg_attr(feature = "swagger", utoipa::path(
@@ -226,11 +235,12 @@ pub(crate) async fn reapply_deployment_from_body(
     responses((status = 200, description = "Destroy started (job info)"))
 ))]
 pub(crate) async fn destroy_deployment_from_body(
+    mode: AuthMode,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     if body.get("payload").is_some() || body.get("variables").is_some() {
-        return run_prepared_deployment_action(headers, body, "destroy").await;
+        return run_prepared_deployment_action(mode, headers, body, "destroy").await;
     }
 
     let (project, region, environment, deployment_id) = match deployment_selector_from_body(&body) {
@@ -239,6 +249,7 @@ pub(crate) async fn destroy_deployment_from_body(
     };
 
     deployment_action_from_existing(
+        mode,
         headers,
         project,
         region,
@@ -250,13 +261,14 @@ pub(crate) async fn destroy_deployment_from_body(
 }
 
 async fn reapply_deployment(
+    mode: AuthMode,
     headers: HeaderMap,
     project: String,
     region: String,
     environment: String,
     deployment_id: String,
 ) -> Response {
-    if let Err(e) = ensure_access(&headers, &project).await {
+    if let Err(e) = ensure_access(mode, &headers, &project).await {
         return e.into_response();
     }
 
@@ -269,6 +281,7 @@ async fn reapply_deployment(
 }
 
 async fn deployment_action_from_existing(
+    mode: AuthMode,
     headers: HeaderMap,
     project: String,
     region: String,
@@ -276,7 +289,7 @@ async fn deployment_action_from_existing(
     deployment_id: String,
     command: &'static str,
 ) -> Response {
-    if let Err(e) = ensure_access(&headers, &project).await {
+    if let Err(e) = ensure_access(mode, &headers, &project).await {
         return e.into_response();
     }
 
@@ -485,6 +498,7 @@ async fn reapply_deployment_authorized(
 }
 
 async fn run_prepared_deployment_action(
+    mode: AuthMode,
     headers: HeaderMap,
     body: Value,
     expected_command: &str,
@@ -527,7 +541,7 @@ async fn run_prepared_deployment_action(
         .into_response();
     }
 
-    if let Err(e) = ensure_access(&headers, &payload.project_id).await {
+    if let Err(e) = ensure_access(mode, &headers, &payload.project_id).await {
         return e.into_response();
     }
 
