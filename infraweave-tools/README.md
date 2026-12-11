@@ -65,10 +65,10 @@ async fn main() -> anyhow::Result<()> {
 
 ## Running against a local API
 
-Start the in-tree scaffold (DynamoDB Local + MinIO + LocalStack via Docker, JWT auth disabled) - see [`internal-api/README.md`](../internal-api/README.md):
+Start `internal-api-local` with its floci container (Docker required, JWT auth disabled) from the workspace root - see [`internal-api/README.md`](../internal-api/README.md):
 
 ```bash
-PORT=9090 cargo run -p internal-api --features local --bin internal-api-scaffold
+LOCAL_INFRA=1 PORT=9090 cargo run -p internal-api-local
 ```
 
-Then point `ApiClient::new` at `http://127.0.0.1:9090` with any token (the scaffold sets `INFRAWEAVE_SKIP_AUTH=true`).
+Then point `ApiClient::new` at `http://127.0.0.1:9090` with any token (`internal-api-local` doesn't check it).

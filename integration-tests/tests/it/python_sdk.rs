@@ -127,7 +127,7 @@ mod python_sdk_tests {
         // Starts floci, bootstraps tables/buckets, seeds the provider + module,
         // and sets CLOUD_PROVIDER / AWS creds / endpoints in our env. Held until
         // the end of the test; dropping it removes the backend container.
-        let infra = internal_api::local_setup::start_local_infrastructure()
+        let infra = internal_api_local::local_setup::start_local_infrastructure()
             .await
             .expect("Failed to start local infrastructure");
 
@@ -142,7 +142,7 @@ mod python_sdk_tests {
             .expect("floci bridge ip");
         let floci_endpoint = format!(
             "http://{floci_ip}:{}",
-            internal_api::local_setup::FLOCI_PORT
+            internal_api_local::local_setup::FLOCI_PORT
         );
 
         // The container doesn't inherit our env, so forward the vars

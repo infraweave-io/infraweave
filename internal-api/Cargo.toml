@@ -6,14 +6,16 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["aws"]
+# Additive: which cloud a binary uses is chosen in its `main` (see
+# src/runtime.rs), so every binary can be built in one `cargo build`. The local
+# development server is its own package, internal-api-local.
+default = ["aws", "azure"]
 aws = ["lambda_runtime", "subtle"]
 azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_storage_blob"]
-local = ["dep:testcontainers"]
 swagger = ["dep:utoipa", "dep:utoipa-swagger-ui"]
 
 [dependencies]
-testcontainers = { workspace = true, optional = true }
+rustls = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 serde_json = { workspace = true }
@@ -36,7 +38,8 @@ base64 = { workspace = true }
 uuid = { workspace = true }
 axum = { workspace = true }
 regorus = "0.4.0"
-tower = "0.4"
+# `util` for `ServiceExt::oneshot` (main_aws_unified and the router tests).
+tower = { version = "0.4", features = ["util"] }
 tower-http = { workspace = true, features = ["trace", "cors", "compression-gzip"] }
 urlencoding = { workspace = true }
 
@@ -71,12 +74,3 @@ required-features = ["aws"]
 name = "internal-api-azure-unified"
 path = "src/main_azure_unified.rs"
 required-features = ["azure"]
-
-[[bin]]
-name = "internal-api-local"
-path = "src/main_local_http.rs"
-
-[[bin]]
-name = "internal-api-scaffold"
-path = "src/main.rs"
-required-features = ["local"]

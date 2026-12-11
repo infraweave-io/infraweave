@@ -1,0 +1,37 @@
+[package]
+name = "internal-api-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The local development server. A package of its own so the deployed
+# internal-api binaries never link its auth bypass or the container tooling.
+
+[features]
+default = ["aws", "azure"]
+aws = ["internal-api/aws"]
+azure = ["internal-api/azure"]
+swagger = ["internal-api/swagger"]
+
+[dependencies]
+internal-api = { path = "../internal-api", default-features = false }
+env_common = { path = "../env_common", features = ["otel"] }
+env_aws_direct = { path = "../env_aws_direct" }
+testcontainers = { workspace = true }
+anyhow = { workspace = true }
+axum = { workspace = true }
+env_logger = "0.11"
+log = { workspace = true }
+rustls = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+tower-http = { workspace = true, features = ["trace"] }
+
+[lib]
+name = "internal_api_local"
+path = "src/lib.rs"
+
+[[bin]]
+name = "internal-api-local"
+path = "src/main.rs"

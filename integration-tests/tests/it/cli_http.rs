@@ -9,7 +9,7 @@
 #[allow(deprecated)] // set_var: safe because nextest runs each test in its own process.
 mod cli_http_tests {
     use env_common::interface::initialize_project_id_and_region;
-    use internal_api::local_setup::LocalInfra;
+    use internal_api_local::local_setup::LocalInfra;
     use pretty_assertions::assert_eq;
 
     /// Local infra + HTTP server for one test. Dropping it removes the floci
@@ -26,13 +26,13 @@ mod cli_http_tests {
             .expect("integration-tests must be inside workspace");
         std::env::set_current_dir(workspace_root).expect("Failed to set CWD to workspace root");
 
-        let infra = internal_api::local_setup::start_local_infrastructure()
+        let infra = internal_api_local::local_setup::start_local_infrastructure()
             .await
             .expect("Failed to start local infrastructure");
 
         initialize_project_id_and_region().await;
 
-        let port = internal_api::local_setup::start_test_server();
+        let port = internal_api_local::local_setup::start_test_server();
 
         std::env::set_var(
             "INFRAWEAVE_API_ENDPOINT",

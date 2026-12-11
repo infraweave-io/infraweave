@@ -1,3 +1,6 @@
+#[macro_use]
+pub mod runtime;
+
 mod api_common;
 pub mod auth_handler;
 #[cfg(feature = "aws")]
@@ -11,10 +14,8 @@ pub mod handlers;
 mod http_authz;
 mod http_response;
 pub mod http_router;
-#[cfg(feature = "local")]
-pub mod local_setup;
 mod publish_auth;
 mod publish_routes;
-mod queries;
 
 pub use common::CloudRuntime;
+pub use runtime::{missing_user, AuthMode, AuthRejection, MissingUserPolicy, Strict};
