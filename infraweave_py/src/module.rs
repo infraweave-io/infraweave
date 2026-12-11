@@ -48,7 +48,7 @@ impl Module {
     /// * `track` - The release track (e.g., "stable", "beta").
     ///
     /// # Errors
-    /// Panics if the project ID/region initialization fails or if the
+    /// Raises `ValueError` if the project ID/region initialization fails or if the
     /// module version cannot be found.
     ///
     #[new]
@@ -77,6 +77,32 @@ impl Module {
         &self.track
     }
 
+    /// Gets the list of variable names accepted by this module version.
+    ///
+    /// Returns a list of snake_case variable names that can be passed
+    /// to `Deployment.set_variables()` for this specific module version.
+    /// Includes both module-level variables and provider-injected variables.
+    ///
+    /// # Example
+    /// ```python
+    /// module = S3Bucket.get_latest_version(track="stable")
+    /// print(module.variable_names)  # ["bucket_name", "enable_acl", "tags", ...]
+    /// ```
+    #[getter]
+    pub fn variable_names(&self) -> Vec<String> {
+        self.module
+            .tf_variables
+            .iter()
+            .chain(
+                self.module
+                    .tf_providers
+                    .iter()
+                    .flat_map(|p| p.tf_variables.iter()),
+            )
+            .map(|v| v.name.clone())
+            .collect()
+    }
+
     /// Gets the latest version of this module for a given track.
     ///
     /// Fetches the most recent version of the module from the
@@ -90,8 +116,8 @@ impl Module {
     /// A new `Module` instance with the latest version for the specified track.
     ///
     /// # Errors
-    /// Panics if the module is not found or if there's an error communicating
-    /// with the cloud provider.
+    /// Raises `ValueError` if the module is not found, or `RuntimeError` if there's
+    /// an error communicating with the cloud provider.
     ///
     /// # Example
     /// ```python
@@ -139,7 +165,7 @@ impl Module {
     ///
     /// - Initializes the project ID and region from environment.
     /// - Creates a `GenericCloudHandler` to query the module version.
-    /// - Panics if the requested version is not found or on API errors.
+    /// - Returns an error if the requested version is not found or on API errors.
     async fn async_initialize(name: &str, version: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
@@ -152,11 +178,17 @@ impl Module {
             Ok(resp) => match resp {
                 Some(module) => module,
                 None => {
-                    panic!("Version {} of module {} not found", version, name);
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "Version {} of module {} not found",
+                        version, name
+                    )));
                 }
             },
             Err(e) => {
-                panic!("Error trying to get module {}", e);
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                    "Error trying to get module: {}",
+                    e
+                )));
             }
         };
 
@@ -172,7 +204,7 @@ impl Module {
     ///
     /// - Initializes the project ID and region from environment.
     /// - Creates a `GenericCloudHandler` to query the latest module version.
-    /// - Panics if the module is not found or on API errors.
+    /// - Returns an error if the module is not found or on API errors.
     async fn async_get_latest(name: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
@@ -186,11 +218,17 @@ impl Module {
             Ok(resp) => match resp {
                 Some(module) => module,
                 None => {
-                    panic!("No version of module {} found in track {}", name, track);
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "No version of module {} found in track {}",
+                        name, track
+                    )));
                 }
             },
             Err(e) => {
-                panic!("Error trying to get latest module version: {}", e);
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                    "Error trying to get latest module version: {}",
+                    e
+                )));
             }
         };
 

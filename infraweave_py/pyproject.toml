@@ -22,6 +22,7 @@ packages = ["infraweave"]
 
 [tool.maturin]
 features = ["with_py"]
+python-source = "."
 
 [project.urls]
 Homepage = "https://preview.infraweave.io"

@@ -21,6 +21,18 @@ pub enum ResourceAction {
     NoOp,
 }
 
+impl std::fmt::Display for ResourceAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ResourceAction::Create => write!(f, "create"),
+            ResourceAction::Update => write!(f, "update"),
+            ResourceAction::Delete => write!(f, "delete"),
+            ResourceAction::Replace => write!(f, "replace"),
+            ResourceAction::NoOp => write!(f, "no-op"),
+        }
+    }
+}
+
 /// Represents changes in resource dependencies
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DependencyChange {
