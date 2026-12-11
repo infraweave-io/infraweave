@@ -38,31 +38,36 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 #### How it works in integration tests
 
-Integration tests start several container images (floci, floci-az, the Azure Functions host, k3s, Jaeger, OpenTofu, syft). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
+Integration tests start several container images (floci, floci-az, the Azure Functions host, k3s, Jaeger, OpenTofu, syft, the testcontainers ryuk reaper). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
 
 - **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. In `.github/workflows/test.yml`, the integration-test job sets it to `ghcr.io/${{ github.repository }}` so forks automatically target their own GHCR namespace. For local runs, export the same shape if you want mirrored pulls.
 - **Code:** `integration-tests/src/scaffold.rs` defines a helper `get_image_name(original_image, tag)`.
   - If `DOCKER_IMAGE_MIRROR` is unset or empty, it returns `(original_image, tag)` unchanged (upstream image references).
   - If it is set, it matches `original_image` against a fixed list of upstream names (for example `floci/floci`, `rancher/k3s`) and maps each to a **short mirror basename** (for example `floci`, `k3s`). That basename must match the image part of the `to` field in `.github/vars/default.image_mirror.json` (e.g. `to: "floci:2.5.0"` → basename `floci`). It then returns `(format!("{prefix}/{basename}"), tag)`.
   - Any upstream image **not** handled in that `match` is left as the original reference even when the prefix is set, so new services need an explicit mapping in code.
-- **OpenTofu:** module/stack publishes run `ghcr.io/opentofu/opentofu:1` for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `ghcr.io/${{ github.repository }}/opentofu:1`.
+- **OpenTofu:** module/stack publishes run the OpenTofu image for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `ghcr.io/${{ github.repository }}/opentofu:<version>`, with the version read from `.tofu-version` (see **OpenTofu version** below).
 - **syft:** module/stack builds with `--generate-sbom` run `anchore/syft:v1.44.0` to produce the providers SBOM (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_SYFT_IMAGE`. The mirror holds it as `syft:v1.44.0`.
 - **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu and syft images, and the Azure Functions base image that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `test.yml` logs in to GHCR before the tests, so private GHCR packages work as long as the repository has read access to them.
 
 #### Populate the mirror
 
-**Mirror Docker Images to GHCR** (`image_mirror.yml`) is a standalone workflow you run manually (`workflow_dispatch`). It pulls each `from` image in the matrix, retags it as `ghcr.io/<repository>/<to>`, and pushes to GHCR, so images are cached under your repo and pulls in CI hit GHCR instead of Docker Hub (or other upstream registries).
+**Mirror Docker Images to GHCR** (`image_mirror.yml`) is a standalone workflow you run manually (`workflow_dispatch`). It copies each `from` image (amd64 + arm64) to `ghcr.io/<repository>/<to>`, so images are cached under your repo and pulls in CI hit GHCR instead of Docker Hub (or other upstream registries).
 
-- **Matrix:** `.github/scripts/image_mirror_setup-matrix.sh` always loads `.github/vars/default.image_mirror.json`. If the GitHub Actions repository variable **`DOCKER_IMAGE_MIRROR`** is set, it must be a **JSON array** of `{ "from", "to" }` objects; those entries are **merged** with the default, and any row with the same `from` as a default entry **replaces** that default (see the script’s `jq` merge).
+- **Inputs:** `from` and `to` (optional). Set both to mirror just that one image, e.g. to add a new image or retry one that failed. Leave both empty to mirror the full list. Setting only one is an error.
+- **List:** `.github/scripts/image_mirror_list.sh` builds the list when no inputs are given:
+  - `.github/vars/default.image_mirror.json`;
+  - the OpenTofu image `ghcr.io/opentofu/opentofu:<version>` → `opentofu:<version>`, with the version read from `.tofu-version` in the repo root;
+  - the GitHub Actions repository variable **`DOCKER_IMAGE_MIRROR`**, if set: a **JSON array** of `{ "from", "to" }` objects **merged** on top, where a row with the same `from` **replaces** the earlier one (see the script’s `jq` merge).
+- **Copy:** `.github/scripts/image_mirror_copy.sh` copies the images **one at a time** in a single job (running them in parallel caused failures). It continues past a failed image, writes a ✅/❌ table to the job summary, and fails the job if any image failed.
 - **Docker Hub (optional):** Set secrets **`DOCKERHUB_USERNAME`** and **`DOCKERHUB_TOKEN`** if you want authenticated pulls and higher rate limits; the workflow logs in to Docker Hub only when `DOCKERHUB_USERNAME` is non-empty.
 
-Run this workflow after changing the matrix (or periodically) so GHCR contains the tags your tests resolve to.
+Run this workflow after changing the list or `.tofu-version` (or periodically) so GHCR contains the tags your tests resolve to.
 
 #### Adding a new image
 
 ##### Fork or private use only
 
-- Extend the mirror matrix via the repository variable **`DOCKER_IMAGE_MIRROR`** (JSON array merged as above), or edit `.github/vars/default.image_mirror.json` on your fork if you prefer not to use the variable.
+- Extend the mirror list via the repository variable **`DOCKER_IMAGE_MIRROR`** (JSON array merged as above), or edit `.github/vars/default.image_mirror.json` on your fork if you prefer not to use the variable.
 - Add a **new arm** to the `match` in `get_image_name` in `integration-tests/src/scaffold.rs` so the upstream `original_image` maps to the same short name as the `to` field’s image component. Without that change, tests keep pulling the upstream image even when the mirror job pushes to GHCR.
 - Ensure GHCR packages are visible to the workflows or actors that pull them (package permissions), then run **Mirror Docker Images to GHCR** and run integration tests with `DOCKER_IMAGE_MIRROR` pointing at your `ghcr.io/owner/repo` prefix.
 
@@ -107,7 +112,8 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
-| **image_mirror_setup-matrix.sh** | Builds image-mirror matrix from default + JSON in `DOCKER_IMAGE_MIRROR`. |
+| **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
+| **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
 Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`).
 
@@ -117,7 +123,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
   - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
-  - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_setup-matrix.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, not from this var.
+  - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
 - **Default JSON configs** under `.github/vars/`:
@@ -125,6 +131,14 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
 Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).
+
+### OpenTofu version
+
+`.tofu-version` in the repo root is the single source for the OpenTofu version. To upgrade, change it and run **Mirror Docker Images to GHCR** so the mirror has the new `opentofu:<version>` tag before CI needs it. It is read by:
+
+- `test.yml` – `setup-opentofu` in the unit-test and integration-test jobs, and the `INFRAWEAVE_TF_IMAGE` tag.
+- `docker.yml` and `build_image.sh` – passed as `TOFU_VERSION` to `terraform_runner/bake.hcl`, which sets the build arg of `terraform_runner/Dockerfile.tofu.alpine` (the build fails if it is empty).
+- `image_mirror_list.sh` – mirrors `ghcr.io/opentofu/opentofu:<version>`.
 
 ### Integration-test shards
 
