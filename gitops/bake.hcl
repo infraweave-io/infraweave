@@ -4,9 +4,24 @@ variable "PLATFORMS" {
   default = "linux/arm64"
 }
 
+# GHCR mirror to pull base images from, e.g. ghcr.io/infraweave-io/infraweave.
+# Empty: use the Dockerfile defaults (upstream registries). Pull only: images
+# built here are still tagged and pushed under REGISTRY.
+variable "IMAGE_MIRROR" {
+  default = ""
+}
+
+function "mirrored" {
+  params = [image]
+  result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
+}
+
 target "gitops-generic-common" {
   context = "."
   dockerfile = "gitops/Dockerfile.generic.debian"
+  args = {
+    DISTROLESS_IMAGE = mirrored("cc-debian12:latest")
+  }
 }
 
 target "gitops-generic-multiarch" {
@@ -40,6 +55,9 @@ group "gitops-generic" {
 target "gitops-aws-common" {
   context = "."
   dockerfile = "gitops/Dockerfile.lambda.debian"
+  args = {
+    DISTROLESS_IMAGE = mirrored("cc-debian12:latest")
+  }
 }
 
 target "gitops-aws-multiarch" {

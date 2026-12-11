@@ -1,4 +1,5 @@
-FROM alpine:3.20 AS tofu
+ARG ALPINE_IMAGE=alpine:3.20
+FROM ${ALPINE_IMAGE} AS tofu
 ARG TARGETARCH
 
 # Set from .tofu-version by build_image.sh / docker.yml (through bake.hcl).

@@ -1,5 +1,10 @@
 name: Mirror Docker Images to GHCR
 
+# Copies images into ghcr.io/<this repository>. CI pulls from the public upstream
+# mirror (ghcr.io/infraweave-io/infraweave) by default; a fork that wants its own
+# mirror runs this workflow and then sets the repository variable
+# IMAGE_MIRROR_REPOSITORY=<owner>/<repo> (lowercase).
+
 on:
   workflow_dispatch:
     inputs:
