@@ -1608,6 +1608,36 @@ mod tests {
         assert_eq!(result["Count"], 1);
     }
 
+    /// A row that names no project cannot be matched to a grant, so a scoped caller
+    /// must never see it, whatever else it holds.
+    #[tokio::test]
+    async fn token_scoped_lists_drop_rows_without_a_project() {
+        let db = StaticDb::new(vec![
+            serde_json::json!({ "deployment_id": "kept", "project_id": "111111111111" }),
+            serde_json::json!({ "deployment_id": "no-project" }),
+            serde_json::json!({ "deployment_id": "null-project", "project_id": null }),
+            serde_json::json!({ "deployment_id": "empty-project", "project_id": "" }),
+        ]);
+        let payload = serde_json::json!({
+            "region": "us-west-2",
+            "user_id": "someone",
+            "allowed_projects": ["111111111111"]
+        });
+
+        let result = get_fleet_deployments_impl(
+            &db,
+            &payload,
+            |region, _| serde_json::json!({ "region": region }),
+        )
+        .await
+        .unwrap();
+
+        let items = result["Items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0]["deployment_id"], "kept");
+        assert_eq!(result["Count"], 1);
+    }
+
     /// Serves `pages` DynamoDB pages of one row each, chaining them by LastEvaluatedKey.
     struct PagedDb {
         pages: usize,

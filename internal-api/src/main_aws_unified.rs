@@ -154,6 +154,7 @@ async fn unified_handler(event: LambdaEvent<Value>) -> Result<Value, Error> {
             // The origin secret has been checked; keep it out of handlers and logs.
             if key.eq_ignore_ascii_case("x-auth-user")
                 || key.eq_ignore_ascii_case("x-infraweave-verified-claims")
+                || key.eq_ignore_ascii_case("x-allowed-projects")
                 || key.eq_ignore_ascii_case(ORIGIN_VERIFY_HEADER)
             {
                 continue;
