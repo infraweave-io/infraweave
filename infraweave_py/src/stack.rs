@@ -48,7 +48,7 @@ impl Stack {
     /// * `track` - The release track (e.g., "stable", "beta").
     ///
     /// # Errors
-    /// Panics if the project ID/region initialization fails or if the
+    /// Raises `ValueError` if the project ID/region initialization fails or if the
     /// stack version cannot be found.
     #[new]
     fn new(name: &str, version: &str, track: &str) -> PyResult<Self> {
@@ -76,6 +76,32 @@ impl Stack {
         &self.track
     }
 
+    /// Gets the list of variable names accepted by this stack version.
+    ///
+    /// Returns a list of snake_case variable names that can be passed
+    /// to `Deployment.set_variables()` for this specific stack version.
+    /// Includes both stack-level variables and provider-injected variables.
+    ///
+    /// # Example
+    /// ```python
+    /// stack = WebsiteRunner.get_latest_version(track="stable")
+    /// print(stack.variable_names)  # ["domain_name", "instance_type", ...]
+    /// ```
+    #[getter]
+    pub fn variable_names(&self) -> Vec<String> {
+        self.module
+            .tf_variables
+            .iter()
+            .chain(
+                self.module
+                    .tf_providers
+                    .iter()
+                    .flat_map(|p| p.tf_variables.iter()),
+            )
+            .map(|v| v.name.clone())
+            .collect()
+    }
+
     /// Gets the latest version of this stack for a given track.
     ///
     /// Fetches the most recent version of the stack from the
@@ -89,8 +115,8 @@ impl Stack {
     /// A new `Stack` instance with the latest version for the specified track.
     ///
     /// # Errors
-    /// Panics if the stack is not found or if there's an error communicating
-    /// with the cloud provider.
+    /// Raises `ValueError` if the stack is not found, or `RuntimeError` if there's
+    /// an error communicating with the cloud provider.
     ///
     /// # Example
     /// ```python
@@ -138,7 +164,7 @@ impl Stack {
     ///
     /// - Initializes the project ID and region from environment.
     /// - Creates a `GenericCloudHandler` to query the stack version.
-    /// - Panics if the requested version is not found or on API errors.
+    /// - Returns an error if the requested version is not found or on API errors.
     async fn async_initialize(name: &str, version: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
@@ -151,11 +177,17 @@ impl Stack {
             Ok(resp) => match resp {
                 Some(stack) => stack,
                 None => {
-                    panic!("Version {} of stack {} not found", version, name);
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "Version {} of stack {} not found",
+                        version, name
+                    )));
                 }
             },
             Err(e) => {
-                panic!("Error trying to get stack {}", e);
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                    "Error trying to get stack: {}",
+                    e
+                )));
             }
         };
 
@@ -171,7 +203,7 @@ impl Stack {
     ///
     /// - Initializes the project ID and region from environment.
     /// - Creates a `GenericCloudHandler` to query the latest stack version.
-    /// - Panics if the stack is not found or on API errors.
+    /// - Returns an error if the stack is not found or on API errors.
     async fn async_get_latest(name: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
@@ -185,11 +217,17 @@ impl Stack {
             Ok(resp) => match resp {
                 Some(stack) => stack,
                 None => {
-                    panic!("No version of stack {} found in track {}", name, track);
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "No version of stack {} found in track {}",
+                        name, track
+                    )));
                 }
             },
             Err(e) => {
-                panic!("Error trying to get latest stack version: {}", e);
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                    "Error trying to get latest stack version: {}",
+                    e
+                )));
             }
         };
 

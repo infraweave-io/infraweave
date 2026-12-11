@@ -19,15 +19,21 @@ SEED_VERSION = "1.0.0"
 SEED_TRACK = "stable"
 
 # Always-present base classes; anything else exposed as a class is a generated
-# per-module/stack wrapper.
-_BASE_CLASSES = {"Module", "Stack", "Deployment", "PlanResult", "DeploymentResult"}
+# per-module/stack wrapper (or one of the framework classes below).
+_BASE_CLASSES = {"Module", "Stack", "Deployment", "CommandResult"}
+
+# Pure-Python helpers exported by the package, not generated wrappers.
+_FRAMEWORK_CLASSES = {"TestManager"}
 
 
 def _dynamic_module_classes():
     return {
         name: obj
         for name, obj in vars(infraweave).items()
-        if isinstance(obj, type) and name not in _BASE_CLASSES and not name.startswith("_")
+        if isinstance(obj, type)
+        and name not in _BASE_CLASSES
+        and name not in _FRAMEWORK_CLASSES
+        and not name.startswith("_")
     }
 
 
@@ -57,8 +63,8 @@ def test_instantiate_dynamic_module_class():
 
 def test_unknown_version_raises():
     """An unknown module surfaces an error rather than succeeding."""
-    # The SDK panics here; pyo3 maps that to PanicException, which subclasses
-    # BaseException (not Exception), so don't narrow this to Exception.
+    # The SDK raises ValueError when the module is not found, or RuntimeError
+    # when the backend call fails (it no longer panics).
     with pytest.raises(BaseException):
         infraweave.Module.get_latest_version_by_name("definitely-not-a-real-module", SEED_TRACK)
 

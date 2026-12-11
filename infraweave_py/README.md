@@ -24,3 +24,30 @@ starts and seeds the backend, then runs a toolchain image
 [tests/](tests/) via pytest. The test container reaches the backend over the
 Docker bridge IP, and cargo's registry/`target` dirs are cached in named
 volumes across runs.
+
+## Module Testing
+
+For integration tests, use `TestManager` - it handles deployment lifecycle, upgrade testing, and cleanup automatically:
+
+```python
+from infraweave import TestManager, S3Bucket, VPCLookUp
+
+class S3BucketTest(TestManager):
+    subject_module = S3Bucket
+    region = "us-west-2"
+
+    def setup_dependencies(self):
+        self.vpc = self.dependency(VPCLookUp, vpc_name="my-vpc")
+
+    def setup_subject(self):
+        self.bucket = self.subject(bucket_name=f"test-{self.run_id}")
+
+    def test_bucket_exists(self):
+        # Auto-discovered test methods
+        pass
+
+if __name__ == "__main__":
+    S3BucketTest().run()
+```
+
+See the [Testing Guide](docs/testing.md) for full documentation.

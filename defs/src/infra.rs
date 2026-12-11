@@ -49,7 +49,7 @@ const ALLOWED_FLAG_PREFIXES: &[&str] = &[
 ];
 
 pub fn is_allowed_flag(flag: &str) -> bool {
-    ALLOWED_EXACT_FLAGS.iter().any(|f| flag == *f)
+    ALLOWED_EXACT_FLAGS.contains(&flag)
         || ALLOWED_FLAG_PREFIXES
             .iter()
             .any(|prefix| flag.starts_with(prefix))

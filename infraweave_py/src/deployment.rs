@@ -1,69 +1,50 @@
 use crate::{module::Module, stack::Stack, utils::get_variable_mapping};
-use core::panic;
+use anyhow::Result;
 use env_common::{
     interface::GenericCloudHandler,
     logic::{destroy_infra, is_deployment_in_progress, is_deployment_plan_in_progress, run_claim},
 };
-use env_defs::CloudProvider;
+use env_defs::{CloudProvider, InfraChangeRecord, ResourceAction};
 use env_defs::{
-    DeploymentManifest, DeploymentMetadata, DeploymentResp, DeploymentSpec, ExtraData, ModuleResp,
+    DeploymentManifest, DeploymentMetadata, DeploymentResp, DeploymentSpec, DeploymentStatus,
+    ExtraData, ModuleResp,
 };
 use log::info;
 use pyo3::Bound;
 use pyo3::{create_exception, exceptions::PyException, prelude::*, types::PyDict};
 use serde_json::Value;
+use std::io::{self, Write};
 use std::{thread, time::Duration};
 use tokio::runtime::Runtime;
+
+/// Prints a message and immediately flushes stdout to ensure chronological output.
+/// This is important when mixing println! with error output or Python prints.
+macro_rules! flush_println {
+    () => {
+        println!();
+        let _ = io::stdout().flush();
+    };
+    ($($arg:tt)*) => {
+        println!($($arg)*);
+        let _ = io::stdout().flush();
+    };
+}
+
+/// Prints to stderr and flushes to ensure chronological output with stdout.
+macro_rules! flush_eprintln {
+    ($($arg:tt)*) => {
+        eprintln!($($arg)*);
+        let _ = io::stderr().flush();
+    };
+}
 
 // Define a Python exception for deployment failures
 create_exception!(infraweave, DeploymentFailure, PyException);
 
-#[derive(Clone)]
-struct ResultBase {
-    job_id: String,
-    environment_id: String,
-    deployment_id: String,
-    region: String,
-}
-
-impl ResultBase {
-    fn fetch_output(&self, command: &str) -> PyResult<String> {
-        let rt = Runtime::new().unwrap();
-        let handler = rt.block_on(GenericCloudHandler::region(&self.region));
-
-        let change_record = rt.block_on(handler.get_change_record(
-            &self.environment_id,
-            &self.deployment_id,
-            &self.job_id,
-            command,
-        ));
-
-        match change_record {
-            Ok(record) => Ok(record.plan_std_output),
-            Err(e) => Err(PyException::new_err(format!(
-                "Failed to fetch output: {}",
-                e
-            ))),
-        }
-    }
-
-    fn get_environment_id(&self) -> &str {
-        &self.environment_id
-    }
-
-    fn get_deployment_id(&self) -> &str {
-        &self.deployment_id
-    }
-
-    fn get_region(&self) -> &str {
-        &self.region
-    }
-}
-
-/// Represents the result of a plan operation.
+/// Represents the result of a plan or apply operation.
 ///
-/// PlanResult provides methods to analyze the planned infrastructure changes
-/// before actually applying them.
+/// CommandResult provides methods to fetch the output of the operation
+/// and analyze planned infrastructure changes before actually applying them.
 ///
 /// # Example
 ///
@@ -74,6 +55,13 @@ impl ResultBase {
 /// bucket1 = Deployment(name="bucket1", namespace="playground", module=bucket_module, region="us-west-2")
 ///
 /// bucket1.set_variables(bucket_name="my-bucket12347ydfs3", enable_acl=False)
+///
+/// # Apply example
+/// result = bucket1.apply()
+/// print(f"Job ID: {result.job_id}")
+/// print(f"Apply output: {result.get_output()}")
+///
+/// # Plan example
 /// plan_result = bucket1.plan()
 /// print(f"Job ID: {plan_result.job_id}")
 /// print(f"Plan output: {plan_result.get_output()}")
@@ -85,186 +73,118 @@ impl ResultBase {
 ///         print(f"  - {action}: {address}")
 ///     # Decide whether to proceed with apply
 /// ```
+
 #[pyclass(module = "infraweave", skip_from_py_object)]
 #[derive(Clone)]
-pub struct PlanResult {
+pub struct CommandResult {
     #[pyo3(get)]
-    pub job_id: String,
-    base: ResultBase,
-}
-
-#[pymethods]
-impl PlanResult {
-    fn __repr__(&self) -> String {
-        format!("PlanResult(job_id='{}')", self.job_id)
-    }
-
-    /// Gets the plan output from Terraform.
-    ///
-    /// Returns the full text output from the `terraform plan` command,
-    /// which includes details about what changes will be made.
-    ///
-    /// # Returns
-    ///
-    /// str: The plan output text.
-    ///
-    /// # Example
-    ///
-    /// ```python
-    /// plan_result = deployment.plan()
-    /// output = plan_result.get_output()
-    /// print(output)
-    /// ```
-    fn get_output(&self) -> PyResult<String> {
-        self.base.fetch_output("PLAN")
-    }
-
-    /// Checks if the plan contains any destructive changes.
-    ///
-    /// Returns True if the plan will delete or replace (recreate) any resources,
-    /// False otherwise.
-    ///
-    /// # Returns
-    ///
-    /// bool: True if destructive changes are present, False otherwise.
-    ///
-    /// # Example
-    ///
-    /// ```python
-    /// plan_result = deployment.plan()
-    /// if plan_result.has_destructive_changes():
-    ///     print("Warning: This plan contains destructive changes!")
-    /// ```
-    fn has_destructive_changes(&self) -> PyResult<bool> {
-        Ok(!self.get_destructive_changes()?.is_empty())
-    }
-
-    /// Gets detailed information about resources that will be destroyed or replaced.
-    ///
-    /// Returns a list of tuples containing (resource_address, action) for each
-    /// resource that will be deleted or replaced in the plan.
-    ///
-    /// # Returns
-    ///
-    /// list[tuple[str, str]]: A list of tuples where each tuple contains:
-    ///     - resource_address (str): The Terraform resource address (e.g., "aws_s3_bucket.example")
-    ///     - action (str): Either "delete" or "replace"
-    ///
-    /// # Example
-    ///
-    /// ```python
-    /// plan_result = deployment.plan()
-    /// destructive = plan_result.get_destructive_changes()
-    /// for address, action in destructive:
-    ///     print(f"{action}: {address}")
-    /// # Output might be:
-    /// # delete: aws_s3_bucket.old
-    /// # replace: aws_instance.web
-    /// ```
-    fn get_destructive_changes(&self) -> PyResult<Vec<(String, String)>> {
-        let rt = Runtime::new().unwrap();
-        let handler = rt.block_on(GenericCloudHandler::region(self.base.get_region()));
-
-        let terraform_json = match rt.block_on(handler.get_change_record_json(
-            self.base.get_environment_id(),
-            self.base.get_deployment_id(),
-            &self.job_id,
-            "PLAN",
-        )) {
-            Ok(json) => json,
-            Err(e) => {
-                eprintln!("Warning: Could not fetch change record JSON: {}", e);
-                return Ok(Vec::new());
-            }
-        };
-
-        let changes = env_utils::plan_get_destructive_changes(&terraform_json);
-        Ok(changes.into_iter().map(|c| (c.address, c.action)).collect())
-    }
-
-    #[getter]
-    fn environment_id(&self) -> &str {
-        self.base.get_environment_id()
-    }
-
-    #[getter]
-    fn deployment_id(&self) -> &str {
-        self.base.get_deployment_id()
-    }
-
-    #[getter]
-    fn region(&self) -> &str {
-        self.base.get_region()
-    }
-}
-
-/// Represents the result of an apply or destroy operation.
-///
-/// DeploymentResult provides methods to fetch the output of the deployment operation.
-///
-/// # Example
-///
-/// ```python
-/// from infraweave import Deployment, S3Bucket
-///
-/// bucket_module = S3Bucket(version='0.0.11-dev', track="dev")
-/// bucket1 = Deployment(name="bucket1", namespace="playground", module=bucket_module, region="us-west-2")
-///
-/// bucket1.set_variables(bucket_name="my-bucket12347ydfs3", enable_acl=False)
-/// result = bucket1.apply()
-/// print(f"Job ID: {result.job_id}")
-/// print(f"Apply output: {result.get_output()}")
-/// ```
-#[pyclass(module = "infraweave", skip_from_py_object)]
-#[derive(Clone)]
-pub struct DeploymentResult {
+    job_id: String,
     #[pyo3(get)]
-    pub job_id: String,
+    environment_id: String,
+    #[pyo3(get)]
+    deployment_id: String,
+    #[pyo3(get)]
     command: String,
-    base: ResultBase,
+    #[pyo3(get)]
+    region: String,
+    infra_change_record: Option<InfraChangeRecord>,
 }
 
 #[pymethods]
-impl DeploymentResult {
+impl CommandResult {
     fn __repr__(&self) -> String {
         format!(
-            "DeploymentResult(job_id='{}', command='{}')",
+            "CommandResult(job_id='{}', command='{}')",
             self.job_id, self.command
         )
     }
 
-    /// Gets the output from the apply or destroy operation.
-    ///
-    /// Returns the full text output from the Terraform command that was executed.
-    ///
-    /// # Returns
-    ///
-    /// str: The command output text.
-    ///
-    /// # Example
-    ///
-    /// ```python
-    /// result = deployment.apply()
-    /// output = result.get_output()
-    /// print(output)
-    /// ```
-    fn get_output(&self) -> PyResult<String> {
-        self.base.fetch_output(&self.command.to_uppercase())
+    fn get_output(&mut self) -> PyResult<String> {
+        match self.fetch_change_record() {
+            Ok(record) => Ok(record.plan_std_output),
+            Err(e) => Err(PyException::new_err(format!(
+                "Failed to fetch output: {}",
+                e
+            ))),
+        }
     }
 
-    #[getter]
-    fn environment_id(&self) -> &str {
-        self.base.get_environment_id()
+    fn get_changes(&mut self) -> PyResult<String> {
+        match self.fetch_change_record() {
+            Ok(record) => match serde_json::to_string_pretty(&record.resource_changes) {
+                Ok(as_string) => Ok(as_string),
+                Err(e) => Err(PyException::new_err(format!(
+                    "Failed to serialize changes: {}",
+                    e
+                ))),
+            },
+            Err(e) => Err(PyException::new_err(format!(
+                "Failed to fetch changes: {}",
+                e
+            ))),
+        }
     }
 
-    #[getter]
-    fn deployment_id(&self) -> &str {
-        self.base.get_deployment_id()
+    fn has_destructive_changes(&mut self) -> PyResult<bool> {
+        match self.fetch_change_record() {
+            Ok(record) => Ok(record.resource_changes.iter().any(|change| {
+                matches!(
+                    change.action.clone(),
+                    ResourceAction::Delete | ResourceAction::Replace
+                )
+            })),
+            Err(e) => Err(PyException::new_err(format!(
+                "Failed to fetch changes: {}",
+                e
+            ))),
+        }
     }
 
-    #[getter]
-    fn region(&self) -> &str {
-        self.base.get_region()
+    fn get_destructive_changes(&mut self) -> PyResult<Vec<(String, String)>> {
+        match self.fetch_change_record() {
+            Ok(record) => Ok(record
+                .resource_changes
+                .iter()
+                .filter(|change| {
+                    matches!(
+                        change.action.clone(),
+                        ResourceAction::Delete | ResourceAction::Replace
+                    )
+                })
+                .map(|change| (change.address.clone(), change.action.to_string()))
+                .collect::<Vec<_>>()),
+            Err(e) => Err(PyException::new_err(format!(
+                "Failed to fetch changes: {}",
+                e
+            ))),
+        }
+    }
+}
+
+impl CommandResult {
+    fn fetch_change_record(&mut self) -> Result<InfraChangeRecord> {
+        if let Some(infra_record) = self.infra_change_record.clone() {
+            return Ok(infra_record.clone());
+        }
+        let rt = Runtime::new().unwrap();
+        let handler = rt.block_on(GenericCloudHandler::region(&self.region));
+
+        let change_record = rt.block_on(handler.get_change_record(
+            &self.environment_id,
+            &self.deployment_id,
+            &self.job_id,
+            &self.command.to_uppercase(),
+        ));
+        match change_record {
+            Ok(record) => {
+                self.infra_change_record = Some(record.clone());
+                Ok(record)
+            }
+            Err(e) => {
+                self.infra_change_record = None;
+                Err(e)
+            }
+        }
     }
 }
 
@@ -291,7 +211,7 @@ impl DeploymentResult {
 ///     module=bucket_module,
 ///     region="us-west-2"
 /// )
-
+///
 /// with bucket1:
 ///     bucket1.set_variables(
 ///         bucket_name="my-bucket12347ydfs3",
@@ -301,7 +221,7 @@ impl DeploymentResult {
 ///     print(f"Job ID: {result.job_id}")
 ///     print(f"Changes: {result.changes}")
 ///     # Run some tests here
-
+///
 /// ```
 ///
 #[pyclass(module = "infraweave")]
@@ -341,15 +261,16 @@ impl Deployment {
     ///
     /// Either `module` or `stack` must be provided, but not both.
     #[new]
-    #[pyo3(signature = (name, namespace, region, module=None, stack=None))]
+    #[pyo3(signature = (name, namespace, region, reference="python", module=None, stack=None))]
     fn new(
         name: String,
         namespace: String,
         region: String,
+        reference: &str,
         module: Option<Bound<PyAny>>,
         stack: Option<Bound<PyAny>>,
     ) -> PyResult<Self> {
-        let reference = "python".to_string();
+        let reference = reference.to_string();
 
         match (module, stack) {
             (None, None) => Err(PyException::new_err(
@@ -391,6 +312,14 @@ impl Deployment {
         }
     }
 
+    /// Clears all variables for the deployment.
+    ///
+    /// Resets variables to an empty state. Useful before calling `set_variables`
+    /// when you want to replace all variables instead of merging.
+    fn clear_variables(&mut self) {
+        self.variables = Value::Object(serde_json::Map::new());
+    }
+
     /// Sets variables for the deployment using keyword arguments.
     ///
     /// Converts Python kwargs to JSON, then merges with existing variables.
@@ -423,9 +352,11 @@ impl Deployment {
                 self.variables = new_value;
             }
 
-            println!(
+            flush_println!(
                 "Setting variables for deployment {} in namespace {} to:\n{}",
-                self.name, self.namespace, self.variables
+                self.name,
+                self.namespace,
+                self.variables
             );
         } else {
             return Err(PyException::new_err("No variables provided"));
@@ -511,12 +442,14 @@ impl Deployment {
 
     /// Applies the deployment, creating or updating infrastructure.
     ///
-    /// Returns a DeploymentResult containing the job ID and changes on success,
+    /// Returns a CommandResult containing the job ID and changes on success,
     /// or raises DeploymentFailure on error.
-    fn apply(&mut self) -> PyResult<DeploymentResult> {
-        println!(
+    fn apply(&mut self) -> PyResult<CommandResult> {
+        flush_println!(
             "Applying {} in namespace {} ({})",
-            self.name, self.namespace, self.region
+            self.name,
+            self.namespace,
+            self.region
         );
         let rt = Runtime::new().unwrap();
         let (job_id, status, deployment) = match rt.block_on(run_job("apply", self)) {
@@ -542,26 +475,60 @@ impl Deployment {
         }
         self.last_deployment = deployment;
         self.has_error = false;
-        Ok(DeploymentResult {
+        Ok(CommandResult {
             job_id: job_id.clone(),
+            environment_id: self.namespace.clone(),
+            deployment_id: self.deployment_id.clone(),
             command: "apply".to_string(),
-            base: ResultBase {
-                job_id,
-                environment_id: self.namespace.clone(),
-                deployment_id: self.deployment_id.clone(),
-                region: self.region.clone(),
-            },
+            region: self.region.clone(),
+            infra_change_record: None,
         })
+    }
+
+    /// Syncs the deployment state from the server.
+    ///
+    /// Fetches the current deployment state including outputs and variables
+    /// from an existing deployment. Useful for cleanup operations where you
+    /// need to reference outputs without running apply first.
+    ///
+    /// Returns True if the deployment exists and was synced, False if not found.
+    fn sync(&mut self) -> PyResult<bool> {
+        flush_println!(
+            "Syncing {} in namespace {} ({})",
+            self.name,
+            self.namespace,
+            self.region
+        );
+        let rt = Runtime::new().unwrap();
+        let handler = rt.block_on(GenericCloudHandler::region(&self.region));
+
+        match rt.block_on(handler.get_deployment(&self.deployment_id, &self.namespace, false)) {
+            Ok(Some(deployment)) => {
+                self.last_deployment = Some(deployment);
+                self.has_error = false;
+                Ok(true)
+            }
+            Ok(None) => {
+                flush_println!("  -> Deployment not found");
+                Ok(false)
+            }
+            Err(e) => Err(PyException::new_err(format!(
+                "Failed to sync deployment {}: {}",
+                self.deployment_id, e
+            ))),
+        }
     }
 
     /// Plans the deployment, showing prospective changes without applying.
     ///
-    /// Returns a PlanResult containing the job ID and methods to analyze the plan on success,
+    /// Returns a CommandResult containing the job ID and methods to analyze the plan on success,
     /// or raises DeploymentFailure on error.
-    fn plan(&self) -> PyResult<PlanResult> {
-        println!(
+    fn plan(&self) -> PyResult<CommandResult> {
+        flush_println!(
             "Planning {} in namespace {} ({})",
-            self.name, self.namespace, self.region
+            self.name,
+            self.namespace,
+            self.region
         );
         let rt = Runtime::new().unwrap();
         let (job_id, status, deployment) = match rt.block_on(run_job("plan", self)) {
@@ -583,14 +550,13 @@ impl Deployment {
                     .unwrap_or_else(|| "No error message".to_string())
             )));
         }
-        Ok(PlanResult {
+        Ok(CommandResult {
             job_id: job_id.clone(),
-            base: ResultBase {
-                job_id,
-                environment_id: self.namespace.clone(),
-                deployment_id: self.deployment_id.clone(),
-                region: self.region.clone(),
-            },
+            environment_id: self.namespace.clone(),
+            deployment_id: self.deployment_id.clone(),
+            command: "plan".to_string(),
+            region: self.region.clone(),
+            infra_change_record: None,
         })
     }
 
@@ -598,9 +564,11 @@ impl Deployment {
     ///
     /// Returns the job ID string on success, or raises DeploymentFailure on error.
     fn destroy(&mut self) -> PyResult<String> {
-        println!(
+        flush_println!(
             "Destroying {} in namespace {} ({})",
-            self.name, self.namespace, self.region
+            self.name,
+            self.namespace,
+            self.region
         );
         let rt = Runtime::new().unwrap();
         let (job_id, status, deployment) = match rt.block_on(run_job("destroy", self)) {
@@ -625,6 +593,49 @@ impl Deployment {
         self.last_deployment = None;
         self.has_error = false;
         Ok((job_id).to_string())
+    }
+
+    /// Gets the deployment ID (e.g., "s3-bucket/my-bucket").
+    ///
+    /// The deployment ID is the unique identifier for this deployment,
+    /// composed of the module/stack name and the deployment name.
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> from infraweave import Deployment, S3Bucket
+    /// >>> bucket = Deployment(name="my-bucket", namespace="default", module=S3Bucket(...), region="us-west-2")
+    /// >>> print(bucket.deployment_id)
+    /// 's3-bucket/my-bucket'
+    /// ```
+    #[getter]
+    fn deployment_id(&self) -> &str {
+        &self.deployment_id
+    }
+
+    /// Gets the deployment name.
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> from infraweave import Deployment, S3Bucket
+    /// >>> bucket = Deployment(name="my-bucket", namespace="default", module=S3Bucket(...), region="us-west-2")
+    /// >>> print(bucket.name)
+    /// 'my-bucket'
+    /// ```
+    #[getter]
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns whether this deployment targets a stack (True) or a module (False).
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> deployment.is_stack
+    /// False
+    /// ```
+    #[getter]
+    fn is_stack(&self) -> bool {
+        self.is_stack
     }
 
     /// Retrieves the outputs from the last deployment as a Python object.
@@ -671,6 +682,116 @@ impl Deployment {
         }
     }
 
+    /// Gets the deployment status (e.g., "successful", "failed", "initiated").
+    ///
+    /// Returns `None` if no deployment has been synced or applied yet.
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> bucket.sync()
+    /// >>> print(bucket.status)
+    /// 'successful'
+    /// ```
+    #[getter]
+    fn status(&self) -> Option<String> {
+        self.last_deployment.as_ref().map(|d| d.status.to_string())
+    }
+
+    /// Gets the module/stack version from the last synced or applied deployment.
+    ///
+    /// Returns `None` if no deployment has been synced or applied yet.
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> bucket.sync()
+    /// >>> print(bucket.deployed_version)
+    /// '1.2.3'
+    /// ```
+    #[getter]
+    fn deployed_version(&self) -> Option<&str> {
+        self.last_deployment
+            .as_ref()
+            .map(|d| d.module_version.as_str())
+    }
+
+    /// Gets the module/stack track from the last synced or applied deployment.
+    ///
+    /// Returns `None` if no deployment has been synced or applied yet.
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> bucket.sync()
+    /// >>> print(bucket.deployed_track)
+    /// 'stable'
+    /// ```
+    #[getter]
+    fn deployed_track(&self) -> Option<&str> {
+        self.last_deployment
+            .as_ref()
+            .map(|d| d.module_track.as_str())
+    }
+
+    /// Checks if the deployment was successful.
+    ///
+    /// Returns True if the deployment status is "successful", False otherwise.
+    /// Returns False if no deployment has been synced or applied yet.
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> if bucket.sync() and bucket.is_successful():
+    /// ...     print("Already deployed!")
+    /// ```
+    fn is_successful(&self) -> bool {
+        self.last_deployment
+            .as_ref()
+            .map(|d| d.status == DeploymentStatus::Successful)
+            .unwrap_or(false)
+    }
+
+    /// Checks if the pending variables or module version differ from the last deployed state.
+    ///
+    /// Compares the variables set via `set_variables()` (after camelCase conversion) with
+    /// the variables stored in the last synced/applied deployment. Also checks if the
+    /// module/stack version has changed.
+    ///
+    /// Returns `True` if there are pending changes that require a new `apply()`.
+    /// Returns `False` if:
+    /// - No deployment has been synced yet (no baseline to compare against)
+    /// - Variables and version match the deployed state
+    ///
+    /// ## Example
+    /// ```python
+    /// >>> bucket.set_variables(bucket_name="new-name")
+    /// >>> if bucket.sync() and bucket.is_successful():
+    /// ...     if bucket.has_pending_changes():
+    /// ...         bucket.apply()  # Variables changed — re-apply
+    /// ...     else:
+    /// ...         print("No changes, skipping apply")
+    /// ```
+    fn has_pending_changes(&self) -> bool {
+        let deployed = match &self.last_deployment {
+            Some(d) => d,
+            None => return false, // Nothing deployed yet — can't compare
+        };
+
+        // Check if module/stack version changed
+        if deployed.module_version != self.module.version {
+            return true;
+        }
+
+        // Compare variables in camelCase space. Both sides go through the same
+        // deterministic get_variable_mapping(), so lossy snake↔camel roundtrips
+        // are irrelevant — we only care whether the canonical forms differ.
+        if self.variables.is_null() {
+            return deployed.variables != Value::Null
+                && deployed.variables != Value::Object(serde_json::Map::new());
+        }
+
+        let pending = get_variable_mapping(self.is_stack, &self.variables);
+        let deployed_vars = get_variable_mapping(self.is_stack, &deployed.variables);
+        pending != deployed_vars
+    }
+
     /// Enter the context manager block (`with Deployment(...) as d:`).
     fn __enter__(slf: PyRefMut<Self>) -> PyResult<PyRefMut<Self>> {
         Ok(slf)
@@ -686,7 +807,7 @@ impl Deployment {
         // If a deployment was run or an error occurred, destroy it
         if slf.last_deployment.is_some() || slf.has_error {
             if let Err(e) = slf.destroy() {
-                eprintln!("Automatic {}.destroy() failed: {}", slf.name, e);
+                flush_eprintln!("Automatic {}.destroy() failed: {}", slf.name, e);
             }
         }
         Ok(false)
@@ -725,7 +846,7 @@ async fn run_job(
         }
         "apply" => plan_or_apply_deployment(command, deployment).await,
         "plan" => plan_or_apply_deployment(command, deployment).await,
-        _ => panic!("Invalid command"),
+        _ => return Err(anyhow::anyhow!("Invalid command: {}", command)),
     };
     let job_id = match result {
         Ok(job_id) => job_id,
@@ -764,7 +885,7 @@ async fn run_job(
                 Some(deployment_job_result) => deployment_job_result.status.to_string(),
                 None => "unknown".to_string(),
             };
-            println!(
+            flush_println!(
                 "Finished {} with status {}! (job_id: {})\n{}",
                 command,
                 status,
@@ -791,9 +912,15 @@ async fn plan_or_apply_deployment(
     deployment: &Deployment,
 ) -> Result<String, anyhow::Error> {
     let variable_mapping = get_variable_mapping(deployment.is_stack, &deployment.variables);
-    let variables_yaml_mapping = match serde_yaml::to_value(&variable_mapping).unwrap() {
+    let variables_yaml_mapping = match serde_yaml::to_value(&variable_mapping)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize variables: {}", e))?
+    {
         serde_yaml::Value::Mapping(map) => map,
-        _ => panic!("Expected a mapping"),
+        _ => {
+            return Err(anyhow::anyhow!(
+                "Expected variables to serialize as a mapping"
+            ))
+        }
     };
 
     let deployment_spec = DeploymentSpec {
@@ -876,7 +1003,12 @@ async fn verify_version_exists(
     let result = match module_type {
         "module" => handler.get_module_version(name, track, version).await,
         "stack" => handler.get_stack_version(name, track, version).await,
-        _ => panic!("Invalid module type"),
+        _ => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "Invalid module type: {}",
+                module_type
+            )))
+        }
     }
     .map_err(|e| PyException::new_err(format!("Error trying to get module version: {}", e)))?;
     Ok(result.is_some())

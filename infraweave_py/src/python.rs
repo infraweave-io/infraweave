@@ -1,4 +1,4 @@
-use crate::deployment::{Deployment, DeploymentResult, PlanResult};
+use crate::deployment::{CommandResult, Deployment};
 pub use crate::module::Module;
 pub use crate::stack::Stack;
 use env_common::interface::{initialize_project_id_and_region, GenericCloudHandler};
@@ -74,6 +74,17 @@ fn create_dynamic_wrapper(
         None,
     )?;
     class_dict.set_item("name", name_property)?;
+
+    // Define `variable_names` property
+    let variable_names_property = py.eval(
+        CString::new(
+            "property(lambda self: self.module.variable_names if hasattr(self, 'module') else [])",
+        )?
+        .as_c_str(),
+        None,
+        None,
+    )?;
+    class_dict.set_item("variable_names", variable_names_property)?;
 
     // Define `get_latest_version` - calls the static method with the class name
     let get_latest_version_func = py.eval(
@@ -169,7 +180,6 @@ fn infraweave(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Module>()?;
     m.add_class::<Stack>()?;
     m.add_class::<Deployment>()?;
-    m.add_class::<PlanResult>()?;
-    m.add_class::<DeploymentResult>()?;
+    m.add_class::<CommandResult>()?;
     Ok(())
 }
