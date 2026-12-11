@@ -91,31 +91,39 @@ impl Fixture {
 
         join_all(PROVIDERS.iter().map(|provider| async move {
             let path = fixtures_dir.join("providers").join(provider);
-            env_common::publish_provider(handler, path.to_str().unwrap(), Some(PROVIDER_VERSION))
-                .await
-                .unwrap_or_else(|e| panic!("Failed to publish provider {provider}: {e:?}"));
+            env_common::publish_provider(
+                handler,
+                path.to_str().unwrap(),
+                None,
+                None,
+                Some(PROVIDER_VERSION),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("Failed to publish provider {provider}: {e:?}"));
         }))
         .await;
 
         join_all(self.modules().iter().map(|chain| async move {
             for (module, version) in chain.iter() {
                 let path = fixtures_dir.join("modules").join(module);
-                env_common::publish_module(
-                    handler,
-                    path.to_str().unwrap(),
-                    "dev",
-                    Some(version),
-                    None,
-                )
-                .await
-                .unwrap_or_else(|e| panic!("Failed to publish module {module}@{version}: {e:?}"));
+                let (built, zip) = env_common::build_module(handler, path.to_str().unwrap())
+                    .await
+                    .unwrap_or_else(|e| panic!("Failed to build module {module}@{version}: {e:?}"));
+                env_common::publish_module(handler, Some(version), "dev", built, zip)
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!("Failed to publish module {module}@{version}: {e:?}")
+                    });
             }
         }))
         .await;
 
         join_all(self.stacks().iter().map(|(stack, version)| async move {
             let path = fixtures_dir.join("stacks").join(stack);
-            env_common::publish_stack(handler, path.to_str().unwrap(), "dev", Some(version), None)
+            let (built, zip) = env_common::build_stack(handler, path.to_str().unwrap())
+                .await
+                .unwrap_or_else(|e| panic!("Failed to build stack {stack}@{version}: {e:?}"));
+            env_common::publish_stack(handler, Some(version), "dev", built, zip)
                 .await
                 .unwrap_or_else(|e| panic!("Failed to publish stack {stack}@{version}: {e:?}"));
         }))

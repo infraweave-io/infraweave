@@ -21,6 +21,8 @@ mod provider_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+                None,
+                None,
                 Some("0.1.2"),
             )
             .await
@@ -57,6 +59,8 @@ mod provider_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+                None,
+                None,
                 Some("0.1.2"),
             )
             .await

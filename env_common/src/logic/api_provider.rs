@@ -15,6 +15,8 @@ use crate::{errors::ModuleError, interface::GenericCloudHandler};
 pub async fn publish_provider(
     handler: &GenericCloudHandler,
     manifest_path: &str,
+    revision: Option<String>,
+    comment: Option<String>,
     version_arg: Option<&str>,
 ) -> anyhow::Result<(), ModuleError> {
     let provider_yaml_path = Path::new(manifest_path).join("provider.yaml");
@@ -42,11 +44,13 @@ pub async fn publish_provider(
             }
         };
 
-    publish_provider_from_zip(handler, provider_yaml, &zip_file).await
+    publish_provider_from_zip(handler, revision, comment, provider_yaml, &zip_file).await
 }
 
 pub async fn publish_provider_from_zip(
     handler: &GenericCloudHandler,
+    revision: Option<String>,
+    comment: Option<String>,
     provider_yaml: ProviderManifest,
     zip_file: &[u8],
 ) -> Result<(), ModuleError> {
@@ -115,6 +119,8 @@ pub async fn publish_provider_from_zip(
         // alias: provider_yaml.spec.alias.clone(),
         description: provider_yaml.spec.description.clone(),
         reference: provider_yaml.spec.reference.clone(),
+        revision: revision.clone(),
+        comment: comment.clone(),
         manifest: provider_yaml.clone(),
         tf_variables: tf_variables,
         tf_extra_environment_variables: tf_extra_environment_variables,
@@ -122,6 +128,7 @@ pub async fn publish_provider_from_zip(
             "{}/{}-{}.zip",
             &provider_yaml.metadata.name, &provider_yaml.metadata.name, &version
         ), // s3_key -> "{provider}/{provider}-{version}.zip"
+        ..Default::default()
     };
 
     // HTTP API mode: send built provider to server for upload/storage only

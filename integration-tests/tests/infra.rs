@@ -3,6 +3,8 @@ use utils::test_scaffold;
 
 #[cfg(test)]
 mod infra_tests {
+    use crate::utils::build_and_publish_module;
+
     use super::*;
     use env_common::logic::run_claim;
     use env_defs::{CloudProvider, CloudProviderCommon, DeploymentStatus, ExtraData};
@@ -23,12 +25,14 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+                None,
+                None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -37,7 +41,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -112,12 +115,14 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+                None,
+                None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -126,7 +131,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -171,12 +175,14 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+                None,
+                None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-stable/")
@@ -185,7 +191,6 @@ mod infra_tests {
                     .to_string(),
                 &"stable".to_string(),
                 Some("0.1.2"),
-                None,
             )
             .await
             .unwrap();
@@ -257,13 +262,16 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+
+                    None,
+                    None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
             // Publish the test module
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/test-nullable-with-default/")
@@ -272,7 +280,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.0-dev"),
-                None,
             )
             .await
             .unwrap();
@@ -350,13 +357,16 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+
+                    None,
+                    None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
             // Publish module
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -365,7 +375,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -501,13 +510,16 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+
+                    None,
+                    None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
             // Step 2: Publish module version 0.1.2
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -516,7 +528,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -583,7 +594,7 @@ mod infra_tests {
                 .unwrap();
 
             // Step 4: Publish a newer version 0.1.3 to ensure 0.1.2 is not the latest
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -592,7 +603,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.3-dev+test.11"),
-                None,
             )
             .await
             .unwrap();
@@ -660,13 +670,16 @@ mod infra_tests {
                     .to_str()
                     .unwrap()
                     .to_string(),
+
+                    None,
+                    None,
                 Some("0.1.2"),
             )
             .await
             .unwrap();
 
             // Step 2: Publish module version 0.1.4
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -675,13 +688,12 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.20"),
-                None,
             )
             .await
             .unwrap();
 
             // Step 3: Publish a newer version 0.1.5 to ensure 0.1.4 is not the latest
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-dev/")
@@ -690,7 +702,6 @@ mod infra_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.5-dev+test.21"),
-                None,
             )
             .await
             .unwrap();

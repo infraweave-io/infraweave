@@ -18,8 +18,27 @@ async fn fetch_all_latest_providers() -> Result<Vec<env_defs::ProviderResp>> {
     }
 }
 
-pub async fn handle_publish(path: &str, version: Option<&str>, no_fail_on_exist: bool) {
-    match publish_provider(&current_region_handler().await, path, version).await {
+pub async fn handle_publish(
+    path: &str,
+    revision: Option<&str>,
+    comment: Option<&str>,
+    version: Option<&str>,
+    no_fail_on_exist: bool,
+) {
+    match publish_provider(
+        &current_region_handler().await,
+        path,
+        revision.map(str::to_string),
+        Some(format!(
+            "{}@{}: {}",
+            whoami::username().unwrap_or_else(|_| "<unknown>".to_string()),
+            whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
+            comment.unwrap_or_else(|| "")
+        )),
+        version,
+    )
+    .await
+    {
         Ok(_) => {
             println!("Provider published successfully");
         }

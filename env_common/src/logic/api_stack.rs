@@ -3,14 +3,14 @@ use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
 use env_defs::{
     get_module_identifier, Casings, CloudProvider, DeploymentManifest, ModuleExample,
-    ModuleManifest, ModuleResp, OciArtifactSet, Provider, ProviderResp, StackManifest,
+    ModuleManifest, ModuleResp, ModuleVersionDiff, Provider, ProviderResp, StackManifest,
     TfLockProvider, TfOutput, TfRequiredProvider, TfVariable,
 };
 use env_utils::{
     clean_root, flatten_and_convert_first_level_keys_to_snake_case, get_providers_from_lockfile,
     get_timestamp, get_version_track, indent, merge_json_dicts, read_stack_directory,
-    read_tf_directory, read_tf_from_zip, run_terraform_provider_lock, semver_parse, tempdir,
-    to_camel_case, to_snake_case, zero_pad_semver,
+    read_tf_directory, read_tf_from_zip, run_terraform_provider_lock, semver_parse,
+    semver_parse_without_build, tempdir, to_camel_case, to_snake_case, zero_pad_semver,
 };
 use futures::stream::{self, StreamExt};
 use hcl::{Expression, Identifier, Value as HclValue};
@@ -18,10 +18,12 @@ use log::{debug, info};
 use regex::Regex;
 use serde_json::Value as JsonValue;
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     fmt::Write,
     path::Path,
 };
+use uuid::Uuid;
 
 pub struct ModuleStackData {
     terraform_module_code: String,
@@ -40,7 +42,9 @@ use crate::{
     interface::GenericCloudHandler,
     logic::{
         api_infra::{get_default_cpu, get_default_memory},
-        api_module::{compare_latest_version, upload_module},
+        api_module::{
+            compare_latest_version, download_to_vec_from_modules, insert_module, upload_module,
+        },
         api_provider::upload_provider_cache,
         tf_input_resolver::TfInputResolver,
         tf_provider_mgmt::TfProviderMgmt,
@@ -49,28 +53,17 @@ use crate::{
     },
 };
 
-pub async fn publish_stack(
+pub async fn build_stack(
     handler: &GenericCloudHandler,
     manifest_path: &str,
-    track: &str,
-    version_arg: Option<&str>,
-    oci_artifact_set: Option<OciArtifactSet>,
-) -> anyhow::Result<(), ModuleError> {
-    println!("Publishing stack from {}", manifest_path);
+) -> anyhow::Result<(ModuleResp, Vec<u8>), ModuleError> {
+    println!("Building stack from {}", manifest_path);
 
     let mut stack_manifest = get_stack_manifest(manifest_path);
 
     validate_stack_name(&stack_manifest)?;
     validate_stack_kind(&stack_manifest)?;
 
-    if let Some(version_arg) = version_arg {
-        // In case a version argument is provided
-        if stack_manifest.spec.version.is_some() {
-            panic!("Version is not allowed when version is already set in module.yaml");
-        }
-        info!("Using version: {}", version_arg);
-        stack_manifest.spec.version = Some(version_arg.to_string());
-    }
     let claims = get_claims_in_stack(manifest_path)?;
     let claim_modules = get_modules_in_stack(handler, &claims).await;
 
@@ -130,7 +123,7 @@ pub async fn publish_stack(
             .blocks()
             .for_each(|block| {
                 if block.identifier() == "module" {
-                    tf_root_modules.push(block.clone());
+                    tf_root_modules.push(update_source(block, &claim_modules));
                 } else {
                     tf_provider_mgmt.add_block(block);
                 }
@@ -322,11 +315,7 @@ pub async fn publish_stack(
                 .filter(|d| d.for_claim == deployment.metadata.name)
                 .flat_map(|d| d.depends_on.clone().into_iter())
                 .collect(),
-            &format!(
-                "./{}-{}",
-                deployment.kind.clone(),
-                deployment.spec.module_version.clone().unwrap()
-            ),
+            &format!("./{}", module.module_path()),
         ));
     }
 
@@ -420,16 +409,6 @@ pub async fn publish_stack(
         })
         .collect();
 
-    let module = stack_manifest.metadata.name.clone();
-    let version = match stack_manifest.spec.version.clone() {
-        Some(version) => version,
-        None => {
-            return Err(ModuleError::ModuleVersionMissing(
-                stack_manifest.metadata.name.clone(),
-            ));
-        }
-    };
-
     let stack_manifest_clone = stack_manifest.clone();
 
     let tf_stack_provider_variables = stack_providers
@@ -450,7 +429,7 @@ pub async fn publish_stack(
         kind: stack_manifest.kind.clone(),
         spec: env_defs::ModuleSpec {
             module_name: stack_manifest.spec.stack_name.clone(),
-            version: Some(version.clone()),
+            version: stack_manifest.spec.version.clone(),
             description: stack_manifest.spec.description.clone(),
             reference: stack_manifest.spec.reference.clone(),
             examples: stack_manifest.spec.examples.clone(),
@@ -483,22 +462,6 @@ pub async fn publish_stack(
             .collect(),
     });
 
-    ensure_track_matches_version(track, &version)?;
-
-    let _latest_version: Option<ModuleResp> =
-        match compare_latest_version(handler, &module, &version, track, ModuleType::Module).await {
-            Ok(existing_version) => existing_version, // Returns existing module if newer, otherwise it's the first module version to be published
-            Err(error) => {
-                println!("{}", error);
-                std::process::exit(1); // If the module version already exists and is older, exit
-            }
-        };
-
-    let _tf_content = format!("{}\n{}", tf_stack_providers, tf_stack_main);
-
-    // Version diff feature has been deprecated - always set to None for backward compatibility
-    let version_diff = None;
-
     let stack_manifest_clone = stack_manifest.clone();
     let cpu = stack_manifest_clone
         .spec
@@ -513,14 +476,14 @@ pub async fn publish_stack(
         .unwrap_or(&get_default_memory())
         .to_string();
 
+    let identifier = Uuid::now_v7().as_simple().to_string();
+    let infraweave_version =
+        std::env::var("VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+
     let module = ModuleResp {
-        track: track.to_string(),
-        track_version: format!(
-            "{}#{}",
-            track,
-            zero_pad_semver(version.as_str(), 3).map_err(|e| anyhow::anyhow!(e))?
-        ),
-        version: version.clone(),
+        track: "".to_string(),
+        track_version: "".to_string(),
+        version: "".to_string(),
         timestamp: get_timestamp(),
         module: stack_manifest.metadata.name.clone(),
         module_name: stack_manifest.spec.stack_name.clone(),
@@ -532,21 +495,24 @@ pub async fn publish_stack(
         tf_outputs,
         tf_required_providers,
         tf_lock_providers,
-        tf_extra_environment_variables,
+        tf_extra_environment_variables: tf_extra_environment_variables,
         s3_key: format!(
-            "{}/{}-{}.zip",
-            stack_manifest.metadata.name, stack_manifest.metadata.name, version
-        ), // s3_key -> "{module}/{module}-{version}.zip"
-        oci_artifact_set,
+            "{}/{}-{}-IW{}.zip",
+            &stack_manifest.metadata.name,
+            &stack_manifest.metadata.name,
+            identifier,
+            infraweave_version
+        ),
+        oci_artifact_set: None,
         stack_data,
-        version_diff,
-        cpu,
-        memory,
+        version_diff: None,
+        cpu: cpu.clone(),
+        memory: memory.clone(),
         tf_providers: stack_providers,
         deprecated: false,
         deprecated_message: None,
+        ..Default::default()
     };
-
     let stack_zip = match env_utils::get_zip_file(
         Path::new(temp_dir),
         &Path::new(manifest_path).join("stack.yaml"),
@@ -558,6 +524,92 @@ pub async fn publish_stack(
             return Err(ModuleError::ZipError(error.to_string()));
         }
     };
+    Ok((module, stack_zip))
+}
+
+fn update_source(
+    block: &hcl::Block,
+    module_reps: &[(DeploymentManifest, ModuleResp)],
+) -> hcl::Block {
+    let mut new_block = block.clone();
+    let claim_name: String = block
+        .labels
+        .iter()
+        .map(|l| l.clone().into_inner())
+        .collect();
+    let module_resp = module_reps
+        .iter()
+        .find(|(d, _)| d.metadata.name == claim_name)
+        .map(|(_, m)| m);
+    if let Some(modul_resp) = module_resp {
+        if let Some(att) = new_block
+            .body
+            .attributes_mut()
+            .find(|a| a.key() == "source")
+        {
+            att.expr = Expression::String(format!("./{}", modul_resp.module_path()));
+        } else {
+            panic!("source attribute it required in module, it will be updated during build, but it must exist!, problem with {}", claim_name)
+        }
+    }
+    new_block
+}
+
+pub async fn publish_stack(
+    handler: &GenericCloudHandler,
+    version_arg: Option<&str>,
+    track: &str,
+    mut stack_module: ModuleResp,
+    stack_zip: Vec<u8>,
+) -> anyhow::Result<(), ModuleError> {
+    println!(
+        "Publishing stack {}",
+        stack_module.manifest.metadata.name.clone()
+    );
+    if version_arg.is_some() {
+        // In case a version argument is provided
+        if stack_module.manifest.spec.version.is_some() {
+            panic!("Version is not allowed when version is already set in module.yaml");
+        }
+        info!("Using version: {}", version_arg.as_ref().unwrap());
+        stack_module.manifest.spec.version = Some(version_arg.unwrap().to_string());
+    }
+
+    let stack_name = stack_module.manifest.metadata.name.clone();
+    let version = match stack_module.manifest.spec.version.clone() {
+        Some(version) => version,
+        None => {
+            return Err(ModuleError::ModuleVersionMissing(
+                stack_module.manifest.metadata.name.clone(),
+            ));
+        }
+    };
+
+    stack_module.track = track.to_string();
+    stack_module.track_version = format!(
+        "{}#{}",
+        track,
+        zero_pad_semver(version.as_str(), 3).map_err(|e| anyhow::anyhow!(e))?
+    );
+    stack_module.version = stack_module.manifest.spec.version.clone().unwrap();
+
+    ensure_track_matches_version(track, &version)?;
+
+    let _latest_version: Option<ModuleResp> =
+        match compare_latest_version(handler, &stack_name, &version, track, ModuleType::Module)
+            .await
+        {
+            Ok(existing_version) => existing_version, // Returns existing module if newer, otherwise it's the first module version to be published
+            Err(error) => {
+                println!("{}", error);
+                std::process::exit(1); // If the module version already exists and is older, exit
+            }
+        };
+
+    let _tf_content = read_tf_from_zip(&stack_zip).unwrap();
+
+    // Version diff feature has been deprecated - always set to None for backward compatibility
+    stack_module.version_diff = None;
 
     let zip_base64 = base64.encode(&stack_zip);
 
@@ -565,8 +617,8 @@ pub async fn publish_stack(
     if !http_client::is_http_mode_enabled() {
         match compare_latest_version(
             handler,
-            &module.module,
-            &module.version,
+            &stack_module.module,
+            &stack_module.version,
             track,
             ModuleType::Stack,
         )
@@ -579,12 +631,13 @@ pub async fn publish_stack(
             }
         }
 
-        if let Ok(Some(_existing_module)) =
-            handler.get_latest_module_version(&module.module, "").await
+        if let Ok(Some(_existing_module)) = handler
+            .get_latest_module_version(&stack_module.module, "")
+            .await
         {
             return Err(ModuleError::ValidationError(format!(
                 "A module with the name '{}' already exists. Modules and stacks cannot share the same name.",
-                module.module
+                stack_module.module
             )));
         }
     }
@@ -592,7 +645,7 @@ pub async fn publish_stack(
     // HTTP API mode: send built stack to server for upload/storage only
     if http_client::is_http_mode_enabled() {
         info!("HTTP mode: Sending built stack to API for upload and storage");
-        let module_json = serde_json::to_value(&module)
+        let module_json = serde_json::to_value(&stack_module)
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize stack: {}", e)))?;
         http_client::http_publish_stack(&zip_base64, &module_json)
             .await
@@ -629,12 +682,12 @@ pub async fn publish_stack(
     for region in all_regions.iter() {
         let handler = handler.clone();
         let region = region.clone();
-        let module_ref = module.clone();
+        let module_ref = stack_module.clone();
         let zip_base64_ref = zip_base64.clone();
 
         let task = Box::pin(async move {
             let region_handler = handler.copy_with_region(&region).await;
-            match upload_module(&region_handler, &module_ref, &zip_base64_ref).await {
+            match upload_module(&region_handler, &module_ref, &zip_base64_ref, true).await {
                 Ok(_) => {
                     info!("Stack published successfully in region {}", region);
                     Ok(())
@@ -647,7 +700,7 @@ pub async fn publish_stack(
 
     // Add provider upload tasks
     for region in all_regions.iter() {
-        for provider in module.tf_lock_providers.iter() {
+        for provider in stack_module.tf_lock_providers.iter() {
             let handler = handler.clone();
             let region = region.clone();
             let provider = provider.clone();
@@ -759,7 +812,7 @@ pub async fn server_publish_stack(
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;
-        upload_module(&region_handler, module, &zip_base64.to_string())
+        upload_module(&region_handler, module, &zip_base64.to_string(), true)
             .await
             .map_err(|e| {
                 ModuleError::UploadModuleError(format!(
@@ -1903,6 +1956,300 @@ fn validate_example(
     return errors;
 }
 
+pub async fn promote_stack(
+    handler: &GenericCloudHandler,
+    stack: &str,
+    from_version: &str,
+    from_track: &str,
+    to_version: &str,
+    to_track: &str,
+    comment: Option<&str>,
+) -> anyhow::Result<()> {
+    ensure_track_matches_version(to_track, to_version)?;
+    match handler
+        .get_stack_version(stack, from_track, &from_version)
+        .await
+    {
+        Ok(Some(from_module_resp)) => {
+            if from_module_resp.deprecated {
+                return Err(anyhow!(format!(
+                    "source stack {}@{} in track: {} is deprecated!",
+                    stack, from_version, from_track
+                )));
+            }
+            match handler.get_stack_version(stack, to_track, to_version).await {
+                Ok(None) => {
+                    let mut to_module_resp = from_module_resp.clone();
+                    to_module_resp.track = to_track.to_string();
+                    to_module_resp.version = to_version.to_string();
+                    to_module_resp.track_version = format!(
+                        "{}#{}",
+                        to_track,
+                        zero_pad_semver(to_version, 3)
+                            .map_err(|e| anyhow::anyhow!(e))
+                            .unwrap()
+                    );
+                    to_module_resp.comment = comment.map(str::to_string);
+                    let (_diff, latest) =
+                        compare_with_latest_version(handler, &to_module_resp).await?;
+                    to_module_resp.version_diff = None;
+                    match insert_all_regions(handler, to_module_resp, latest).await {
+                        Ok(_) => {
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            return Err(anyhow!("failed to upload to all regions: {}", e));
+                        }
+                    }
+                }
+                Ok(Some(_)) => {
+                    return Err(anyhow!(
+                        "there is already a version: {}@{} in track: {}",
+                        stack,
+                        to_version,
+                        to_track
+                    ));
+                }
+                Err(e) => {
+                    return Err(anyhow!(
+                        "unable to query for {}@{} in track: {}: {}",
+                        stack,
+                        to_version,
+                        to_track,
+                        e
+                    ));
+                }
+            }
+        }
+        Ok(None) => {
+            return Err(anyhow!(
+                "can't find stack to promote: {}@{} in track: {}",
+                stack,
+                from_version,
+                from_track
+            ));
+        }
+        Err(e) => {
+            return Err(anyhow!(
+                "unable to query for {}@{} in track: {}: {}",
+                stack,
+                from_version,
+                from_track,
+                e
+            ));
+        }
+    }
+}
+
+pub(super) async fn compare_with_latest_version(
+    handler: &GenericCloudHandler,
+    module_resp: &ModuleResp,
+) -> anyhow::Result<(Option<ModuleVersionDiff>, bool)> {
+    let latest = match handler
+        .get_latest_stack_version(&module_resp.module, &module_resp.track)
+        .await
+    {
+        Ok(None) => return Ok((None, true)),
+        Ok(Some(module_resp)) => module_resp,
+        Err(e) => {
+            return Err(anyhow!(
+                "unable to get latest version for {} in track {}: {}",
+                &module_resp.module,
+                &module_resp.track,
+                e
+            ))
+        }
+    };
+
+    let latest_version = semver_parse(&latest.version).unwrap();
+    let this_version = semver_parse(&module_resp.version).unwrap();
+
+    if this_version.major >= latest_version.major {
+        if let Ordering::Greater = this_version.cmp_precedence(&latest_version) {
+            return Ok((
+                compare_with(handler, &module_resp, Some(latest))
+                    .await
+                    .unwrap(),
+                true,
+            ));
+        }
+        return Err(anyhow!(
+            "stack {}@{} already exists with an equal or higher version({}) in track {}",
+            module_resp.module,
+            module_resp.version,
+            latest_version.to_string(),
+            module_resp.track
+        ));
+    }
+    match get_latest_version_before_next_major(handler, module_resp).await {
+        Ok(Some(latest)) => {
+            let latest_version = semver_parse(&latest.version).unwrap();
+            if let Ordering::Greater = this_version.cmp_precedence(&latest_version) {
+                return Ok((
+                    compare_with(handler, &module_resp, Some(latest))
+                        .await
+                        .unwrap(),
+                    false,
+                ));
+            }
+            return Err(anyhow!(
+                "stack {} already exists with a higher version({}, same major) in track {}",
+                module_resp.module,
+                latest.version,
+                module_resp.track
+            ));
+        }
+        Ok(None) => Ok((None, false)),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) async fn get_latest_version_before_next_major(
+    handler: &GenericCloudHandler,
+    module_resp: &ModuleResp,
+) -> anyhow::Result<Option<ModuleResp>> {
+    let version = semver_parse_without_build(&module_resp.version).unwrap();
+    let upper_bound = format!(
+        "{}#{}",
+        module_resp.track,
+        zero_pad_semver(&format!("{}.0.0", version.major + 1), 3)
+            .map_err(|e| anyhow::anyhow!(e))?
+    );
+    match get_all_stack_versions_all(handler, &module_resp.module, &module_resp.track).await {
+        Ok(modules) => {
+            let mut candidates: Vec<_> = modules
+                .iter()
+                .filter(|m| m.track_version < upper_bound)
+                .collect();
+            candidates.sort_by_key(|m| m.track_version.clone());
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some((*candidates.iter().next_back().unwrap()).to_owned()));
+        }
+        Err(e) => {
+            return Err(anyhow!(
+                "unable to get versions for {} in track {}: {}",
+                &module_resp.module,
+                &module_resp.track,
+                e
+            ));
+        }
+    }
+}
+
+pub(super) async fn get_all_stack_versions_all(
+    handler: &GenericCloudHandler,
+    module: &str,
+    track: &str,
+) -> anyhow::Result<Vec<ModuleResp>> {
+    handler.get_all_stack_versions(module, track).await
+}
+
+pub(super) async fn compare_with(
+    handler: &GenericCloudHandler,
+    next_module_resp: &ModuleResp,
+    previous_module_resp: Option<ModuleResp>,
+) -> anyhow::Result<Option<ModuleVersionDiff>> {
+    if let Some(previous_module_resp) = previous_module_resp {
+        let previous_module_hcl_str = tf_code_for(handler, &previous_module_resp).await?;
+        let next_module_hcl_str = tf_code_for(handler, next_module_resp).await?;
+
+        // Compare with existing hcl blocks in current version
+        let (additions, changes, deletions) =
+            env_utils::diff_modules(&previous_module_hcl_str, &next_module_hcl_str);
+
+        return Ok(Some(ModuleVersionDiff {
+            added: additions,
+            changed: changes,
+            removed: deletions,
+            previous_version: previous_module_resp.version.clone(),
+        }));
+    }
+    Ok(None)
+}
+
+pub(super) async fn tf_code_for(
+    handler: &GenericCloudHandler,
+    module_resp: &ModuleResp,
+) -> anyhow::Result<String> {
+    let s3_key = &module_resp.s3_key;
+    let zip = download_to_vec_from_modules(handler, s3_key).await;
+
+    // Extract all hcl blocks from the zip file
+    match env_utils::read_tf_from_zip(&zip) {
+        Ok(hcl_str) => Ok(hcl_str),
+        Err(error) => Err(anyhow!(
+            "unable to extract terraform code from {}@{} in track {}: {}",
+            module_resp.module,
+            module_resp.version,
+            module_resp.track,
+            error
+        )),
+    }
+}
+
+async fn insert_all_regions(
+    handler: &GenericCloudHandler,
+    module_resp: ModuleResp,
+    make_latest: bool,
+) -> Result<(), ModuleError> {
+    let all_regions = handler.get_all_regions().await?;
+    let concurrency_limit_env = std::env::var("CONCURRENCY_LIMIT")
+        .unwrap_or_else(|_| "".to_string())
+        .parse::<usize>()
+        .unwrap_or(10);
+
+    let effective_concurrency_limit = if env_utils::runtime_env::has_local_provider_endpoints() {
+        debug!("Local endpoints configured, limiting all upload operations to concurrency of 1");
+        1
+    } else {
+        concurrency_limit_env
+    };
+
+    let mut all_upload_tasks: Vec<
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ModuleError>> + Send>>,
+    > = Vec::new();
+
+    for region in all_regions.iter() {
+        let handler = handler.clone();
+        let region = region.clone();
+        let module_ref = module_resp.clone();
+
+        let task = Box::pin(async move {
+            let region_handler = handler.copy_with_region(&region).await;
+            match insert_module(&region_handler, &module_ref, make_latest).await {
+                Ok(_) => Ok(()),
+                Err(e) => Err(ModuleError::UploadModuleError(format!(
+                    "Unable to promote {} in region {}: {}",
+                    module_ref.module, region, e
+                ))),
+            }
+        });
+        all_upload_tasks.push(task);
+    }
+    let concurrency_limit = std::cmp::min(all_upload_tasks.len(), effective_concurrency_limit);
+    info!(
+        "Executing {} upload tasks with concurrency limit of {}",
+        all_upload_tasks.len(),
+        concurrency_limit
+    );
+
+    // Execute all tasks with the specified concurrency limit
+    let results: Vec<Result<(), ModuleError>> = stream::iter(all_upload_tasks)
+        .buffer_unordered(concurrency_limit)
+        .collect()
+        .await;
+
+    // Check if any uploads failed
+    for result in results {
+        result?;
+    }
+
+    info!("Successfully added in all regions");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -2837,6 +3184,7 @@ output "bucket2__list_of_strings" {
                 tf_providers: vec![example_provider_aws()],
                 deprecated: false,
                 deprecated_message: None,
+                ..Default::default()
             },
         )];
 
@@ -3141,6 +3489,7 @@ output "bucket2__list_of_strings" {
                 tf_providers: vec![example_provider_aws()],
                 deprecated: false,
                 deprecated_message: None,
+                ..Default::default()
             },
         )];
 
@@ -3255,6 +3604,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -3371,6 +3721,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -3495,6 +3846,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -3624,6 +3976,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -3738,6 +4091,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -3895,6 +4249,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -4007,6 +4362,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         // ModuleResp for the EC2 instance.
@@ -4070,6 +4426,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         };
 
         let claim_modules = [
@@ -4152,6 +4509,7 @@ output "bucket2__list_of_strings" {
                 tf_providers: vec![example_provider_aws()],
                 deprecated: false,
                 deprecated_message: None,
+                ..Default::default()
             },
         )];
 
@@ -4227,6 +4585,7 @@ output "bucket2__list_of_strings" {
                 tf_providers: vec![example_provider_aws()],
                 deprecated: false,
                 deprecated_message: None,
+                ..Default::default()
             },
         )];
 
@@ -4494,6 +4853,7 @@ output "bucket2__list_of_strings" {
             tf_providers: vec![example_provider_aws()],
             deprecated: false,
             deprecated_message: None,
+            ..Default::default()
         }
     }
 
@@ -4539,6 +4899,7 @@ output "bucket2__list_of_strings" {
             },
             tf_variables: Vec::with_capacity(0),
             tf_extra_environment_variables: Vec::with_capacity(0),
+            ..Default::default()
         }
     }
 }

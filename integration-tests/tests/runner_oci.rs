@@ -3,10 +3,12 @@ use utils::test_scaffold;
 
 #[cfg(test)]
 mod runner_tests {
+    use crate::utils::build_and_publish_module;
+
     use super::*;
     use env_common::logic::run_claim;
     use env_defs::ExtraData;
-    use env_defs::OciArtifactSet;
+    //use env_defs::OciArtifactSet;
     use env_defs::{CloudProvider, DeploymentStatus};
     use pretty_assertions::assert_eq;
     use serde::Deserialize;
@@ -20,7 +22,7 @@ mod runner_tests {
         test_scaffold(|ctx| async move {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
-            env_common::publish_module(
+            build_and_publish_module(
                 &handler,
                 &current_dir
                     .join("modules/s3bucket-oci/")
@@ -29,7 +31,7 @@ mod runner_tests {
                     .to_string(),
                 &"dev".to_string(),
                 None,
-        Some(OciArtifactSet {
+                /* Some(OciArtifactSet {
                     oci_artifact_path: "oci-artifacts/".to_string(),
                     tag_main: "s3bucket-0.0.36-dev-test.198".to_string(),
                     tag_attestation: Some(
@@ -39,7 +41,7 @@ mod runner_tests {
                         "sha256-1559cd5049bed772aa9a780a607e019d9a7e8a738787a23556cfdf7c41030f6e.sig".to_string(),
                     ),
                     digest: "sha256:1559cd5049bed772aa9a780a607e019d9a7e8a738787a23556cfdf7c41030f6e".to_string(),
-                }),
+                }), */
             )
             .await
             .unwrap();

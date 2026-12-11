@@ -88,8 +88,14 @@ pub struct ModuleResp {
     pub module_type: String,
     pub description: String,
     pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
     #[serde(deserialize_with = "deserialize_module_manifest")]
     pub manifest: ModuleManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_path: Option<String>,
     pub tf_variables: Vec<TfVariable>,
     pub tf_outputs: Vec<TfOutput>,
     #[serde(default)]
@@ -142,6 +148,15 @@ where
             }
         }
         _ => Err(serde::de::Error::custom("Invalid ENV value")),
+    }
+}
+
+impl ModuleResp {
+    pub fn module_path(&self) -> String {
+        if let Some(module_path) = self.module_path.clone() {
+            return module_path.clone();
+        }
+        return format!("{}-{}", self.module_name, self.version);
     }
 }
 

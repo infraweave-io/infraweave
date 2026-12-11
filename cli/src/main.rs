@@ -1,6 +1,7 @@
 use clap::{Args, Parser, Subcommand};
 use cli::{
-    commands, get_environment, resolve_environment_and_deployment, resolve_environment_id,
+    commands::{self, stack::StackPromoteArgs},
+    get_environment, resolve_environment_and_deployment, resolve_environment_id,
     resolve_environment_id_for_new_deployment,
 };
 use env_common::interface::initialize_project_id_and_region;
@@ -281,10 +282,12 @@ enum ProviderCommands {
 struct ProviderPublishArgs {
     /// Path to the provider to publish, e.g. provider.yaml
     path: String,
-    /// Metadata field for storing any type of reference, e.g. a git commit hash
+    /// Metadata field for storing revision, e.g. a git commit hash
     #[arg(short, long)]
-    r#ref: Option<String>,
-    /// Metadata field for storing a description of the provider, e.g. a git commit message
+    revision: Option<String>,
+    /// Metadata field for storing details about the publish (might be runid from github, or a reason)
+    #[arg(short, long)]
+    comment: Option<String>,
     #[arg(short, long)]
     description: Option<String>,
     /// Set version instead of in the provider file, only stable version allowed e.g. "1.0.2"
@@ -309,8 +312,10 @@ enum McpCommands {
 enum ModuleCommands {
     /// Upload and publish a module to a specific track
     Publish(ModulePublishArgs),
-    /// Precheck a module before publishing by testing provided examples
-    Precheck(ModulePrecheckArgs),
+    /// Promote a module to a track
+    Promote(commands::module::ModulePromoteArgs),
+    /// Check that a module builds and prints variables and outputs
+    Check { path: String },
     /// List all latest versions of modules from a specific track
     #[command(after_help = r#"Example:
 ```
@@ -394,30 +399,18 @@ struct ModulePublishArgs {
     track: String,
     /// Path to the module to publish, e.g. ./src
     path: String,
-    /// Metadata field for storing any type of reference, e.g. a git commit hash
+    /// Metadata field for storing revision, e.g. a git commit hash
     #[arg(short, long)]
-    r#ref: Option<String>,
-    /// Metadata field for storing a description of the module, e.g. a git commit message
+    revision: Option<String>,
+    /// Metadata field for storing details about the publish (might be runid from github, or a reason)
     #[arg(short, long)]
-    description: Option<String>,
+    comment: Option<String>,
     /// Override version instead of using version from the module file
     #[arg(short, long)]
     version: Option<String>,
     /// Do not fail if the module version already exists
     #[arg(long)]
     no_fail_on_exist: bool,
-}
-
-#[derive(Args)]
-struct ModulePrecheckArgs {
-    /// Environment id to publish to, e.g. cli/default (optional, will prompt if not provided)
-    environment_id: Option<String>,
-    /// Path to the module to precheck, e.g. ./src
-    file: String,
-    /// Metadata field for storing any type of reference, e.g. a git commit hash
-    r#ref: Option<String>,
-    /// Metadata field for storing a description of the module, e.g. a git commit message
-    description: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -435,6 +428,8 @@ enum StackCommands {
     },
     /// Upload and publish a stack to a specific track
     Publish(StackPublishArgs),
+    /// Promote a stack to a track
+    Promote(StackPromoteArgs),
     /// List all latest versions of stacks from a specific track
     #[command(after_help = r#"Example:
 ```
@@ -489,6 +484,8 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         #[arg(short, long)]
         message: Option<String>,
     },
+    /// Check that a stack builds and prints variables and outputs
+    Check { path: String },
 }
 
 #[derive(Args)]
@@ -497,12 +494,12 @@ struct StackPublishArgs {
     track: String,
     /// Path to the stack to publish, e.g. ./src
     path: String,
-    /// Metadata field for storing any type of reference, e.g. a git commit hash
+    /// Metadata field for storing revision, e.g. a git commit hash
     #[arg(short, long)]
-    r#ref: Option<String>,
-    /// Metadata field for storing a description of the stack, e.g. a git commit message
+    revision: Option<String>,
+    /// Metadata field for storing details about the publish (might be runid from github, or a reason)
     #[arg(short, long)]
-    description: Option<String>,
+    comment: Option<String>,
     /// Override version instead of using version from the stack file
     #[arg(short, long)]
     version: Option<String>,
@@ -785,6 +782,8 @@ async fn main() {
             ProviderCommands::Publish(args) => {
                 commands::provider::handle_publish(
                     &args.path,
+                    args.revision.as_deref(),
+                    args.comment.as_deref(),
                     args.version.as_deref(),
                     args.no_fail_on_exist,
                 )
@@ -799,16 +798,18 @@ async fn main() {
                 commands::module::handle_publish(
                     &args.path,
                     &args.track,
+                    args.revision.as_deref(),
+                    args.comment.as_deref(),
                     args.version.as_deref(),
                     args.no_fail_on_exist,
                 )
                 .await;
             }
-            ModuleCommands::Precheck(args) => {
-                // Note: environment_id is defined but not currently used by handle_precheck
-                // We'll prompt for it if not provided to maintain consistency, but it won't be used
-                let _environment_id = resolve_environment_id(args.environment_id).await;
-                commands::module::handle_precheck(&args.file).await;
+            ModuleCommands::Promote(args) => {
+                commands::module::handle_promote(args).await;
+            }
+            ModuleCommands::Check { path } => {
+                commands::module::handle_check(&path).await;
             }
             ModuleCommands::List { track } => {
                 commands::module::handle_list(&track).await;
@@ -847,10 +848,15 @@ async fn main() {
                 commands::stack::handle_publish(
                     &args.path,
                     &args.track,
+                    args.revision.as_deref(),
+                    args.comment.as_deref(),
                     args.version.as_deref(),
                     args.no_fail_on_exist,
                 )
                 .await;
+            }
+            StackCommands::Promote(args) => {
+                commands::stack::handle_promote(args).await;
             }
             StackCommands::List { track } => {
                 commands::stack::handle_list(&track).await;
@@ -873,6 +879,9 @@ async fn main() {
             } => {
                 commands::stack::handle_deprecate(&stack, &track, &version, message.as_deref())
                     .await;
+            }
+            StackCommands::Check { path } => {
+                commands::stack::handle_check(&path).await;
             }
         },
         Commands::Policy { command } => match command {

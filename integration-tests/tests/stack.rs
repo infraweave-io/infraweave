@@ -3,7 +3,10 @@ use integration_tests::shared::{shared_scaffold, Fixture};
 #[cfg(test)]
 mod stack_tests {
     use super::*;
-    use env_common::download_to_vec_from_modules;
+    use env_common::{
+        download_to_vec_from_modules, errors::ModuleError, interface::GenericCloudHandler,
+        promote_stack,
+    };
     use env_defs::CloudProvider;
     use env_utils::read_tf_from_zip;
     use hcl::Expression;
@@ -16,7 +19,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/bucketcollection-dev/")
@@ -25,7 +28,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -97,6 +99,47 @@ mod stack_tests {
                     "bucket2__sse_algorithm",
                 ])
             );
+
+            assert!(
+                stack
+                    .s3_key
+                    .starts_with("bucketcollection/bucketcollection-"),
+                "s3_key should start with bucketcollection/bucketcollection"
+            );
+            assert!(
+                stack.s3_key.ends_with("-IW0.1.0.zip"),
+                "s3_key should end with IW version 0.1.0"
+            );
+            assert_eq!(
+                stack.s3_key.contains(&stack.version),
+                false,
+                "Version should not be in s3_key"
+            );
+            let original_s3key = stack.s3_key.clone();
+
+            promote_stack(
+                &handler,
+                &stack.module,
+                &stack.version,
+                &stack.track,
+                "0.1.2-alpha+test.10",
+                "alpha",
+                Some("It's a good idea"),
+            )
+            .await
+            .unwrap();
+
+            let stacks = handler
+                .get_all_latest_stack("alpha")
+                .await
+                .unwrap_or_default();
+            let promoted = stacks
+                .iter()
+                .find(|s| s.module == "bucketcollection")
+                .expect("stack bucketcollection was not promoted to alpha");
+            assert_eq!(promoted.version, "0.1.2-alpha+test.10");
+            assert_eq!(promoted.track, "alpha");
+            assert_eq!(promoted.s3_key, original_s3key);
         })
         .await;
     }
@@ -108,7 +151,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            let result = env_common::publish_stack(
+            let result = build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/bucketcollection-missing-region/")
@@ -117,7 +160,6 @@ mod stack_tests {
                     .to_string(),
                 "dev",
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await;
 
@@ -139,7 +181,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            let result = env_common::publish_stack(
+            let result = build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/bucketcollection-invalid-variable/")
@@ -148,7 +190,6 @@ mod stack_tests {
                     .to_string(),
                 "dev",
                 Some("0.1.2-dev+test.10"),
-                None,
             )
             .await;
 
@@ -170,7 +211,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/route53records-input-all/")
@@ -179,7 +220,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -271,7 +311,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/route53records-input-none/")
@@ -280,7 +320,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -372,7 +411,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/providermix/")
@@ -381,7 +420,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -457,7 +495,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/static-website/")
@@ -466,7 +504,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -530,7 +567,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/webapp-example/")
@@ -539,7 +576,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -629,7 +665,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/webapp-example-manual/")
@@ -638,7 +674,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.4-dev+test.10"),
-                None,
             )
             .await
             .unwrap();
@@ -784,7 +819,7 @@ mod stack_tests {
             // Publish S3Bucket module for s3bucket
             // Publish IAMRole module for iamrole
             // Publish the stack
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/bucket-with-policy-reference/")
@@ -793,7 +828,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.0-dev+test.1"),
-                None,
             )
             .await
             .unwrap();
@@ -882,7 +916,7 @@ mod stack_tests {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
 
-            env_common::publish_stack(
+            build_and_publish_stack(
                 &handler,
                 &current_dir
                     .join("stacks/bucketcollection-stack-vars/")
@@ -891,7 +925,6 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.0-dev+test.1"),
-                None,
             )
             .await
             .unwrap();
@@ -973,5 +1006,20 @@ mod stack_tests {
             );
         })
         .await;
+    }
+
+    async fn build_and_publish_stack(
+        handler: &GenericCloudHandler,
+        manifest_path: &str,
+        track: &str,
+        version_arg: Option<&str>,
+    ) -> anyhow::Result<(), ModuleError> {
+        match env_common::build_stack(handler, manifest_path).await {
+            Ok((stack_module, stack_zip)) => {
+                env_common::publish_stack(handler, version_arg, track, stack_module, stack_zip)
+                    .await
+            }
+            Err(e) => Err(e),
+        }
     }
 }

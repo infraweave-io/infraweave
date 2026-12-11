@@ -3,16 +3,16 @@ use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
 use env_defs::{
     get_module_identifier, Casings, CloudProvider, DeploymentManifest, DeploymentMetadata,
-    DeploymentSpec, ModuleManifest, ModuleResp, OciArtifactSet, ProviderResp, TfLockProvider,
-    TfOutput, TfVariable,
+    DeploymentSpec, ModuleManifest, ModuleResp, ModuleVersionDiff, OciArtifactSet, ProviderResp,
+    TfLockProvider, TfOutput, TfVariable,
 };
 use env_utils::{
     convert_module_example_variables_to_camel_case, copy_dir_recursive,
-    generate_module_example_deployment, get_providers_from_lockfile, get_terraform_lockfile,
-    get_tf_required_providers_from_tf_files, get_timestamp, merge_json_dicts, read_tf_from_zip,
-    run_terraform_provider_lock, semver_parse, tempdir, validate_module_schema,
-    validate_tf_backend_not_set, validate_tf_extra_environment_variables,
-    verify_output_name_roundtrip, verify_required_variables_are_set, verify_variable_claim_casing,
+    get_providers_from_lockfile, get_terraform_lockfile, get_tf_required_providers_from_tf_files,
+    get_timestamp, merge_json_dicts, read_tf_from_zip, run_terraform_provider_lock, semver_parse,
+    semver_parse_without_build, tempdir, validate_module_schema, validate_tf_backend_not_set,
+    validate_tf_extra_environment_variables, verify_output_name_roundtrip,
+    verify_required_variables_are_set, verify_variable_claim_casing,
     verify_variable_existence_and_type, verify_variable_name_roundtrip, zero_pad_semver,
 };
 use futures::stream::{self, StreamExt};
@@ -35,14 +35,12 @@ use crate::{
         utils::{ensure_track_matches_version, ModuleType},
     },
 };
+use uuid::Uuid;
 
-pub async fn publish_module(
+pub async fn build_module(
     handler: &GenericCloudHandler,
     manifest_path: &str,
-    track: &str,
-    version_arg: Option<&str>,
-    oci_artifact_set: Option<OciArtifactSet>,
-) -> anyhow::Result<(), ModuleError> {
+) -> Result<(ModuleResp, Vec<u8>), ModuleError> {
     let module_yaml_path = Path::new(manifest_path).join("module.yaml");
     let manifest = tokio::fs::read_to_string(&module_yaml_path)
         .await
@@ -55,25 +53,9 @@ pub async fn publish_module(
         .validate_all()
         .map_err(ModuleError::ValidationError)?;
 
-    if version_arg.is_some() {
-        // In case a version argument is provided
-        if module_yaml.spec.version.is_some() {
-            panic!("Version is not allowed when version is already set in module.yaml");
-        }
-        info!("Using version: {}", version_arg.as_ref().unwrap());
-        module_yaml.spec.version = Some(version_arg.unwrap().to_string());
-    }
-
     // let temp_dir = unzip_to_tempdir(zip_file).unwrap(); // TODO: no need to save to disk as intermeditary step
-    let module_format = format!(
-        "{}-{}",
-        module_yaml.spec.module_name.clone(),
-        module_yaml
-            .spec
-            .version
-            .clone()
-            .expect("Module is missing version")
-    );
+    let identifier = Uuid::now_v7().as_simple().to_string();
+    let module_format = format!("{}-{}", module_yaml.spec.module_name.clone(), identifier);
     let temp_dir = tempdir().map_err(|e| anyhow!(e))?;
     let temp_dir_path = temp_dir.path();
     let module_dir = temp_dir_path.join(module_format.clone());
@@ -128,22 +110,155 @@ pub async fn publish_module(
             module_inputs.push(new_block.clone());
         });
 
-    // TODO: improve the ability to switch between HCL and TFVariable, such as add from_block(), to_block().
-    publish_module_from_zip(
-        handler,
-        module_yaml,
-        track,
-        &zip_file,
-        oci_artifact_set,
-        Some(
-            module_inputs
-                .iter()
-                .map(|block| TfVariable::try_from(block))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
+    let tf_content = read_tf_from_zip(&zip_file).unwrap(); // Get all .tf-files concatenated into a single string
+
+    match validate_tf_backend_not_set(&tf_content) {
+        std::result::Result::Ok(_) => (),
+        Err(error) => {
+            println!("{}", error);
+            std::process::exit(1);
+        }
+    }
+    let tf_providers: Vec<ProviderResp> = get_providers_for_module(handler, &module_yaml).await?;
+    if tf_providers.is_empty() {
+        return Err(ModuleError::NoProvidersDefined(
+            module_yaml.metadata.name.clone(),
+        ));
+    }
+
+    let tf_provider_variables = tf_providers
+        .iter()
+        .flat_map(|provider| provider.tf_variables.clone())
+        .collect::<Vec<TfVariable>>();
+
+    match get_terraform_lockfile(&zip_file) {
+        Ok(_) => {
+            println!("Lock file exists, that's greate!");
+        }
+        Err(error) => {
+            return Err(ModuleError::TerraformNoLockfile(error));
+        }
+    }
+
+    match validate_module_schema(&manifest) {
+        Ok(_) => (),
+        Err(error) => {
+            return Err(ModuleError::InvalidModuleSchema(error.to_string()));
+        }
+    }
+
+    let _tf_variables = module_inputs
+        .iter()
+        .map(|block| TfVariable::try_from(block))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    let tf_variables = _tf_variables
+        .iter()
+        .filter(|x| !x.name.starts_with("INFRAWEAVE_"))
+        .cloned()
+        .collect::<Vec<TfVariable>>();
+    let tf_extra_environment_variables = _tf_variables
+        .iter()
+        .filter(|x| x.name.starts_with("INFRAWEAVE_"))
+        .map(|x| x.name.clone())
+        .collect::<Vec<String>>();
+    let tf_outputs = hcl::parse(&tf_content)
+        .expect("Failed to parse tf_content")
+        .blocks()
+        .filter(|b| b.identifier() == "output")
+        .map(|block| TfOutput::from_block(block))
+        .collect::<Result<Vec<_>, _>>()?;
+    let tf_required_providers = get_tf_required_providers_from_tf_files(&tf_content).unwrap();
+
+    if tf_required_providers.is_empty() {
+        return Err(ModuleError::NoRequiredProvidersDefined(
+            module_yaml.metadata.name.clone(),
+        ));
+    }
+
+    validate_tf_extra_environment_variables(&tf_extra_environment_variables, &tf_variables)?;
+
+    // Verify that all variable names can survive roundtrip case conversion
+    // (snake_case -> camelCase -> snake_case)
+    verify_variable_name_roundtrip(&tf_variables).map_err(|e| {
+        ModuleError::InvalidVariableNaming(format!("Module '{}': {}", module_yaml.metadata.name, e))
+    })?;
+
+    // Verify that all output names can survive roundtrip case conversion
+    // (snake_case -> camelCase -> snake_case)
+    verify_output_name_roundtrip(&tf_outputs).map_err(|e| {
+        ModuleError::InvalidOutputNaming(format!("Module '{}': {}", module_yaml.metadata.name, e))
+    })?;
+
+    let mut example_errors: Vec<(String, anyhow::Error)> = Vec::new();
+
+    if let Some(ref mut examples) = module_yaml.spec.examples {
+        for example in examples.iter() {
+            let example_variables = &example.variables;
+            if let Err(example_error) = is_all_module_example_variables_valid(
+                &tf_variables,
+                &tf_provider_variables,
+                example_variables,
+                &example.name,
+                Casings::SnakeCase,
+            ) {
+                example_errors.push((example.name.clone(), example_error));
+            }
+        }
+
+        examples.iter_mut().for_each(|example| {
+            example.variables = convert_module_example_variables_to_camel_case(&example.variables);
+        });
+    }
+
+    if !example_errors.is_empty() {
+        let combined_errors = example_errors
+            .iter()
+            .map(|(name, err)| format!("{}: {}", name, err))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(ModuleError::InvalidExampleVariable(combined_errors));
+    }
+
+    let tf_lock_providers: Vec<TfLockProvider> =
+        get_providers_from_lockfile(&get_terraform_lockfile(&zip_file).unwrap()).unwrap();
+
+    let infraweave_version =
+        std::env::var("VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+
+    let module = ModuleResp {
+        track: "".to_string(),
+        track_version: "".to_string(),
+        version: "".to_string(),
+        timestamp: get_timestamp(),
+        module: module_yaml.metadata.name.clone(),
+        module_name: module_yaml.spec.module_name.clone(),
+        module_type: "module".to_string(),
+        description: module_yaml.spec.description.clone(),
+        reference: module_yaml.spec.reference.clone(),
+        manifest: module_yaml.clone(),
+        module_path: Some(module_format),
+        tf_variables,
+        tf_outputs,
+        tf_providers,
+        tf_required_providers,
+        tf_lock_providers,
+        tf_extra_environment_variables,
+        s3_key: format!(
+            "{}/{}-{}-IW{}.zip",
+            &module_yaml.metadata.name, &module_yaml.metadata.name, identifier, infraweave_version
         ),
-    )
-    .await
+        oci_artifact_set: None,
+        stack_data: None,
+        version_diff: None,
+        cpu: module_yaml.spec.cpu.unwrap_or_else(get_default_cpu),
+        memory: module_yaml.spec.memory.unwrap_or_else(get_default_memory),
+        deprecated: false,
+        deprecated_message: None,
+        ..Default::default()
+    };
+    Ok((module, zip_file))
 }
 
 pub async fn write_module_to_path(
@@ -409,227 +524,75 @@ fn validate_providers(tf_providers: &Vec<ProviderResp>) {
     }
 }
 
-pub async fn publish_module_from_zip(
+pub async fn publish_module(
     handler: &GenericCloudHandler,
-    mut module_yaml: ModuleManifest,
+    version_arg: Option<&str>,
     track: &str,
-    zip_file: &[u8],
-    oci_artifact_set: Option<OciArtifactSet>,
-    module_variables: Option<Vec<TfVariable>>,
+    mut module: ModuleResp,
+    module_zip: Vec<u8>,
 ) -> Result<(), ModuleError> {
-    // Encode the zip file content to Base64
-    let zip_base64 = base64.encode(&zip_file);
-
-    let tf_content = read_tf_from_zip(&zip_file).unwrap(); // Get all .tf-files concatenated into a single string
-
-    let manifest =
-        serde_yaml::to_string(&module_yaml).expect("Failed to serialize module manifest to YAML");
-
-    match validate_tf_backend_not_set(&tf_content) {
-        std::result::Result::Ok(_) => (),
-        Err(error) => {
-            println!("{}", error);
-            std::process::exit(1);
+    if let Some(version) = version_arg {
+        if module.manifest.spec.version.is_some() {
+            panic!("Version both as argument and in manifest is not supported!")
         }
+        info!("Using version: {version}");
+        module.version = version.to_string();
+    } else if let Some(version) = &module.manifest.spec.version {
+        module.version = version.to_string();
+    } else {
+        panic!("No version provided as argument or in manifest!");
     }
+    ensure_track_matches_version(track, &module.version)?;
 
-    let tf_providers: Vec<ProviderResp> = get_providers_for_module(handler, &module_yaml).await?;
-    if tf_providers.is_empty() {
-        return Err(ModuleError::NoProvidersDefined(
-            module_yaml.metadata.name.clone(),
-        ));
-    }
+    module.track = track.to_string();
+    module.track_version = format!(
+        "{}#{}",
+        track,
+        zero_pad_semver(module.version.as_str(), 3).map_err(|e| anyhow::anyhow!(e))?
+    );
 
-    let tf_provider_variables = tf_providers
-        .iter()
-        .flat_map(|provider| provider.tf_variables.clone())
-        .collect::<Vec<TfVariable>>();
-
-    match get_terraform_lockfile(&zip_file) {
-        Ok(_) => {
-            println!("Lock file exists, that's greate!");
-        }
-        Err(error) => {
-            return Err(ModuleError::TerraformNoLockfile(error));
-        }
-    }
-
-    match validate_module_schema(&manifest) {
-        Ok(_) => (),
-        Err(error) => {
-            return Err(ModuleError::InvalidModuleSchema(error.to_string()));
-        }
-    }
-
-    let _tf_variables = match module_variables {
-        Some(vars) => vars,
-        None => hcl::parse(&tf_content)
-            .unwrap()
-            .blocks()
-            .filter(|b| b.identifier() == "variable")
-            .filter(|b| {
-                let name = b.labels[0].as_str().to_string();
-                !tf_provider_variables
-                    .iter()
-                    .any(|var| var.name.eq_ignore_ascii_case(&name))
-            })
-            .map(|block| TfVariable::try_from(block))
-            .collect::<Result<Vec<_>, _>>()?,
-    };
-
-    let tf_variables = _tf_variables
-        .iter()
-        .filter(|x| !x.name.starts_with("INFRAWEAVE_"))
-        .cloned()
-        .collect::<Vec<TfVariable>>();
-    let tf_extra_environment_variables = _tf_variables
-        .iter()
-        .filter(|x| x.name.starts_with("INFRAWEAVE_"))
-        .map(|x| x.name.clone())
-        .collect::<Vec<String>>();
-    let tf_outputs = hcl::parse(&tf_content)
-        .expect("Failed to parse tf_content")
-        .blocks()
-        .filter(|b| b.identifier() == "output")
-        .map(|block| TfOutput::from_block(block))
-        .collect::<Result<Vec<_>, _>>()?;
-    let tf_required_providers = get_tf_required_providers_from_tf_files(&tf_content).unwrap();
-
-    if tf_required_providers.is_empty() {
-        return Err(ModuleError::NoRequiredProvidersDefined(
-            module_yaml.metadata.name.clone(),
-        ));
-    }
-
-    validate_tf_extra_environment_variables(&tf_extra_environment_variables, &tf_variables)?;
-
-    // Verify that all variable names can survive roundtrip case conversion
-    // (snake_case -> camelCase -> snake_case)
-    verify_variable_name_roundtrip(&tf_variables).map_err(|e| {
-        ModuleError::InvalidVariableNaming(format!("Module '{}': {}", module_yaml.metadata.name, e))
-    })?;
-
-    // Verify that all output names can survive roundtrip case conversion
-    // (snake_case -> camelCase -> snake_case)
-    verify_output_name_roundtrip(&tf_outputs).map_err(|e| {
-        ModuleError::InvalidOutputNaming(format!("Module '{}': {}", module_yaml.metadata.name, e))
-    })?;
-
-    let module = module_yaml.metadata.name.clone();
-    let version = match module_yaml.spec.version.clone() {
-        Some(version) => version,
-        None => {
-            return Err(ModuleError::ModuleVersionMissing(
-                module_yaml.metadata.name.clone(),
-            ));
-        }
-    };
-
-    let manifest_version = semver_parse(&version).map_err(|e| anyhow::anyhow!(e))?;
-    ensure_track_matches_version(track, &version)?;
-
-    let mut example_errors: Vec<(String, anyhow::Error)> = Vec::new();
-
-    if let Some(ref mut examples) = module_yaml.spec.examples {
-        for example in examples.iter() {
-            let example_variables = &example.variables;
-            if let Err(example_error) = is_all_module_example_variables_valid(
-                &tf_variables,
-                &tf_provider_variables,
-                example_variables,
-                &example.name,
-                Casings::SnakeCase,
-            ) {
-                example_errors.push((example.name.clone(), example_error));
-            }
-        }
-
-        examples.iter_mut().for_each(|example| {
-            example.variables = convert_module_example_variables_to_camel_case(&example.variables);
-        });
-    }
-
-    if !example_errors.is_empty() {
-        let combined_errors = example_errors
-            .iter()
-            .map(|(name, err)| format!("{}: {}", name, err))
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(ModuleError::InvalidExampleVariable(combined_errors));
-    }
+    let version = semver_parse(&module.version).map_err(|e| anyhow::anyhow!(e))?;
 
     info!(
         "Publishing module: {}, version \"{}.{}.{}\", pre-release/track \"{}\", build \"{}\"",
-        module,
-        manifest_version.major,
-        manifest_version.minor,
-        manifest_version.patch,
-        manifest_version.pre,
-        manifest_version.build
+        module.module, version.major, version.minor, version.patch, version.pre, version.build
     );
 
     // In HTTP mode the server validates on its side, so skip client-side validation reads.
     if !http_client::is_http_mode_enabled() {
-        let _latest_version: Option<ModuleResp> =
-            match compare_latest_version(handler, &module, &version, track, ModuleType::Module)
-                .await
-            {
-                Ok(existing_version) => existing_version,
-                Err(error) => {
-                    return Err(ModuleError::ModuleVersionExists(
-                        version.to_string(),
-                        error.to_string(),
-                    ));
-                }
-            };
+        let _latest_version: Option<ModuleResp> = match compare_latest_version(
+            handler,
+            &module.module,
+            &module.version,
+            track,
+            ModuleType::Module,
+        )
+        .await
+        {
+            Ok(existing_version) => existing_version, // Returns existing module if newer, otherwise it's the first module version to be published
+            Err(error) => {
+                // If the module version already exists and is older, exit
+                return Err(ModuleError::ModuleVersionExists(
+                    module.version.clone(),
+                    error.to_string(),
+                ));
+            }
+        };
 
-        if let Ok(Some(_existing_stack)) = handler.get_latest_stack_version(&module, "").await {
+        if let Ok(Some(_existing_stack)) =
+            handler.get_latest_stack_version(&module.module, "").await
+        {
             return Err(ModuleError::ValidationError(format!(
                 "A stack with the name '{}' already exists. Modules and stacks cannot share the same name.",
-                module
+                module.module
             )));
         }
     }
 
     // Version diff feature has been deprecated - always set to None for backward compatibility
-    let version_diff = None;
+    module.version_diff = None;
 
-    let tf_lock_providers: Vec<TfLockProvider> =
-        get_providers_from_lockfile(&get_terraform_lockfile(&zip_file).unwrap()).unwrap();
-
-    let module = ModuleResp {
-        track: track.to_string(),
-        track_version: format!(
-            "{}#{}",
-            track,
-            zero_pad_semver(version.as_str(), 3).map_err(|e| anyhow::anyhow!(e))?
-        ),
-        version: version.clone(),
-        timestamp: get_timestamp(),
-        module: module_yaml.metadata.name.clone(),
-        module_name: module_yaml.spec.module_name.clone(),
-        module_type: "module".to_string(),
-        description: module_yaml.spec.description.clone(),
-        reference: module_yaml.spec.reference.clone(),
-        manifest: module_yaml.clone(),
-        tf_variables,
-        tf_outputs,
-        tf_providers,
-        tf_required_providers,
-        tf_lock_providers,
-        tf_extra_environment_variables,
-        s3_key: format!(
-            "{}/{}-{}.zip",
-            &module_yaml.metadata.name, &module_yaml.metadata.name, &version
-        ), // s3_key -> "{module}/{module}-{version}.zip"
-        oci_artifact_set,
-        stack_data: None,
-        version_diff,
-        cpu: module_yaml.spec.cpu.unwrap_or_else(get_default_cpu),
-        memory: module_yaml.spec.memory.unwrap_or_else(get_default_memory),
-        deprecated: false,
-        deprecated_message: None,
-    };
+    let zip_base64 = base64.encode(&module_zip);
 
     // HTTP API mode: send built module to server for upload/storage only
     if http_client::is_http_mode_enabled() {
@@ -639,124 +602,129 @@ pub async fn publish_module_from_zip(
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize module: {}", e)))?;
         let job_id = uuid::Uuid::new_v4().to_string();
 
-        http_client::http_publish_module(&zip_base64, &module_json, track, &version, &job_id)
-            .await
-            .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
+        http_client::http_publish_module(
+            &zip_base64,
+            &module_json,
+            track,
+            &module.version,
+            &job_id,
+        )
+        .await
+        .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
 
         info!("Module uploaded successfully via HTTP API");
         return Ok(());
     }
 
     let all_regions = handler.get_all_regions().await?;
+    let concurrency_limit_env = std::env::var("CONCURRENCY_LIMIT")
+        .unwrap_or_else(|_| "".to_string())
+        .parse::<usize>()
+        .unwrap_or(10);
 
-    // Handle module publishing and provider uploads based on whether OCI is available
-    match &handler.get_oci_client() {
-        Some(oci_client) => {
-            // When using OCI, only upload the OCI artifact
-            println!("Publishing module to OCI registry...");
-            oci_client.upload_module(&module, &zip_base64).await?;
-            info!("Successfully completed OCI module publishing");
-        }
-        None => {
-            let concurrency_limit_env = std::env::var("CONCURRENCY_LIMIT")
-                .unwrap_or_else(|_| "".to_string())
-                .parse::<usize>()
-                .unwrap_or(10);
+    let effective_concurrency_limit = if env_utils::runtime_env::has_local_provider_endpoints() {
+        debug!("Local endpoints configured, limiting all upload operations to concurrency of 1");
+        1
+    } else {
+        concurrency_limit_env
+    };
 
-            let effective_concurrency_limit =
-                if env_utils::runtime_env::has_local_provider_endpoints() {
-                    debug!("Local endpoints configured, limiting all upload operations to concurrency of 1");
-                    1
-                } else {
-                    concurrency_limit_env
-                };
+    println!(
+        "Publishing module and ensuring providers in all regions with concurrency limit: {}",
+        effective_concurrency_limit
+    );
 
-            println!("Publishing module and ensuring providers in all regions with concurrency limit: {}", effective_concurrency_limit);
+    // Combine all upload tasks into a single vector using boxed futures
+    let mut all_upload_tasks: Vec<
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ModuleError>> + Send>>,
+    > = Vec::new();
 
-            // Combine all upload tasks into a single vector using boxed futures
-            let mut all_upload_tasks: Vec<
-                std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<(), ModuleError>> + Send>,
-                >,
-            > = Vec::new();
+    // Add provider upload tasks
+    for region in all_regions.iter() {
+        for provider in module.tf_lock_providers.iter() {
+            let handler = handler.clone();
+            let region = region.clone();
+            let provider = provider.clone();
 
-            // Add provider upload tasks
-            for region in all_regions.iter() {
-                for provider in module.tf_lock_providers.iter() {
-                    let handler = handler.clone();
-                    let region = region.clone();
-                    let provider = provider.clone();
-
-                    let task = Box::pin(async move {
-                        let region_handler = handler.copy_with_region(&region).await;
-                        match upload_provider_cache(&region_handler, &provider).await {
-                            Ok(_) => {
-                                println!(
-                                    "Ensured provider {} ({}) is cached in region {}",
-                                    provider.source, provider.version, region
-                                );
-                                Ok(())
-                            }
-                            Err(error) => Err(ModuleError::UploadModuleError(format!(
-                                "Failed to upload provider {} to region {}: {}",
-                                provider.source, region, error
-                            ))),
-                        }
-                    });
-                    all_upload_tasks.push(task);
-                }
-            }
-
-            // Add module upload tasks
-            for region in all_regions.iter() {
-                let handler = handler.clone();
-                let region = region.clone();
-                let module_ref = module.clone();
-                let zip_base64_ref = zip_base64.clone();
-
-                let task = Box::pin(async move {
-                    let region_handler = handler.copy_with_region(&region).await;
-                    match upload_module(&region_handler, &module_ref, &zip_base64_ref).await {
-                        Ok(_) => {
-                            println!(
-                                "Module {} is cached in region {}",
-                                module_ref.module, region
-                            );
-                            Ok(())
-                        }
-                        Err(error) => Err(ModuleError::UploadModuleError(format!(
-                            "Failed to upload module {} to region {}: {}",
-                            module_ref.module, region, error
-                        ))),
+            let task = Box::pin(async move {
+                let region_handler = handler.copy_with_region(&region).await;
+                match upload_provider_cache(&region_handler, &provider).await {
+                    Ok(_) => {
+                        println!(
+                            "Ensured provider {} ({}) is cached in region {}",
+                            provider.source, provider.version, region
+                        );
+                        Ok(())
                     }
-                });
-                all_upload_tasks.push(task);
-            }
-
-            let concurrency_limit =
-                std::cmp::min(all_upload_tasks.len(), effective_concurrency_limit);
-            info!(
-                "Executing {} upload tasks with concurrency limit of {}",
-                all_upload_tasks.len(),
-                concurrency_limit
-            );
-
-            // Execute all tasks with the specified concurrency limit
-            let results: Vec<Result<(), ModuleError>> = stream::iter(all_upload_tasks)
-                .buffer_unordered(concurrency_limit)
-                .collect()
-                .await;
-
-            // Check if any uploads failed
-            for result in results {
-                result?;
-            }
-
-            info!("Successfully completed all provider and module uploads");
+                    Err(error) => Err(ModuleError::UploadModuleError(format!(
+                        "Failed to upload provider {} to region {}: {}",
+                        provider.source, region, error
+                    ))),
+                }
+            });
+            all_upload_tasks.push(task);
         }
     }
 
+    // Add module upload tasks
+    for region in all_regions.iter() {
+        let handler = handler.clone();
+        let region = region.clone();
+        let module_ref = module.clone();
+        let zip_base64_ref = zip_base64.clone();
+
+        let task = Box::pin(async move {
+            let region_handler = handler.copy_with_region(&region).await;
+            match upload_module(&region_handler, &module_ref, &zip_base64_ref, true).await {
+                Ok(_) => {
+                    println!(
+                        "Module {} is cached in region {}",
+                        module_ref.module, region
+                    );
+                    Ok(())
+                }
+                Err(error) => Err(ModuleError::UploadModuleError(format!(
+                    "Failed to upload module {} to region {}: {}",
+                    module_ref.module, region, error
+                ))),
+            }
+        });
+        all_upload_tasks.push(task);
+    }
+
+    let concurrency_limit = std::cmp::min(all_upload_tasks.len(), effective_concurrency_limit);
+    info!(
+        "Executing {} upload tasks with concurrency limit of {}",
+        all_upload_tasks.len(),
+        concurrency_limit
+    );
+
+    // Execute all tasks with the specified concurrency limit
+    let results: Vec<Result<(), ModuleError>> = stream::iter(all_upload_tasks)
+        .buffer_unordered(concurrency_limit)
+        .collect()
+        .await;
+
+    // Check if any uploads failed
+    for result in results {
+        result?;
+    }
+
+    info!("Successfully completed all provider and module uploads");
     Ok(())
+}
+
+pub async fn publish_module_from_zip(
+    _handler: &GenericCloudHandler,
+    mut _module_yaml: ModuleManifest,
+    _track: &str,
+    _zip_file: &[u8],
+    _oci_artifact_set: Option<OciArtifactSet>,
+    _module_variables: Option<Vec<TfVariable>>,
+) -> Result<(), ModuleError> {
+    Err(ModuleError::Other(anyhow::Error::msg(
+        "No longer supported, will be re-worked!",
+    )))
 }
 
 pub async fn get_providers_for_module(
@@ -790,6 +758,7 @@ pub async fn upload_module(
     handler: &GenericCloudHandler,
     module: &ModuleResp,
     zip_base64: &String,
+    make_latest: bool,
 ) -> anyhow::Result<(), anyhow::Error> {
     match handler
         .upload_file_base64(&module.s3_key, "modules", zip_base64)
@@ -803,7 +772,7 @@ pub async fn upload_module(
         }
     }
 
-    match insert_module(handler, module).await {
+    match insert_module(handler, module, make_latest).await {
         Ok(_) => {
             info!(
                 "Successfully published module {} metadata in region",
@@ -858,7 +827,7 @@ pub async fn server_publish_module(
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;
-        upload_module(&region_handler, module, &zip_base64.to_string())
+        upload_module(&region_handler, module, &zip_base64.to_string(), true)
             .await
             .map_err(|e| {
                 ModuleError::UploadModuleError(format!(
@@ -879,6 +848,7 @@ pub async fn server_publish_module(
 pub async fn insert_module(
     handler: &GenericCloudHandler,
     module: &ModuleResp,
+    make_latest: bool,
 ) -> anyhow::Result<String> {
     let module_table_placeholder = "modules";
 
@@ -908,29 +878,31 @@ pub async fn insert_module(
         }
     }));
 
-    // -------------------------
-    // Latest module version
-    // -------------------------
-    // It is inserted as a MODULE (above) but LATEST-prefix is used to differentiate stack and module (to reduce maintenance)
-    let latest_pk = if module.stack_data.is_some() {
-        "LATEST_STACK"
-    } else {
-        "LATEST_MODULE"
-    };
-    let mut latest_module_payload = serde_json::to_value(serde_json::json!({
-        "PK": latest_pk,
-        "SK": id.clone(),
-    }))?;
+    if make_latest {
+        // -------------------------
+        // Latest module version
+        // -------------------------
+        // It is inserted as a MODULE (above) but LATEST-prefix is used to differentiate stack and module (to reduce maintenance)
+        let latest_pk = if module.stack_data.is_some() {
+            "LATEST_STACK"
+        } else {
+            "LATEST_MODULE"
+        };
+        let mut latest_module_payload = serde_json::to_value(serde_json::json!({
+            "PK": latest_pk,
+            "SK": id.clone(),
+        }))?;
 
-    // Use the same module metadata to the latest module version
-    merge_json_dicts(&mut latest_module_payload, &module_value);
+        // Use the same module metadata to the latest module version
+        merge_json_dicts(&mut latest_module_payload, &module_value);
 
-    transaction_items.push(serde_json::json!({
-        "Put": {
-            "TableName": module_table_placeholder,
-            "Item": latest_module_payload
-        }
-    }));
+        transaction_items.push(serde_json::json!({
+            "Put": {
+                "TableName": module_table_placeholder,
+                "Item": latest_module_payload
+            }
+        }));
+    }
 
     let transaction_items_value = serde_json::json!(transaction_items);
     handler.transact_write(&transaction_items_value).await?;
@@ -1054,6 +1026,304 @@ pub async fn deprecate_module(
         module, version, track
     );
 
+    Ok(())
+}
+
+pub async fn promote_module(
+    handler: &GenericCloudHandler,
+    module: &str,
+    from_version: &str,
+    from_track: &str,
+    to_version: &str,
+    to_track: &str,
+    comment: Option<&str>,
+) -> anyhow::Result<()> {
+    ensure_track_matches_version(to_track, to_version)?;
+    match handler
+        .get_module_version(module, from_track, &from_version)
+        .await
+    {
+        Ok(Some(from_module_resp)) => {
+            if from_module_resp.deprecated {
+                return Err(anyhow!(format!(
+                    "source module {}@{} in track: {} is deprecated!",
+                    module, from_version, from_track
+                )));
+            }
+            match handler
+                .get_module_version(module, to_track, to_version)
+                .await
+            {
+                Ok(None) => {
+                    let mut to_module_resp = from_module_resp.clone();
+                    to_module_resp.track = to_track.to_string();
+                    to_module_resp.version = to_version.to_string();
+                    to_module_resp.track_version = format!(
+                        "{}#{}",
+                        to_track,
+                        zero_pad_semver(to_version, 3)
+                            .map_err(|e| anyhow::anyhow!(e))
+                            .unwrap()
+                    );
+                    to_module_resp.comment = comment.map(str::to_string);
+                    let (_diff, latest) =
+                        compare_with_latest_version(handler, &to_module_resp).await?;
+                    // Version diff feature has been deprecated - always set to None for backward compatibility
+                    to_module_resp.version_diff = None;
+                    match insert_module_all_regions(handler, to_module_resp, latest).await {
+                        Ok(_) => {
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            return Err(anyhow!("failed to upload to all regions: {}", e));
+                        }
+                    }
+                }
+                Ok(Some(_)) => {
+                    return Err(anyhow!(
+                        "there is already a version: {}@{} in track: {}",
+                        module,
+                        to_version,
+                        to_track
+                    ));
+                }
+                Err(e) => {
+                    return Err(anyhow!(
+                        "unable to query for {}@{} in track: {}: {}",
+                        module,
+                        to_version,
+                        to_track,
+                        e,
+                    ))
+                }
+            }
+        }
+        Ok(None) => {
+            return Err(anyhow!(
+                "can't find module to promote: {}@{} in track: {}",
+                module,
+                from_version,
+                from_track
+            ));
+        }
+        Err(e) => {
+            return Err(anyhow!(
+                "unable to query for {}@{} in track: {}: {}",
+                module,
+                from_version,
+                from_track,
+                e
+            ));
+        }
+    }
+}
+
+pub(super) async fn compare_with_latest_version(
+    handler: &GenericCloudHandler,
+    module_resp: &ModuleResp,
+) -> anyhow::Result<(Option<ModuleVersionDiff>, bool)> {
+    let latest = match handler
+        .get_latest_module_version(&module_resp.module, &module_resp.track)
+        .await
+    {
+        Ok(None) => return Ok((None, true)),
+        Ok(Some(module_resp)) => module_resp,
+        Err(e) => {
+            return Err(anyhow!(
+                "unable to get latest version for {} in track {}: {}",
+                &module_resp.module,
+                &module_resp.track,
+                e
+            ))
+        }
+    };
+
+    let latest_version = semver_parse(&latest.version).unwrap();
+    let this_version = semver_parse(&module_resp.version).unwrap();
+
+    if this_version.major >= latest_version.major {
+        if let Ordering::Greater = this_version.cmp_precedence(&latest_version) {
+            return Ok((
+                compare_with(handler, &module_resp, Some(latest))
+                    .await
+                    .unwrap(),
+                true,
+            ));
+        }
+        return Err(anyhow!(
+            "module {}@{} already exists with an equal or higher version({}) in track {}",
+            module_resp.module,
+            module_resp.version,
+            latest_version.to_string(),
+            module_resp.track
+        ));
+    }
+    match get_latest_version_before_next_major(handler, module_resp).await {
+        Ok(Some(latest)) => {
+            let latest_version = semver_parse(&latest.version).unwrap();
+            if let Ordering::Greater = this_version.cmp_precedence(&latest_version) {
+                return Ok((
+                    compare_with(handler, &module_resp, Some(latest))
+                        .await
+                        .unwrap(),
+                    false,
+                ));
+            }
+            return Err(anyhow!(
+                "module {} already exists with a higher version({}, same major) in track {}",
+                module_resp.module,
+                latest.version,
+                module_resp.track
+            ));
+        }
+        Ok(None) => Ok((None, false)),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) async fn get_latest_version_before_next_major(
+    handler: &GenericCloudHandler,
+    module_resp: &ModuleResp,
+) -> anyhow::Result<Option<ModuleResp>> {
+    let version = semver_parse_without_build(&module_resp.version).unwrap();
+    let upper_bound = format!(
+        "{}#{}",
+        module_resp.track,
+        zero_pad_semver(&format!("{}.0.0", version.major + 1), 3)
+            .map_err(|e| anyhow::anyhow!(e))?
+    );
+    match get_all_module_versions_all(handler, &module_resp.module, &module_resp.track).await {
+        Ok(modules) => {
+            let mut candidates: Vec<_> = modules
+                .iter()
+                .filter(|m| m.track_version < upper_bound)
+                .collect();
+            candidates.sort_by_key(|m| m.track_version.clone());
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some((*candidates.iter().next_back().unwrap()).to_owned()));
+        }
+        Err(e) => {
+            return Err(anyhow!(
+                "unable to get versions for {} in track {}: {}",
+                &module_resp.module,
+                &module_resp.track,
+                e
+            ));
+        }
+    }
+}
+
+pub(super) async fn get_all_module_versions_all(
+    handler: &GenericCloudHandler,
+    module: &str,
+    track: &str,
+) -> anyhow::Result<Vec<ModuleResp>> {
+    handler.get_all_module_versions(module, track).await
+}
+
+pub(super) async fn compare_with(
+    handler: &GenericCloudHandler,
+    next_module_resp: &ModuleResp,
+    previous_module_resp: Option<ModuleResp>,
+) -> anyhow::Result<Option<ModuleVersionDiff>> {
+    if let Some(previous_module_resp) = previous_module_resp {
+        let previous_module_hcl_str = tf_code_for(handler, &previous_module_resp).await?;
+        let next_module_hcl_str = tf_code_for(handler, next_module_resp).await?;
+
+        // Compare with existing hcl blocks in current version
+        let (additions, changes, deletions) =
+            env_utils::diff_modules(&previous_module_hcl_str, &next_module_hcl_str);
+
+        return Ok(Some(ModuleVersionDiff {
+            added: additions,
+            changed: changes,
+            removed: deletions,
+            previous_version: previous_module_resp.version.clone(),
+        }));
+    }
+    Ok(None)
+}
+
+pub(super) async fn tf_code_for(
+    handler: &GenericCloudHandler,
+    module_resp: &ModuleResp,
+) -> anyhow::Result<String> {
+    let s3_key = &module_resp.s3_key;
+    let zip = download_to_vec_from_modules(handler, s3_key).await;
+
+    // Extract all hcl blocks from the zip file
+    match env_utils::read_tf_from_zip(&zip) {
+        Ok(hcl_str) => Ok(hcl_str),
+        Err(error) => Err(anyhow!(
+            "unable to extract terraform code from {}@{} in track {}: {}",
+            module_resp.module,
+            module_resp.version,
+            module_resp.track,
+            error
+        )),
+    }
+}
+
+async fn insert_module_all_regions(
+    handler: &GenericCloudHandler,
+    module_resp: ModuleResp,
+    make_latest: bool,
+) -> Result<(), ModuleError> {
+    let all_regions = handler.get_all_regions().await?;
+    let concurrency_limit_env = std::env::var("CONCURRENCY_LIMIT")
+        .unwrap_or_else(|_| "".to_string())
+        .parse::<usize>()
+        .unwrap_or(10);
+
+    let effective_concurrency_limit = if env_utils::runtime_env::has_local_provider_endpoints() {
+        debug!("Local endpoints configured, limiting all upload operations to concurrency of 1");
+        1
+    } else {
+        concurrency_limit_env
+    };
+
+    let mut all_upload_tasks: Vec<
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ModuleError>> + Send>>,
+    > = Vec::new();
+
+    for region in all_regions.iter() {
+        let handler = handler.clone();
+        let region = region.clone();
+        let module_ref = module_resp.clone();
+
+        let task = Box::pin(async move {
+            let region_handler = handler.copy_with_region(&region).await;
+            match insert_module(&region_handler, &module_ref, make_latest).await {
+                Ok(_) => Ok(()),
+                Err(e) => Err(ModuleError::UploadModuleError(format!(
+                    "Unable to promote {} in region {}: {}",
+                    module_ref.module, region, e
+                ))),
+            }
+        });
+        all_upload_tasks.push(task);
+    }
+    let concurrency_limit = std::cmp::min(all_upload_tasks.len(), effective_concurrency_limit);
+    info!(
+        "Executing {} upload tasks with concurrency limit of {}",
+        all_upload_tasks.len(),
+        concurrency_limit
+    );
+
+    // Execute all tasks with the specified concurrency limit
+    let results: Vec<Result<(), ModuleError>> = stream::iter(all_upload_tasks)
+        .buffer_unordered(concurrency_limit)
+        .collect()
+        .await;
+
+    // Check if any uploads failed
+    for result in results {
+        result?;
+    }
+
+    info!("Successfully promoted in all regions");
     Ok(())
 }
 
@@ -1183,35 +1453,6 @@ pub async fn get_modules_download_url(
         }
     };
     Ok(url)
-}
-
-pub async fn precheck_module(manifest_path: &String) -> anyhow::Result<(), anyhow::Error> {
-    let module_yaml_path = Path::new(manifest_path).join("module.yaml");
-    let manifest = tokio::fs::read_to_string(&module_yaml_path)
-        .await
-        .expect("Failed to read module manifest file");
-
-    let module_yaml =
-        serde_yaml::from_str::<ModuleManifest>(&manifest).expect("Failed to parse module manifest");
-
-    // println!("Prechecking module: {}", module_yaml.metadata.name);
-    // println!("Full module: {:#?}", module_yaml);
-    // println!("Examples: {:#?}", module_yaml.spec.examples);
-
-    let module_spec = &module_yaml.spec.clone();
-    let examples = &module_spec.examples;
-
-    if let Some(examples) = examples {
-        for example in examples {
-            let example_claim = generate_module_example_deployment(module_spec, example);
-            let claim_str = serde_yaml::to_string(&example_claim)?;
-            info!("{}", claim_str);
-        }
-    } else {
-        info!("No examples found in module.yaml, consider adding some to guide your users");
-    }
-
-    Ok(())
 }
 
 fn is_all_module_example_variables_valid(
@@ -1865,6 +2106,7 @@ bucketName: some-bucket-name
                 tf_variables: Vec::with_capacity(0),
                 tf_extra_environment_variables: Vec::with_capacity(0),
                 s3_key: "".to_string(),
+                ..Default::default()
             },
             ProviderResp {
                 name: "aws2".to_string(),
@@ -1889,6 +2131,7 @@ bucketName: some-bucket-name
                 tf_variables: Vec::with_capacity(0),
                 tf_extra_environment_variables: Vec::with_capacity(0),
                 s3_key: "".to_string(),
+                ..Default::default()
             },
         ];
         validate_providers(&tf_providers);
@@ -1920,6 +2163,7 @@ bucketName: some-bucket-name
                 tf_variables: Vec::with_capacity(0),
                 tf_extra_environment_variables: Vec::with_capacity(0),
                 s3_key: "".to_string(),
+                ..Default::default()
             },
             ProviderResp {
                 name: "aws2".to_string(),
@@ -1944,6 +2188,7 @@ bucketName: some-bucket-name
                 tf_variables: Vec::with_capacity(0),
                 tf_extra_environment_variables: Vec::with_capacity(0),
                 s3_key: "".to_string(),
+                ..Default::default()
             },
         ];
         validate_providers(&tf_providers);
@@ -1976,6 +2221,7 @@ bucketName: some-bucket-name
                 tf_variables: Vec::with_capacity(0),
                 tf_extra_environment_variables: Vec::with_capacity(0),
                 s3_key: "".to_string(),
+                ..Default::default()
             },
             ProviderResp {
                 name: "aws2".to_string(),
@@ -2000,6 +2246,7 @@ bucketName: some-bucket-name
                 tf_variables: Vec::with_capacity(0),
                 tf_extra_environment_variables: Vec::with_capacity(0),
                 s3_key: "".to_string(),
+                ..Default::default()
             },
         ];
         validate_providers(&tf_providers);

@@ -1,6 +1,6 @@
 #![cfg(feature = "local")]
 use env_common::interface::GenericCloudHandler;
-use env_common::logic::{publish_module, publish_provider};
+use env_common::logic::{build_module, publish_module, publish_provider};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::{runners::AsyncRunner, ContainerAsync, GenericImage, ImageExt};
 
@@ -127,7 +127,7 @@ async fn bootstrap_resources() -> anyhow::Result<()> {
     let provider_path = "integration-tests/providers/aws-5";
     if std::path::Path::new(provider_path).exists() {
         println!("Publishing sample provider: {}", provider_path);
-        match publish_provider(&handler, provider_path, Some("0.1.2")).await {
+        match publish_provider(&handler, provider_path, None, None, Some("0.1.2")).await {
             Ok(_) => println!("Provider aws published successfully!"),
             Err(e) => println!("Warning: Failed to publish provider: {:?}", e),
         }
@@ -140,7 +140,13 @@ async fn bootstrap_resources() -> anyhow::Result<()> {
     if std::path::Path::new(module_path).exists() {
         println!("Publishing sample module: {}", module_path);
         // Using "stable" track and version "1.0.0"
-        match publish_module(&handler, module_path, "stable", Some("1.0.0"), None).await {
+        let result = match build_module(&handler, module_path).await {
+            Ok((module, zip)) => {
+                publish_module(&handler, Some("1.0.0"), "stable", module, zip).await
+            }
+            Err(e) => Err(e),
+        };
+        match result {
             Ok(_) => println!("Module s3bucket-simple published successfully!"),
             Err(e) => println!("Warning: Failed to publish module: {:?}", e),
         }

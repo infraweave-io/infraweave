@@ -1,18 +1,24 @@
 use anyhow::Result;
+use clap::Args;
+use comfy_table::presets::UTF8_FULL;
+use comfy_table::{Cell, CellAlignment, ColumnConstraint, ContentArrangement, Row, Table, Width};
 use env_common::{
     errors::ModuleError,
-    logic::{deprecate_module, precheck_module, publish_module, write_module_to_path},
+    logic::{build_module, deprecate_module, promote_module, publish_module, write_module_to_path},
 };
 use env_defs::{CloudProvider, ModuleExample, ModuleManifest};
+use env_utils::to_camel_case;
 use http_client::{
     http_deprecate_module, http_get_all_latest_modules, http_get_all_versions_for_module,
     http_get_module_version, is_http_mode_enabled, is_not_found_error,
 };
 use log::{error, info};
+use semver::Prerelease;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::{exit_on_err, exit_on_none};
-use crate::current_region_handler;
+use crate::{current_region_handler, table::format_table_with_title};
 
 async fn fetch_all_latest_modules(track: &str) -> Result<Vec<env_defs::ModuleResp>> {
     if is_http_mode_enabled() {
@@ -76,34 +82,169 @@ async fn do_deprecate_module(
 pub async fn handle_publish(
     path: &str,
     track: &str,
+    revision: Option<&str>,
+    comment: Option<&str>,
     version: Option<&str>,
     no_fail_on_exist: bool,
 ) {
-    match publish_module(&current_region_handler().await, path, track, version, None).await {
-        Ok(_) => {
-            info!("Module published successfully");
-        }
-        Err(ModuleError::ModuleVersionExists(version, error)) => {
-            if no_fail_on_exist {
-                info!(
-                    "Module version {} already exists: {}, but continuing due to --no-fail-on-exist",
-                    version, error
-                );
-            } else {
-                error!("Module already exists, exiting with error: {}", error);
-                std::process::exit(1);
+    let handler = &current_region_handler().await;
+    match build_module(handler, path).await {
+        Ok((module, zip)) => {
+            println!("Built module");
+            let mut module = module;
+            module.revision = revision.map(str::to_string);
+            module.comment = Some(format!(
+                "{}@{}: {}",
+                whoami::username().unwrap_or_else(|_| "<unknown>".to_string()),
+                whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
+                comment.unwrap_or_else(|| "")
+            ));
+            match publish_module(handler, version, track, module, zip).await {
+                Ok(_) => println!("Published module"),
+                Err(ModuleError::ModuleVersionExists(version, error)) => {
+                    if no_fail_on_exist {
+                        println!(
+                            "Module version {} already exists: {}, but continuing due to --no-fail-on-exist exits with success",
+                            version, error
+                        );
+                    } else {
+                        error!("Module already exists, exiting with error: {}", error);
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    error!("Failed to publish stack: {}", e);
+                    std::process::exit(1);
+                }
             }
         }
         Err(e) => {
-            error!("Failed to publish module: {}", e);
+            error!("Failed to build module: {}", e);
             std::process::exit(1);
         }
     }
 }
 
-pub async fn handle_precheck(file: &str) {
-    exit_on_err(precheck_module(&file.to_string()).await);
-    info!("Module prechecked successfully");
+pub async fn handle_check(path: &str) {
+    const REQUIRED_CONTENT: &str = "Y";
+    match build_module(&current_region_handler().await, path).await {
+        Ok((module_resp, _)) => {
+            println!(
+                "Module \"{}\" @ {} builds",
+                module_resp.manifest.metadata.name, path
+            );
+
+            let mut rows: Vec<Vec<Cell>> = Vec::new();
+            let mut seen_provider_variables = HashSet::new();
+            module_resp
+                .tf_providers
+                .iter()
+                .flat_map(|p| p.tf_variables.iter())
+                .filter(|v| seen_provider_variables.insert(v.name.clone()))
+                .for_each(|v| {
+                    rows.push(vec![
+                        Cell::new(&v.name),
+                        if v.required() {
+                            Cell::new(REQUIRED_CONTENT)
+                                .fg(comfy_table::Color::Red)
+                                .add_attribute(comfy_table::Attribute::Bold)
+                        } else {
+                            Cell::new("N")
+                        },
+                        match &v.default {
+                            Some(val) => match serde_json::to_string_pretty(&val) {
+                                Ok(json_str) => Cell::new(json_str),
+                                Err(_) => Cell::new(val.to_string()),
+                            },
+                            None => Cell::new("N/A"),
+                        },
+                        match serde_yaml::to_string(
+                            &serde_json::json!({"variables": { to_camel_case(&v.name): "<value>"}}),
+                        ) {
+                            Ok(yaml_string) => Cell::new(format!(
+                                "YAML:\n{}\nPython:\n{}=<value>",
+                                yaml_string.replace("\"<value>\"", "<value>"),
+                                &v.name
+                            )),
+                            Err(err) => Cell::new(format!("{err}")),
+                        },
+                    ]);
+                });
+            module_resp.tf_variables.iter().for_each(|v| {
+                rows.push(vec![
+                    Cell::new(&v.name),
+                    if v.required() {
+                        Cell::new(REQUIRED_CONTENT)
+                            .fg(comfy_table::Color::Red)
+                            .add_attribute(comfy_table::Attribute::Bold)
+                    } else {
+                        Cell::new("N")
+                    },
+                    match &v.default {
+                        Some(val) => match serde_json::to_string_pretty(&val) {
+                            Ok(json_str) => Cell::new(json_str),
+                            Err(_) => Cell::new(val.to_string()),
+                        },
+                        None => Cell::new("N/A"),
+                    },
+                    match serde_yaml::to_string(
+                        &serde_json::json!({"variables": { to_camel_case(&v.name): "<value>" }}),
+                    ) {
+                        Ok(yaml_string) => Cell::new(format!(
+                            "YAML:\n{}\nPython:\n{}=<value>",
+                            yaml_string.replace("\"<value>\"", "<value>"),
+                            &v.name,
+                        )),
+                        Err(err) => Cell::new(format!("{err}")),
+                    },
+                ]);
+            });
+
+            let mut required_variables_table = Table::new();
+            required_variables_table
+                .load_preset(UTF8_FULL)
+                .set_header(vec!["Variable", "Required", "Default", "Assign"]);
+            required_variables_table.set_content_arrangement(ContentArrangement::Dynamic);
+            if let Some(column) = required_variables_table.column_mut(1) {
+                column.set_cell_alignment(CellAlignment::Center);
+            }
+            if let Some(column) = required_variables_table.column_mut(2) {
+                column.set_constraint(ColumnConstraint::UpperBoundary(Width::Fixed(90)));
+            }
+            let mut variables_table = required_variables_table.clone();
+
+            for row in rows {
+                if row[1].content() == REQUIRED_CONTENT {
+                    required_variables_table.add_row(Row::from(row.clone()));
+                }
+                variables_table.add_row(Row::from(row.clone()));
+            }
+
+            println!(
+                "{}",
+                format_table_with_title(&required_variables_table, "Required Variables")
+            );
+            println!(
+                "{}",
+                format_table_with_title(&variables_table, "All variables")
+            );
+
+            let mut output_table = Table::new();
+            output_table
+                .load_preset(UTF8_FULL)
+                .set_header(vec!["Output"]);
+
+            module_resp.tf_outputs.iter().for_each(|o| {
+                output_table.add_row(vec![o.name.clone()]);
+            });
+
+            println!("{}", format_table_with_title(&output_table, "Outputs"));
+        }
+        Err(e) => {
+            error!("Failed to build module: {}", e);
+            std::process::exit(1);
+        }
+    }
 }
 
 pub async fn handle_list(track: &str) {
@@ -340,4 +481,93 @@ fn get_src_path(path: &Path) -> PathBuf {
         panic!("Could not find src folder, are you in a module repo?");
     }
     src_path
+}
+
+#[derive(Args)]
+pub struct ModulePromoteArgs {
+    /// Name of module to promote, e.g s3bucket,
+    module: String,
+    /// From track, e.g. dev, beta, stable
+    #[arg(long)]
+    from_track: String,
+    /// Version in from track to promote
+    #[arg(long)]
+    from_version: String,
+    /// To track, e.g. dev, beta, stable
+    #[arg(long)]
+    to_track: String,
+    /// Version in the to track, can be left empty to keep version
+    #[arg(long)]
+    to_version: Option<String>,
+    /// Metadata field for storing details about the publish (might be runid from github, or a reason)
+    #[arg(short, long)]
+    comment: Option<String>,
+}
+
+pub async fn handle_promote(args: ModulePromoteArgs) {
+    if is_http_mode_enabled() {
+        error!("Module promote is not supported in HTTP mode");
+        std::process::exit(1);
+    }
+    let to_version = args
+        .to_version
+        .unwrap_or_else(|| version_for_track(&args.from_version, &args.to_track));
+    let handler = &current_region_handler().await;
+    let comment = Some(format!(
+        "{}@{}: {}",
+        whoami::username().unwrap_or_else(|_| "<unknown>".to_string()),
+        whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
+        args.comment.unwrap_or_default()
+    ));
+    match promote_module(
+        handler,
+        &args.module,
+        &args.from_version,
+        &args.from_track,
+        &to_version,
+        &args.to_track,
+        comment.as_deref(),
+    )
+    .await
+    {
+        Ok(_) => {
+            println!(
+                "Module: {} {}@{} has been promoted to {}@{}",
+                &args.module, &args.from_version, &args.from_track, &to_version, &args.to_track
+            );
+        }
+        Err(e) => {
+            error!("Promotion failed, {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn version_for_track(version: &str, track: &str) -> String {
+    let mut to_version = semver::Version::parse(version).unwrap();
+    if track != "stable" {
+        to_version.pre = Prerelease::new(track).unwrap();
+    } else {
+        to_version.pre = Prerelease::EMPTY;
+    }
+    to_version.to_string()
+}
+
+#[cfg(test)]
+mod test_version_for_track {
+
+    use super::version_for_track;
+
+    #[test]
+    fn from_dev_to_alpha() {
+        assert_eq!(
+            version_for_track("1.0.0-dev+abc", "alpha"),
+            "1.0.0-alpha+abc"
+        );
+    }
+
+    #[test]
+    fn from_dev_to_stable() {
+        assert_eq!(version_for_track("1.0.0-dev+abc", "stable"), "1.0.0+abc");
+    }
 }
