@@ -7,6 +7,7 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+rustls = { workspace = true }
 clap = { version = "4.5", features = ["derive"] }
 clap-markdown = "0.1"
 reqwest = { workspace = true }
@@ -20,13 +21,13 @@ chrono = { workspace = true }
 anyhow = { workspace = true }
 serde_yaml = { workspace = true }
 log = { workspace = true }
-ring = "0.17.12"
+sha2 = { workspace = true }
 base64 = { workspace = true }
 hostname = "0.4"
 ratatui = "0.28"
 crossterm = "0.28"
 arboard = "3.4"
-self_update = "0.42"
+self_update = "0.43"
 semver = { workspace = true }
 dirs = { workspace = true }
 inquire = "0.9"

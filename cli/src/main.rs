@@ -629,6 +629,10 @@ enum AdminCommands {
 
 #[tokio::main]
 async fn main() {
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does, rather than rely on rustls picking one from its enabled features.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     let cli = Cli::parse();
 
     match &cli.command {
