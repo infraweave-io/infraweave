@@ -1,0 +1,49 @@
+name: Setup Rust
+description: >-
+  Install the Rust version pinned in rust-toolchain.toml with the minimal
+  profile plus rustfmt and clippy. The toolchain file's own profile and
+  components are meant for developers and are not installed. Every other
+  installed toolchain is removed so rust-cache keys stay stable. RUSTUP_TOOLCHAIN
+  is exported so later steps use this toolchain and rustup does not add the
+  file's components on the first cargo call.
+inputs:
+  targets:
+    description: Extra Rust targets to install, separated by spaces or commas.
+    required: false
+    default: ""
+outputs:
+  toolchain:
+    description: The channel read from rust-toolchain.toml.
+    value: ${{ steps.install.outputs.toolchain }}
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain (version from rust-toolchain.toml)
+      id: install
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        toolchain=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
+        if [ -z "$toolchain" ]; then
+          echo "::error file=rust-toolchain.toml::no channel found in rust-toolchain.toml"
+          exit 1
+        fi
+        args=(--no-self-update --profile minimal --component rustfmt --component clippy)
+        for target in ${TARGETS//,/ }; do
+          args+=(--target "$target")
+        done
+        rustup toolchain install "$toolchain" "${args[@]}"
+        # Keep only the pinned toolchain: rust-cache (>= v2.9.0) hashes every
+        # installed toolchain into its cache key, so preinstalled runner
+        # toolchains (e.g. a new stable) would give a cold cache.
+        for tc in $(rustup toolchain list | cut -d' ' -f1); do
+          case "$tc" in
+            "$toolchain"-*) ;;
+            *) rustup toolchain uninstall "$tc" ;;
+          esac
+        done
+        echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+        echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+        RUSTUP_TOOLCHAIN="$toolchain" rustc -vV

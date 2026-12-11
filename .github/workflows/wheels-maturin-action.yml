@@ -38,11 +38,7 @@ jobs:
           fetch-depth: 1
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Check Cargo.lock up to date
         run: cargo update --workspace --locked --quiet
@@ -73,11 +69,7 @@ jobs:
           fetch-depth: 1
       
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          rustc -vV
+        uses: ./.github/actions/setup-rust
 
       - name: Set version in Cargo.toml
         shell: bash
@@ -122,16 +114,10 @@ jobs:
           fetch-depth: 1
       
       - name: Install Rust toolchain (from rust-toolchain.toml)
-        shell: bash
-        run: |
-          rustup set profile minimal
-          rustup toolchain install
-          rustup target add "${{ matrix.rust_target }}"
-          # Keep only the pinned toolchain: rust-cache hashes every installed one into its key.
-          for tc in $(rustup toolchain list | grep -v active | cut -d' ' -f1); do
-            rustup toolchain uninstall "$tc"
-          done
-          rustc -vV
+        id: rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Set version in Cargo.toml
         shell: bash
@@ -159,10 +145,13 @@ jobs:
           sed -i.bak 's/^version = ".*"/dynamic = ["version"]/' infraweave_py/pyproject.toml
           rm -f infraweave_py/pyproject.toml.bak
       
+      # The manylinux container installs its own Rust. Name the version, so it
+      # does not install from rust-toolchain.toml with the developer profile.
       - name: Build wheels (linux)
         if: matrix.runner == 'ubuntu-latest'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
+          rust-toolchain: ${{ steps.rust.outputs.toolchain }}
           target: ${{ matrix.rust_target }}
           args: --release --out dist -i ${{ env.PY_VERSIONS }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
           manylinux: ${{ endsWith(matrix.rust_target, 'musl') && 'musllinux_1_2' || '2_28' }}
