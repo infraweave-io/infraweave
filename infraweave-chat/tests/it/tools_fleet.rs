@@ -1,12 +1,10 @@
 //! Catalog listings that span pages and deprecated items, and the cross-project
 //! fleet tools (`find_deployments`, `find_module_usage`).
 
-mod support;
-
+use crate::support::fixtures::{fleet_row, module_resp, PROJECTS, PROJECT_ID};
+use crate::support::scenario::Scenario;
+use crate::support::script::{result_sent_on_call, text_response, tool_call};
 use serde_json::{json, Value};
-use support::fixtures::{fleet_row, module_resp, PROJECTS, PROJECT_ID};
-use support::scenario::Scenario;
-use support::script::{result_sent_on_call, text_response, tool_call};
 
 const OTHER_PROJECT: &str = "222222222222";
 const FLEET_USW2: &str = "/api/v1/fleet/deployments/us-west-2";

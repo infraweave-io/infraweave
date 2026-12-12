@@ -3,6 +3,8 @@
 // .config/nextest.toml and the CI shards match on the module path
 // (for example `test(/^operator::/)`), so a module rename moves its tests
 // between groups and shards.
+// Test files belong in tests/it/ and must be declared here; a file directly
+// under tests/ builds as its own binary.
 mod cli_http;
 mod infra;
 mod module;
