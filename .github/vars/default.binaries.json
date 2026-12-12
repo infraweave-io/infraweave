@@ -12,6 +12,9 @@
         "targets": [
             "linux-amd64-musl",
             "linux-arm64-musl"
+        ],
+        "features": [
+            "aws"
         ]
     },
     {
@@ -19,6 +22,9 @@
         "targets": [
             "linux-amd64-musl",
             "linux-arm64-musl"
+        ],
+        "features": [
+            "aws"
         ]
     },
     {
@@ -33,6 +39,9 @@
         "targets": [
             "linux-amd64-musl",
             "linux-arm64-musl"
+        ],
+        "features": [
+            "aws"
         ]
     },
     {
@@ -47,6 +56,9 @@
         "targets": [
             "linux-amd64-musl",
             "linux-arm64-musl"
+        ],
+        "features": [
+            "aws"
         ]
     },
     {

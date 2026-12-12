@@ -19,6 +19,12 @@ if [[ -z "${BINARIES:-}" ]]; then
   BINARIES=$(cat .github/vars/default.binaries.json)
 fi
 
+# Validate only the images whose binary FEATURES selects. They are still
+# checked against the unfiltered BINARIES, so an image whose binary is missing
+# from BINARIES remains an error.
+source "$(dirname "$0")/lib_features.sh"
+DOCKER_IMAGES=$(filter_docker_images "$BINARIES" <<< "$DOCKER_IMAGES")
+
 # Initialize summary
 summary="# Docker Binary Validation Results\n\n"
 errors=()
