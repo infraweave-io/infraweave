@@ -42,5 +42,9 @@
     {
         "from": "anchore/syft:v1.44.0",
         "to": "syft:v1.44.0"
+    },
+    {
+        "from": "testcontainers/ryuk:0.11.0",
+        "to": "ryuk:0.11.0"
     }
 ]
