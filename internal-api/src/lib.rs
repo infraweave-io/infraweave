@@ -8,6 +8,7 @@ pub mod aws_handlers;
 #[cfg(feature = "azure")]
 pub mod azure_handlers;
 mod common;
+#[cfg(feature = "aws")]
 mod cost;
 mod deployment_routes;
 pub mod handlers;

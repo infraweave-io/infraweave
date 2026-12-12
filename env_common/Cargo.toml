@@ -7,9 +7,14 @@ publish.workspace = true
 
 [features]
 # Enables the `telemetry` orchestrator (`init_tracing`/`shutdown_tracing`),
-# pulling in the generic tracing setup plus the AWS X-Ray exporter. Off by
+# pulling in the generic tracing setup plus, with `aws`, the X-Ray exporter. Off by
 # default so non-telemetry consumers stay lightweight.
-otel = ["env_utils/otel", "env_aws_direct/otel"]
+otel = ["env_utils/otel", "env_aws_direct?/otel"]
+# The clouds this crate can talk to. No defaults: every crate reaches a cloud
+# only through its own `aws` / `azure` features, so a build with
+# `--no-default-features --features <cloud>` contains only that cloud.
+aws = ["dep:env_aws_direct", "http_client/aws"]
+azure = ["dep:env_azure", "dep:env_azure_direct", "http_client/azure"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -30,9 +35,9 @@ oci-client = "0.15.0"
 reqwest = { workspace = true }
 uuid = { workspace = true, features = ["v7"] }
 
-env_aws_direct = { path = "../env_aws_direct" }
-env_azure = { path = "../env_azure" }
-env_azure_direct = { path = "../env_azure_direct" }
+env_aws_direct = { path = "../env_aws_direct", optional = true }
+env_azure = { path = "../env_azure", optional = true }
+env_azure_direct = { path = "../env_azure_direct", optional = true }
 env_defs = { path = "../defs" }
 http_client = { path = "../http_client" }
 env_utils = { path = "../utils" }

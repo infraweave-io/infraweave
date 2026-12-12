@@ -1073,7 +1073,10 @@ struct AccountCostQuery {
 /// Lets a browser reuse a cost answer as long as the API would: Cost Explorer only refreshes a
 /// few times a day, and each question asked of it is billed. `private`, since the answer depends
 /// on who asks, so a shared cache such as CloudFront must not keep it.
+/// Cost Explorer is AWS; without `aws` the cost routes only answer errors.
+#[cfg_attr(not(feature = "aws"), allow(unused_mut))]
 fn cost_response(mut response: axum::response::Response) -> axum::response::Response {
+    #[cfg(feature = "aws")]
     if response.status().is_success() {
         let header = format!(
             "private, max-age={}",
@@ -2163,6 +2166,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
+    #[cfg(feature = "aws")]
     #[test]
     fn cost_answers_may_be_kept_privately_and_errors_not_at_all() {
         let ok = cost_response((StatusCode::OK, Json(json!({}))).into_response());

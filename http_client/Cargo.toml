@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The clouds this crate can authenticate against. No defaults: every crate
+# reaches a cloud only through its own `aws` / `azure` features, so a build with
+# `--no-default-features --features <cloud>` contains only that cloud.
+aws = ["dep:env_aws_direct"]
+azure = ["dep:env_azure_direct"]
+
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
@@ -16,7 +23,7 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
 
-env_aws_direct = { path = "../env_aws_direct" }
-env_azure_direct = { path = "../env_azure_direct" }
+env_aws_direct = { path = "../env_aws_direct", optional = true }
+env_azure_direct = { path = "../env_azure_direct", optional = true }
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils" }

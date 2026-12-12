@@ -114,7 +114,12 @@ fn select_exporter() -> Option<BoxedSpanExporter> {
         otlp_traces_endpoint.as_deref(),
     ) {
         ExporterChoice::Disabled => return None,
+        #[cfg(feature = "aws")]
         ExporterChoice::Xray => env_aws_direct::telemetry::xray_span_exporter(),
+        #[cfg(not(feature = "aws"))]
+        ExporterChoice::Xray => Err(anyhow::anyhow!(
+            "the X-Ray exporter needs the `aws` feature, which this binary was built without"
+        )),
         ExporterChoice::OtlpHttp(endpoint) => otel_tracing::otlp_http_exporter(&endpoint),
         ExporterChoice::OtlpGrpc(endpoint) => otel_tracing::otlp_grpc_exporter(&endpoint),
     };

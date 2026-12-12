@@ -712,6 +712,18 @@ pub async fn handle_lambda_invocation(
         .unwrap_or_default();
     let region = env_common::logic::REGION.get().cloned().unwrap_or_default();
 
+    // The Lambda Invoke API is AWS's.
+    #[cfg(not(feature = "aws"))]
+    {
+        let _ = (payload, project_id, region);
+        return (
+            axum::http::StatusCode::NOT_IMPLEMENTED,
+            axum::Json(json!({"error": "Lambda invocation needs the `aws` feature"})),
+        )
+            .into_response();
+    }
+
+    #[cfg(feature = "aws")]
     match env_aws_direct::run_function(&None, &payload, &project_id, &region).await {
         Ok(response) => (axum::http::StatusCode::OK, axum::Json(response.payload)).into_response(),
         Err(e) => (

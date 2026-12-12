@@ -10,8 +10,15 @@ publish.workspace = true
 # src/runtime.rs), so every binary can be built in one `cargo build`. The local
 # development server is its own package, internal-api-local.
 default = ["aws", "azure"]
-aws = ["lambda_runtime", "subtle"]
-azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_storage_blob"]
+aws = ["env_common/aws", "dep:env_aws_direct", "lambda_runtime", "subtle"]
+azure = [
+    "env_common/azure",
+    "dep:env_azure_direct",
+    "azure_core",
+    "azure_identity",
+    "azure_data_cosmos",
+    "azure_storage_blob",
+]
 swagger = ["dep:utoipa", "dep:utoipa-swagger-ui"]
 
 [dependencies]
@@ -26,8 +33,8 @@ env_defs = { path = "../defs" }
 # too, but relying on that unification makes this crate fail to compile the
 # moment the feature moves.
 env_utils = { path = "../utils", features = ["otel"] }
-env_aws_direct = { path = "../env_aws_direct" }
-env_azure_direct = { path = "../env_azure_direct" }
+env_aws_direct = { path = "../env_aws_direct", optional = true }
+env_azure_direct = { path = "../env_azure_direct", optional = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 log = { workspace = true }

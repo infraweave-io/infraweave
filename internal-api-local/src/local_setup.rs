@@ -1,7 +1,12 @@
+#[cfg(feature = "aws")]
 use env_common::interface::GenericCloudHandler;
+#[cfg(feature = "aws")]
 use env_common::logic::{build_module, publish_module, publish_provider};
+#[cfg(feature = "aws")]
 use testcontainers::core::{IntoContainerPort, WaitFor};
-use testcontainers::{runners::AsyncRunner, ContainerAsync, GenericImage, ImageExt};
+#[cfg(feature = "aws")]
+use testcontainers::{runners::AsyncRunner, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage};
 
 /// Local AWS emulator serving DynamoDB and S3 from one endpoint.
 pub const FLOCI_IMAGE: &str = "floci/floci";
@@ -29,6 +34,16 @@ pub fn local_infra_enabled() -> bool {
     }
 }
 
+/// The emulator is floci, which is AWS, so local infrastructure needs `aws`.
+#[cfg(not(feature = "aws"))]
+pub async fn start_local_infrastructure() -> anyhow::Result<LocalInfra> {
+    anyhow::bail!(
+        "LOCAL_INFRA needs the `aws` feature (the local emulator is floci); \
+         this binary was built without it"
+    )
+}
+
+#[cfg(feature = "aws")]
 pub async fn start_local_infrastructure() -> anyhow::Result<LocalInfra> {
     println!("Starting local infrastructure...");
 
@@ -108,6 +123,7 @@ pub async fn start_local_infrastructure() -> anyhow::Result<LocalInfra> {
     })
 }
 
+#[cfg(feature = "aws")]
 async fn bootstrap_resources() -> anyhow::Result<()> {
     let dynamodb_endpoint = std::env::var("DYNAMODB_ENDPOINT")?;
     let s3_endpoint = std::env::var("AWS_ENDPOINT_URL_S3")?;

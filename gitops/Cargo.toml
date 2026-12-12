@@ -5,6 +5,20 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The GitHub webhook handling and its Lambda: AWS (secrets come from SSM).
+# Without it the library has only the diff and manifest grouping that cli uses.
+# A default rather than a forced feature, so a `--no-default-features
+# --features azure` build of the workspace has no AWS (see env_common).
+default = ["aws"]
+aws = [
+    "env_common/aws",
+    "dep:aws-config",
+    "dep:aws-sdk-ssm",
+    "dep:lambda_runtime",
+    "dep:aws_lambda_events",
+]
+
 [dependencies]
 rustls = { workspace = true }
 serde = { workspace = true }
@@ -18,8 +32,8 @@ anyhow = { workspace = true }
 log = { workspace = true }
 reqwest = { workspace = true }
 openssl = { version = "0.10", features = ["vendored"] }
-lambda_runtime = { workspace = true }
-aws_lambda_events = "0.16"
+lambda_runtime = { workspace = true, optional = true }
+aws_lambda_events = { version = "0.16", optional = true }
 futures = { workspace = true }
 base64 = { workspace = true }
 jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
@@ -31,8 +45,8 @@ chrono = { workspace = true }
 regex = { workspace = true }
 
 # AWS SDK
-aws-sdk-ssm.workspace = true
-aws-config.workspace = true
+aws-sdk-ssm = { workspace = true, optional = true }
+aws-config = { workspace = true, optional = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
@@ -42,3 +56,8 @@ serial_test = "3"
 [lib]
 name = "gitops"
 path = "src/lib.rs"
+
+[[bin]]
+name = "gitops"
+path = "src/main.rs"
+required-features = ["aws"]

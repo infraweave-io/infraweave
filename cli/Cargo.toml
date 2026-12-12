@@ -6,6 +6,13 @@ license.workspace = true
 publish.workspace = true
 build = "build.rs"
 
+[features]
+# The clouds this binary can use (see env_common). On by default; a fork can
+# build only some with `--no-default-features --features <cloud>`.
+default = ["aws", "azure"]
+aws = ["env_common/aws"]
+azure = ["env_common/azure"]
+
 [dependencies]
 rustls = { workspace = true }
 clap = { version = "4.5", features = ["derive"] }
@@ -41,7 +48,7 @@ env_common = { path = "../env_common" }
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils" }
 http_client = { path = "../http_client" }
-gitops = { path = "../gitops" }
+gitops = { path = "../gitops", default-features = false }
 infraweave-mcp = { path = "../infraweave-mcp" }
 hcl-rs = { workspace = true }
 

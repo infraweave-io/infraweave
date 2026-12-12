@@ -10,14 +10,14 @@ publish.workspace = true
 
 [features]
 default = ["aws", "azure"]
-aws = ["internal-api/aws"]
-azure = ["internal-api/azure"]
+aws = ["internal-api/aws", "env_common/aws", "dep:env_aws_direct"]
+azure = ["internal-api/azure", "env_common/azure"]
 swagger = ["internal-api/swagger"]
 
 [dependencies]
 internal-api = { path = "../internal-api", default-features = false }
 env_common = { path = "../env_common", features = ["otel"] }
-env_aws_direct = { path = "../env_aws_direct" }
+env_aws_direct = { path = "../env_aws_direct", optional = true }
 testcontainers = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }

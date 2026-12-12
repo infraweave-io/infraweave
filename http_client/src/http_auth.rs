@@ -1,6 +1,14 @@
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
+/// The error for a cloud provider whose feature this build left out (a fork can
+/// build only some clouds; see `.github/CI.md`).
+pub fn cloud_not_compiled(provider: &str) -> anyhow::Error {
+    anyhow!(
+        "cloud provider '{provider}' is not compiled into this binary; build it with the `{provider}` feature"
+    )
+}
+
 /// Returns (has_credentials, default_region) for the current cloud environment.
 ///
 /// Dispatches to the appropriate cloud provider based on the `CLOUD_PROVIDER`
@@ -12,7 +20,10 @@ pub async fn get_auth_context() -> Result<(bool, String)> {
         .to_lowercase();
 
     match provider.as_str() {
+        #[cfg(feature = "aws")]
         "aws" => env_aws_direct::get_aws_auth_context().await,
+        #[cfg(not(feature = "aws"))]
+        "aws" => Err(cloud_not_compiled("aws")),
         "azure" => {
             // TODO: Implement Azure auth context
             Err(anyhow!(
@@ -43,8 +54,14 @@ pub async fn call_authenticated_http_raw(
         .to_lowercase();
 
     match provider.as_str() {
+        #[cfg(feature = "aws")]
         "aws" => {
             env_aws_direct::call_authenticated_http_raw(method, url, body, region_override).await
+        }
+        #[cfg(not(feature = "aws"))]
+        "aws" => {
+            let _ = region_override;
+            Err(cloud_not_compiled("aws"))
         }
         "azure" => {
             // TODO: Implement Azure raw authenticated HTTP
@@ -99,8 +116,14 @@ pub async fn call_authenticated_http(
         .to_lowercase();
 
     match provider.as_str() {
+        #[cfg(feature = "aws")]
         "aws" => env_aws_direct::call_authenticated_http(method, url, body).await,
+        #[cfg(not(feature = "aws"))]
+        "aws" => Err(cloud_not_compiled("aws")),
+        #[cfg(feature = "azure")]
         "azure" => env_azure_direct::call_authenticated_http(method, url, body).await,
+        #[cfg(not(feature = "azure"))]
+        "azure" => Err(cloud_not_compiled("azure")),
         "none" => {
             // For local development or testing without authentication
             call_unauthenticated_http(method, url, body).await

@@ -3866,7 +3866,6 @@ dependencies = [
  "base64 0.22.1",
  "bollard",
  "dirs 4.0.0",
- "env_azure",
  "env_common",
  "env_defs",
  "env_utils",

@@ -2,7 +2,9 @@ use core::panic;
 use std::{future::Future, pin::Pin, process::exit, sync::Arc};
 
 use async_trait::async_trait;
+#[cfg(feature = "aws")]
 use env_aws_direct::AwsCloudProvider as AwsDirectCloudProvider;
+#[cfg(feature = "azure")]
 use env_azure::AzureCloudProvider;
 use env_defs::{
     CloudProvider, CloudProviderCommon, Dependent, DeploymentResp, EventData,
@@ -66,6 +68,7 @@ impl GenericCloudHandler {
         function_endpoint: Option<String>,
     ) -> Self {
         let provider: Arc<dyn CloudProvider> = match provider_name().as_str() {
+            #[cfg(feature = "azure")]
             "azure" => {
                 let project_id = match project_id {
                     Some(p) => p,
@@ -87,6 +90,9 @@ impl GenericCloudHandler {
                     function_endpoint,
                 })
             }
+            #[cfg(not(feature = "azure"))]
+            "azure" => exit_not_compiled("azure"),
+            #[cfg(feature = "aws")]
             "aws" | "aws_direct" => {
                 let region = match region {
                     Some(r) => r,
@@ -108,6 +114,8 @@ impl GenericCloudHandler {
                     function_endpoint,
                 })
             }
+            #[cfg(not(feature = "aws"))]
+            "aws" | "aws_direct" => exit_not_compiled("aws"),
             "http" | "none" => Arc::new(super::NoCloudProvider {
                 project_id: project_id.unwrap_or_default(),
                 region: region.unwrap_or_default(),
@@ -525,12 +533,12 @@ pub async fn initialize_project_id_and_region() -> String {
     // Check if HTTP mode is enabled - if so, skip AWS SDK calls and output
     let is_http_mode = http_client::is_http_mode_enabled();
     let has_local_provider_endpoints = env_utils::runtime_env::has_local_provider_endpoints();
-    let provider = provider_name();
 
     // Opt-in: if INFRAWEAVE_CENTRAL_ROLE_ARN is set, assume that role once at
     // startup. All subsequent env_aws_direct AWS SDK clients will use this
     // identity (auto-refreshed by the SDK).
-    if !is_http_mode && matches!(provider.as_str(), "aws" | "aws_direct") {
+    #[cfg(feature = "aws")]
+    if !is_http_mode && matches!(provider_name().as_str(), "aws" | "aws_direct") {
         let region = std::env::var("AWS_REGION")
             .unwrap_or_else(|_| REGION.get().cloned().unwrap_or_default());
         if let Err(e) = env_aws_direct::init_central_credentials(&region).await {
@@ -607,15 +615,33 @@ pub fn get_region_env_var() -> &'static str {
 /// Provider-agnostic read of a configuration parameter (AWS SSM Parameter
 /// Store, Azure App Configuration / Key Vault, ...). Callers above the cloud
 /// boundary should use this instead of reaching into a specific SDK.
+#[cfg_attr(not(any(feature = "aws", feature = "azure")), allow(unused_variables))]
 pub async fn read_config_parameter(name: &str) -> Result<String, anyhow::Error> {
     match provider_name().as_str() {
+        #[cfg(feature = "aws")]
         "aws" | "aws_direct" => env_aws_direct::read_config_parameter(name).await,
+        #[cfg(not(feature = "aws"))]
+        "aws" | "aws_direct" => Err(http_client::http_auth::cloud_not_compiled("aws")),
+        #[cfg(feature = "azure")]
         "azure" => env_azure_direct::read_config_parameter(name).await,
+        #[cfg(not(feature = "azure"))]
+        "azure" => Err(http_client::http_auth::cloud_not_compiled("azure")),
         other => Err(anyhow::anyhow!(
             "read_config_parameter is not supported for provider '{}'",
             other
         )),
     }
+}
+
+/// Exit like the other initialization errors when PROVIDER names a cloud this
+/// binary was built without.
+#[cfg(not(all(feature = "aws", feature = "azure")))]
+fn exit_not_compiled(provider: &str) -> ! {
+    eprintln!(
+        "Error initializing: {}",
+        http_client::http_auth::cloud_not_compiled(provider)
+    );
+    exit(1);
 }
 
 fn provider_name() -> String {

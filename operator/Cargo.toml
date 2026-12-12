@@ -8,6 +8,13 @@ publish.workspace = true
 [package.metadata.cross.build.env]
 passthrough = ["K8S_OPENAPI_ENABLED_VERSION"]
 
+[features]
+# The clouds this binary can use (see env_common). On by default; a fork can
+# build only some with `--no-default-features --features <cloud>`.
+default = ["aws", "azure"]
+aws = ["env_common/aws"]
+azure = ["env_common/azure"]
+
 [dependencies]
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
