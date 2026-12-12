@@ -52,6 +52,7 @@ jobs:
           DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
           TARGETS: ${{ vars.TARGETS }}
           BINARIES: ${{ vars.BINARIES }}
+          FEATURES: ${{ vars.FEATURES }}
         run: .github/scripts/docker_validate-binaries.sh
         shell: bash
       
@@ -59,12 +60,16 @@ jobs:
         id: set-matrix
         env:
           DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
+          BINARIES: ${{ vars.BINARIES }}
+          FEATURES: ${{ vars.FEATURES }}
         run: .github/scripts/docker_setup-build-matrix.sh
         shell: bash
 
   build:
     name: Build images for ${{ matrix.name }}
     needs: setup
+    # FEATURES can leave out every image
+    if: ${{ needs.setup.outputs.matrix != '[]' }}
     runs-on: ubuntu-latest
     permissions:
       packages: write

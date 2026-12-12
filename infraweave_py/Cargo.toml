@@ -31,5 +31,8 @@ crate-type = ["cdylib"]
 module-name = "infraweave"
 
 [features]
-default = []
+# The clouds the SDK can use (see env_common).
+default = ["aws", "azure"]
+aws = ["env_common/aws"]
+azure = ["env_common/azure"]
 with_py = []

@@ -28,7 +28,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 |----------|---------|
 | **ci.yml** | Orchestrates: version calculation → build binaries, tests, Docker, wheels → optional release. Accepts `release_branch`, `release`, `pre_release`. |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
-| **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
+| **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`, for the clouds in `vars.FEATURES` (see [Cloud selection](#cloud-selection-features)). |
 | **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
 | **wheels-maturin-action.yml** | Builds Python wheels. |
@@ -107,9 +107,10 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 |--------|---------|
 | **calculate-version.sh** | Derives semantic version from last tag and commits (conventional commits); writes `version`, `base_tag`, `commit_count` to `GITHUB_OUTPUT`. |
 | **binaries_validate-targets.sh** | Ensures all targets referenced in `BINARIES` exist in `TARGETS`. |
-| **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`. |
-| **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries. |
-| **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
+| **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`, leaving out binaries `FEATURES` does not select. |
+| **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries (for the images `FEATURES` selects). |
+| **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default), leaving out images whose binary `FEATURES` does not select. |
+| **lib_features.sh** | Sourced by the scripts above: the `FEATURES` filtering. |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
@@ -123,6 +124,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
   - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
+  - **`FEATURES`**: the clouds to build, e.g. `aws` (see [Cloud selection](#cloud-selection-features) below). Unset builds every cloud.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
@@ -131,6 +133,22 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
 Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).
+
+### Cloud selection (`FEATURES`)
+
+Every crate that talks to a cloud has the Cargo features `aws` and `azure`, on by default, so this repository builds every cloud. A fork that ships only some clouds sets the repository variable **`FEATURES`** to a comma-separated list, e.g. `aws` or `azure`:
+
+- `binaries.yml` builds with `--no-default-features --features "$FEATURES"`, so the binaries contain only those clouds' SDKs. A binary run with `CLOUD_PROVIDER` / `PROVIDER` set to a cloud it was built without fails with an error that says so.
+- An entry in `BINARIES` (`default.binaries.json`) may list the features it needs in `"features"`, e.g. `"features": ["aws"]` for the Lambda-based gitops and reconciler. With `FEATURES` set, binaries whose features are not all selected are skipped. Entries without `"features"` work with any cloud and are always built.
+- A Docker image is skipped when its binary is. Images have no `"features"` of their own.
+- Tests (`test.yml`) ignore `FEATURES` and always cover every cloud, so changes from a fork are checked against all of them.
+
+For contributors, the rule that keeps this working: **a crate reaches a cloud only through its own `aws` / `azure` features.**
+
+- Libraries (`env_common`, `http_client`) have no default features.
+- Crates that build binaries or tests have `default = [their clouds]` and forward them, e.g. `aws = ["env_common/aws"]`.
+- Never turn on a cloud feature unconditionally, e.g. `env_common = { ..., features = ["aws"] }`. `cargo build --bin ...` unifies features across the whole workspace, so that would put the cloud into every binary.
+- Check with `cargo check --workspace --all-targets --no-default-features --features aws`, and the same with `azure`.
 
 ### Integration-test shards
 
@@ -230,6 +248,9 @@ Replace `master` with your actual default branch everywhere (in `on.push.branche
 - **Different targets/images/wheels**  
   Set repository variables `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc., or change the JSON files under `.github/vars/` in your fork. Scripts will pick them up as documented above.
 
+- **Only some clouds**  
+  Set the repository variable `FEATURES` (e.g. `aws`). Binaries and images that need another cloud are skipped; tests still run for every cloud. See [Cloud selection](#cloud-selection-features).
+
 - **Version calculation**  
   `calculate-version.yml` and `calculate-version.sh` use `release_branch` to decide release vs dev versions. Passing your default branch as `release_branch` (as in the example) keeps behavior consistent.
 
@@ -242,5 +263,6 @@ Replace `master` with your actual default branch everywhere (in `on.push.branche
 | Have cache saved on your main branch | Set your development/release branch as the repo’s **default branch** (Settings → General → Default branch). See [Caching](#caching). |
 | Disable publishing | Avoid `release`/`pre-release` mode or set `PYPI_PUBLISH != true`. |
 | Customize targets/images | Set vars or edit `.github/vars/*.json` in the fork. |
+| Build only some clouds | Set `FEATURES`, e.g. `aws`. |
 
 No changes to the reusable workflows (`ci.yml`, `release.yml`, etc.) or scripts are required for a typical fork; only the entry-point workflow (and optionally repo variables) need to reflect your branch and preferences.

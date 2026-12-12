@@ -36,14 +36,11 @@ impl CloudProvider for AzureCloudProvider {
         "azure"
     }
     fn get_backend_provider(&self) -> &str {
-        // In test mode, use local backend since Terraform's azurerm backend
+        // In TEST_MODE, use local backend since Terraform's azurerm backend
         // doesn't support custom endpoints like Azurite
-        #[cfg(feature = "test-mode")]
-        {
+        if std::env::var("TEST_MODE").is_ok() {
             "local"
-        }
-        #[cfg(not(feature = "test-mode"))]
-        {
+        } else {
             "azurerm"
         }
     }

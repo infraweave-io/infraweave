@@ -1,8 +1,12 @@
-#![cfg(feature = "local")]
+#[cfg(feature = "aws")]
 use env_common::interface::GenericCloudHandler;
+#[cfg(feature = "aws")]
 use env_common::logic::{build_module, publish_module, publish_provider};
+#[cfg(feature = "aws")]
 use testcontainers::core::{IntoContainerPort, WaitFor};
-use testcontainers::{runners::AsyncRunner, ContainerAsync, GenericImage, ImageExt};
+#[cfg(feature = "aws")]
+use testcontainers::{runners::AsyncRunner, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage};
 
 /// Local AWS emulator serving DynamoDB and S3 from one endpoint.
 pub const FLOCI_IMAGE: &str = "floci/floci";
@@ -17,8 +21,8 @@ pub struct LocalInfra {
 ///
 /// When `false`, the server skips local infrastructure and talks to whatever
 /// cloud resources the process environment points at (e.g. a sourced `.env`
-/// with real AWS credentials). Auth verification remains bypassed because the
-/// `local` feature is compiled in regardless. Controlled by `LOCAL_INFRA`
+/// with real AWS credentials). Auth stays bypassed either way: that is the
+/// policy `internal-api-local` builds its router with. Controlled by `LOCAL_INFRA`
 /// (`1`/`true`/`yes`/`on`).
 pub fn local_infra_enabled() -> bool {
     match std::env::var("LOCAL_INFRA") {
@@ -30,6 +34,16 @@ pub fn local_infra_enabled() -> bool {
     }
 }
 
+/// The emulator is floci, which is AWS, so local infrastructure needs `aws`.
+#[cfg(not(feature = "aws"))]
+pub async fn start_local_infrastructure() -> anyhow::Result<LocalInfra> {
+    anyhow::bail!(
+        "LOCAL_INFRA needs the `aws` feature (the local emulator is floci); \
+         this binary was built without it"
+    )
+}
+
+#[cfg(feature = "aws")]
 pub async fn start_local_infrastructure() -> anyhow::Result<LocalInfra> {
     println!("Starting local infrastructure...");
 
@@ -109,6 +123,7 @@ pub async fn start_local_infrastructure() -> anyhow::Result<LocalInfra> {
     })
 }
 
+#[cfg(feature = "aws")]
 async fn bootstrap_resources() -> anyhow::Result<()> {
     let dynamodb_endpoint = std::env::var("DYNAMODB_ENDPOINT")?;
     let s3_endpoint = std::env::var("AWS_ENDPOINT_URL_S3")?;
@@ -158,8 +173,8 @@ async fn bootstrap_resources() -> anyhow::Result<()> {
     }
 
     println!("\nLocal infrastructure ready!");
-    println!("To use the CLI with local mode:");
-    println!("  cargo run --bin cli --features local -- module list dev");
+    println!("To point the CLI at it:");
+    println!("  cargo run -p cli -- login --api-endpoint http://127.0.0.1:<PORT>");
 
     Ok(())
 }
@@ -171,7 +186,7 @@ pub fn start_test_server() -> u16 {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("Failed to create server runtime");
         rt.block_on(async {
-            let app = crate::http_router::create_router();
+            let app = internal_api::http_router::create_router_with_auth(crate::LOCAL_BYPASS);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("Failed to bind test server");

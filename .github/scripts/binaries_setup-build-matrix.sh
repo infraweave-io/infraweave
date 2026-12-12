@@ -14,6 +14,14 @@ if [[ -z "${BINARIES:-}" ]]; then
   BINARIES=$(cat .github/vars/default.binaries.json)
 fi
 
+# Leave out the binaries that need features FEATURES does not select
+source "$(dirname "$0")/lib_features.sh"
+ALL_BINARIES=$BINARIES
+BINARIES=$(filter_binaries <<< "$ALL_BINARIES")
+while IFS= read -r bin; do
+  if [[ -n "$bin" ]]; then echo "Skipping binary '$bin': needs features not in FEATURES='${FEATURES:-}'"; fi
+done < <(dropped_entries "$ALL_BINARIES" "$BINARIES")
+
 matrix=$(echo 'null' | jq -c '
   {
     include: ($targets | to_entries | map(.key as $target_name | {

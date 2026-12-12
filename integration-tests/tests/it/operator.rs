@@ -300,7 +300,7 @@ spec:
         container: &ContainerAsync<K3s>,
     ) -> Result<kube::Client, Box<dyn std::error::Error + 'static>> {
         if CryptoProvider::get_default().is_none() {
-            rustls::crypto::ring::default_provider()
+            rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
                 .expect("Error initializing rustls provider");
         }

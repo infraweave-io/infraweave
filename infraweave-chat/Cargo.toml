@@ -7,10 +7,14 @@ publish.workspace = true
 autotests = false
 
 [features]
-default = ["bedrock"]
+# Bedrock is the LLM backend, and it is AWS: `aws` (the cloud features a fork
+# selects, see env_common) turns it on.
+default = ["aws"]
+aws = ["bedrock"]
 bedrock = ["dep:aws-config", "dep:aws-sdk-bedrockruntime", "dep:aws-smithy-types"]
 
 [dependencies]
+rustls = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }

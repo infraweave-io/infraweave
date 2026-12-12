@@ -9,6 +9,24 @@ autotests = false
 [package.metadata.cargo-machete]
 ignored = ["hcl-rs"]
 
+[features]
+# The tests cover every cloud, so the test target needs both. Defaults rather
+# than forced features, so a `--no-default-features --features <cloud>` build
+# of the workspace contains only that cloud (see env_common).
+default = ["aws", "azure"]
+aws = [
+    "env_common/aws",
+    "internal-api-local/aws",
+    "operator/aws",
+    "terraform_runner/aws",
+]
+azure = [
+    "env_common/azure",
+    "internal-api-local/azure",
+    "operator/azure",
+    "terraform_runner/azure",
+]
+
 [dependencies]
 serde = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs"] }
@@ -25,10 +43,9 @@ testcontainers-modules = { workspace = true, features = ["k3s"] }
 bollard = { workspace = true }
 
 env_defs = { path = "../defs" }
-env_azure = { path = "../env_azure", features = ["test-mode"] }
 env_common = { path = "../env_common", features = ["otel"] }
 env_utils = { path = "../utils", features = ["otel"] }
-terraform_runner = { path = "../terraform_runner" }
+terraform_runner = { path = "../terraform_runner", default-features = false }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
@@ -36,13 +53,13 @@ tempfile = { workspace = true }
 reqwest = { workspace = true }
 tracing = "0.1"
 http_client = { path = "../http_client" }
-internal-api = { path = "../internal-api", features = ["local"] }
+internal-api-local = { path = "../internal-api-local", default-features = false }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 kube-runtime = { version = "5.2.0" }
 rustls = { workspace = true }
 dirs = "4.0"
-operator = { path = "../operator" }
+operator = { path = "../operator", default-features = false }
 axum = { workspace = true }
 tower = { workspace = true }
 
@@ -50,3 +67,4 @@ tower = { workspace = true }
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+required-features = ["aws", "azure"]
