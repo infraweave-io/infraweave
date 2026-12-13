@@ -210,6 +210,18 @@ async fn publish_runner_notification(
                 status: completion.status.to_string(),
             };
         }
+        ExtraData::CI(ref mut workflow_data) => {
+            workflow_data.job_details = JobDetails {
+                region: payload.region.clone(),
+                environment: payload.environment.clone(),
+                deployment_id: payload.deployment_id.clone(),
+                job_id: job_id.clone(),
+                change_type: payload.command.to_uppercase(),
+                file_path: workflow_data.job_details.file_path.clone(),
+                error_text: completion.error_text.clone(),
+                status: completion.status.to_string(),
+            }
+        }
         ExtraData::None => {}
     }
 

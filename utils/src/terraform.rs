@@ -961,6 +961,40 @@ pub fn get_extra_environment_variables_all(
     );
 
     match &extra_data {
+        ExtraData::CI(ci_data) => {
+            env_vars.insert(
+                "INFRAWEAVE_GIT_COMMITTER_EMAIL".to_string(),
+                ci_data.user.email.clone(),
+            );
+            env_vars.insert(
+                "INFRAWEAVE_GIT_COMMITTER_NAME".to_string(),
+                if std::env::var("INFRAWEAVE_ALLOW_UNICODE_IN_ENV").is_ok() {
+                    ci_data.user.name.clone()
+                } else {
+                    deunicode(&ci_data.user.name)
+                },
+            );
+            env_vars.insert(
+                "INFRAWEAVE_GIT_ACTOR_USERNAME".to_string(),
+                ci_data.user.username.clone(),
+            );
+            env_vars.insert(
+                "INFRAWEAVE_GIT_ACTOR_PROFILE_URL".to_string(),
+                ci_data.user.profile_url.clone(),
+            );
+            env_vars.insert(
+                "INFRAWEAVE_GIT_REPOSITORY_NAME".to_string(),
+                ci_data.repository.full_name.clone(),
+            );
+            env_vars.insert(
+                "INFRAWEAVE_GIT_REPOSITORY_PATH".to_string(),
+                ci_data.job_details.file_path.clone(),
+            );
+            env_vars.insert(
+                "INFRAWEAVE_GIT_COMMIT_SHA".to_string(),
+                ci_data.commit_sha.clone(),
+            );
+        }
         ExtraData::GitHub(github_data) => {
             env_vars.insert(
                 "INFRAWEAVE_GIT_COMMITTER_EMAIL".to_string(),

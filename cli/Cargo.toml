@@ -22,7 +22,6 @@ serde_yaml = { workspace = true }
 log = { workspace = true }
 ring = "0.17.12"
 base64 = { workspace = true }
-hostname = "0.4"
 ratatui = "0.28"
 crossterm = "0.28"
 arboard = "3.4"

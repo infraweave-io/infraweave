@@ -1,6 +1,8 @@
 use anyhow::Result;
 use env_common::{interface::GenericCloudHandler, logic::run_claim};
 use env_defs::{DeploymentManifest, ExtraData};
+
+use crate::utils::get_extra_data_from_env;
 use serde::Deserialize;
 use std::vec;
 
@@ -27,16 +29,25 @@ pub async fn run_claim_file(
 
     // job_id, deployment_id, environment
     let mut job_ids: Vec<ClaimJobStruct> = Vec::new();
-
-    let reference_fallback: String = match hostname::get() {
-        Ok(hostname) => hostname.to_string_lossy().to_string(),
-        Err(e) => {
-            return Err(anyhow::anyhow!("Failed to get hostname: {}", e));
-        }
-    };
+    let realname = whoami::realname().unwrap_or_else(|_| "unknown".to_string());
+    let devicename = whoami::devicename().unwrap_or_else(|_| "unknown".to_string());
+    let mut reference_fallback: String = format!("{}@{}", realname, devicename);
 
     log::info!("Applying {} claims in file", claims.len());
     let mut run_errors: Vec<(String, anyhow::Error)> = Vec::new();
+
+    let mut extra_data = get_extra_data_from_env();
+    if let ExtraData::CI(ref mut ci) = extra_data {
+        let file_path = &claim.to_string();
+        let repo_name = &ci.repository.full_name;
+
+        ci.job_details.file_path = file_path.to_string();
+        // If we have everything we need to build a better reference, do that
+        if !ci.repository.full_name.is_empty() && !ci.job_details.file_path.is_empty() {
+            reference_fallback =
+                format!("https://github.com/{}/blob/main/{}", repo_name, file_path);
+        }
+    }
 
     for yaml in claims.iter() {
         let mut flags = if destroy {
@@ -53,7 +64,7 @@ pub async fn run_claim_file(
             environment,
             command,
             flags,
-            ExtraData::None,
+            extra_data.clone(),
             &reference_fallback,
         )
         .await

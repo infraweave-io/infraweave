@@ -6,6 +6,7 @@ use super::state::{
 };
 use super::utils::NavItem;
 use crate::current_region_handler;
+use crate::utils::get_extra_data_from_env;
 use env_defs::{CloudProvider, CloudProviderCommon, ModuleResp};
 use http_client::is_http_mode_enabled;
 
@@ -1523,7 +1524,6 @@ impl App {
 
     pub async fn reapply_deployment(&mut self) -> Result<()> {
         use env_common::logic::run_claim;
-        use env_defs::ExtraData;
 
         let filtered_deployments = self.get_filtered_deployments();
         if let Some(deployment) = filtered_deployments.get(self.selected_index) {
@@ -1601,12 +1601,9 @@ impl App {
                     // Parse the claim YAML
                     let yaml: serde_yaml::Value = serde_yaml::from_str(&claim_yaml)?;
 
-                    let reference_fallback = match hostname::get() {
-                        Ok(hostname) => hostname.to_string_lossy().to_string(),
-                        Err(e) => {
-                            return Err(anyhow::anyhow!("Failed to get hostname: {}", e));
-                        }
-                    };
+                    let realname = whoami::realname().unwrap_or_else(|_| "unknown".to_string());
+                    let devicename = whoami::devicename().unwrap_or_else(|_| "unknown".to_string());
+                    let reference_fallback = format!("{}@{}", realname, devicename);
 
                     // Apply the deployment
                     match run_claim(
@@ -1615,7 +1612,7 @@ impl App {
                         &environment,
                         "apply",
                         vec![],
-                        ExtraData::None,
+                        get_extra_data_from_env(),
                         &reference_fallback,
                     )
                     .await
@@ -1675,7 +1672,6 @@ impl App {
 
     pub async fn destroy_deployment(&mut self) -> Result<()> {
         use env_common::logic::destroy_infra;
-        use env_defs::ExtraData;
 
         let filtered_deployments = self.get_filtered_deployments();
         if let Some(deployment) = filtered_deployments.get(self.selected_index) {
@@ -1693,7 +1689,7 @@ impl App {
                 &handler,
                 &deployment_id,
                 &environment,
-                ExtraData::None,
+                get_extra_data_from_env(),
                 None,   // version
                 vec![], // flags
             )
@@ -2999,7 +2995,6 @@ impl App {
     pub async fn run_claim_from_builder(&mut self) -> Result<()> {
         use crate::utils::get_environment;
         use env_common::logic::run_claim;
-        use env_defs::ExtraData;
 
         // Validate the form first
         if let Err(err) = self.claim_builder_state.validate() {
@@ -3027,15 +3022,9 @@ impl App {
         // Use the same environment handling as the CLI
         let environment = get_environment("default");
 
-        let reference_fallback = match hostname::get() {
-            Ok(hostname) => hostname.to_string_lossy().to_string(),
-            Err(e) => {
-                self.detail_state
-                    .show_error(&format!("Failed to get hostname: {}", e));
-                self.clear_loading();
-                return Ok(());
-            }
-        };
+        let realname = whoami::realname().unwrap_or_else(|_| "unknown".to_string());
+        let devicename = whoami::devicename().unwrap_or_else(|_| "unknown".to_string());
+        let reference_fallback = format!("{}@{}", realname, devicename);
 
         // Run the claim using current_region_handler (same as reapply_deployment)
         let handler = current_region_handler().await;
@@ -3045,7 +3034,7 @@ impl App {
             &environment,
             "apply",
             vec![],
-            ExtraData::None,
+            get_extra_data_from_env(),
             &reference_fallback,
         )
         .await

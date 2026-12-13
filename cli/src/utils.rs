@@ -1,6 +1,6 @@
 use env_common::interface::GenericCloudHandler;
 use env_common::logic::{PROJECT_ID, REGION};
-use env_defs::CloudProvider;
+use env_defs::{CIRun, CloudProvider, ExtraData, JobDetails, Owner, Repository, User};
 use http_client::{http_get_deployments, is_http_mode_enabled};
 use inquire::{Select, Text};
 use std::collections::HashSet;
@@ -223,4 +223,69 @@ pub async fn resolve_deployment_id(deployment_id: Option<String>, environment: &
             }
         },
     }
+}
+
+pub fn get_extra_data_from_env() -> ExtraData {
+    if std::env::var("GITHUB_ACTIONS").is_ok() {
+        let actor = std::env::var("GITHUB_ACTOR").unwrap_or_else(|_| "unknown".to_string());
+        let repository =
+            std::env::var("GITHUB_REPOSITORY").unwrap_or_else(|_| "unknown/unknown".to_string());
+
+        let (owner_login, repo_name) = match repository.split_once('/') {
+            Some((owner, repo)) => (owner.to_string(), repo.to_string()),
+            None => ("unknown".to_string(), repository.clone()),
+        };
+
+        let include_sha = std::env::var("INFRAWEAVE_INCLUDE_SHA")
+            .ok()
+            .and_then(|v| v.parse::<bool>().ok())
+            .unwrap_or(false);
+        let include_user = std::env::var("INFRAWEAVE_INCLUDE_USER")
+            .ok()
+            .and_then(|v| v.parse::<bool>().ok())
+            .unwrap_or(false);
+
+        let commit_sha = if include_sha {
+            std::env::var("GITHUB_SHA").unwrap_or_else(|_| "unknown".to_string())
+        } else {
+            "disabled".to_string()
+        };
+
+        let user = if include_user {
+            User {
+                email: format!("{}@users.noreply.github.com", actor),
+                name: actor.clone(),
+                username: actor.clone(),
+                profile_url: format!("https://github.com/{}", actor),
+            }
+        } else {
+            User {
+                email: "disabled".to_string(),
+                name: "disabled".to_string(),
+                username: "disabled".to_string(),
+                profile_url: "disabled".to_string(),
+            }
+        };
+
+        return ExtraData::CI(CIRun {
+            repository: Repository {
+                owner: Owner { login: owner_login },
+                name: repo_name,
+                full_name: repository,
+            },
+            job_details: JobDetails {
+                region: "OVERRIDE".to_string(),
+                environment: "OVERRIDE".to_string(),
+                deployment_id: "OVERRIDE".to_string(),
+                job_id: "OVERRIDE".to_string(),
+                change_type: "OVERRIDE".to_string(),
+                file_path: "N/A".to_string(),
+                status: "OVERRIDE".to_string(),
+                error_text: "OVERRIDE".to_string(),
+            },
+            user,
+            commit_sha,
+        });
+    }
+    ExtraData::None
 }

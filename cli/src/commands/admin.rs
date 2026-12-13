@@ -1,4 +1,6 @@
-use env_defs::{CloudProvider, ExtraData};
+use env_defs::CloudProvider;
+
+use crate::utils::get_extra_data_from_env;
 use env_utils::{
     create_temp_dir, download_zip, get_extra_environment_variables_all, store_backend_file,
     store_tf_vars_json, unzip_file,
@@ -81,7 +83,7 @@ pub async fn handle_setup_workspace(deployment_id: &str, environment_id: &str) {
         &deployment.module_type,
         &deployment.module_track,
         &deployment.drift_detection,
-        &ExtraData::None,
+        &get_extra_data_from_env(),
     );
 
     // Filter out git-related variables
