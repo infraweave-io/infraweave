@@ -39,7 +39,7 @@ pub use errors::CloudHandlerError;
 pub use event::{get_event_identifier, EventData};
 pub use events::*;
 pub use gitprovider::{
-    CheckRun, CheckRunOutput, ExtraData, GitHubCheckRun, Installation, JobDetails, Owner,
+    CIRun, CheckRun, CheckRunOutput, ExtraData, GitHubCheckRun, Installation, JobDetails, Owner,
     Repository, User,
 };
 pub use infra::{

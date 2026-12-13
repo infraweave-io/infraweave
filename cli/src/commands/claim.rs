@@ -2,6 +2,8 @@ use colored::Colorize;
 use env_common::interface::GenericCloudHandler;
 use env_common::logic::{destroy_infra, driftcheck_infra};
 use env_defs::{pretty_print_resource_changes, CloudProvider, DeploymentManifest, ExtraData};
+
+use crate::utils::get_extra_data_from_env;
 use log::{error, info};
 use serde::Deserialize;
 use std::path::Path;
@@ -199,7 +201,7 @@ pub async fn handle_destroy(
             &handler,
             &target.id,
             environment,
-            ExtraData::None,
+            get_extra_data_from_env(),
             version,
             extra_flags.clone(),
         )

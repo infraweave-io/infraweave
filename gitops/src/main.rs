@@ -224,6 +224,9 @@ Environment: **{}**
             // No event data found.
             println!("Cannot map ExtraData");
         }
+        _ => {
+            println!("No applicable ExtraData mapping found.");
+        }
     }
 
     Ok(serde_json::json!({ "status": "Runner event processed" }))

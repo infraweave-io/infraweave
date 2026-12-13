@@ -94,12 +94,21 @@ pub struct GitHubCheckRun {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CIRun {
+    pub repository: Repository,
+    pub job_details: JobDetails,
+    pub user: User,
+    pub commit_sha: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(untagged)] // Used for trying to deserialize into one of the variants
 #[allow(clippy::large_enum_variant)]
 pub enum ExtraData {
     GitHub(GitHubCheckRun),
-
+    CI(CIRun),
     // This is a placeholder for future GitLab-specific events
     GitLab(GitLabCheckRun),
     // SEE: https://gitlab.com/-/user_settings/applications
