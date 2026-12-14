@@ -5,9 +5,10 @@ use std::fmt;
 use crate::{ExtraData, Initiator};
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub enum DeploymentStatus {
     #[serde(rename = "requested")]
+    #[default]
     Requested,
     #[serde(rename = "initiated")]
     Initiated,
@@ -208,7 +209,7 @@ pub struct RuntimeContextItem {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Deserialize, Clone, Debug, Serialize)]
+#[derive(Deserialize, Clone, Debug, Serialize, Default)]
 pub struct DeploymentResp {
     pub epoch: u128,
     pub deployment_id: String,
@@ -289,35 +290,38 @@ pub struct ProjectData {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct DriftDetection {
-    #[serde(default = "default_drift_detection_false")]
+    #[serde(default)]
     pub enabled: bool,
 
     #[serde(default = "default_drift_detection_interval")]
     pub interval: String,
 
-    #[serde(default = "default_drift_detection_false")]
+    #[serde(default)]
     #[serde(rename = "autoRemediate")]
     pub auto_remediate: bool,
 
-    #[serde(default = "default_drift_detection_empty_list")]
+    #[serde(default)]
     pub webhooks: Vec<Webhook>,
 }
 
+impl Default for DriftDetection {
+    fn default() -> Self {
+        Self {
+            enabled: bool::default(),
+            interval: default_drift_detection_interval(),
+            auto_remediate: bool::default(),
+            webhooks: Vec::default(),
+        }
+    }
+}
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Webhook {
     pub url: Option<String>,
     // TODO: Add alias to provide option to avoid having to provide sensitive url in the config
-}
-
-fn default_drift_detection_false() -> bool {
-    false
-}
-
-fn default_drift_detection_empty_list() -> Vec<Webhook> {
-    vec![]
 }
 
 pub const DEFAULT_DRIFT_DETECTION_INTERVAL: &str = "15m"; // Also used in CLI, hence

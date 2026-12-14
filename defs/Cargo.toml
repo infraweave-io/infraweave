@@ -22,6 +22,7 @@ hcl-rs = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+heck = "0.5"
 
 [features]
 default = []

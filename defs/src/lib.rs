@@ -1,6 +1,8 @@
 mod api;
 mod cloudprovider;
 mod deployment;
+#[cfg(test)]
+mod deployment_test;
 mod environment;
 mod errors;
 mod event;

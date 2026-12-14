@@ -1,86 +1,179 @@
-#[cfg(test)]
-mod tests {
-    use crate::ModuleResp;
-    use std::fs;
+use heck::{ToSnakeCase, ToUpperCamelCase};
+use serde::{de::DeserializeOwned, Serialize};
+use std::{
+    any::type_name,
+    fs,
+    path::{Path, PathBuf},
+};
 
-    const SCHEMA_TEST_DIR: &str = "schema_test/module_resp";
+use crate::{ApiInfraPayload, DeploymentResp, EventData, ModuleResp, ProviderResp};
 
-    #[test]
-    fn schema_evolution_module_resp() {
-        let dir = fs::read_dir(SCHEMA_TEST_DIR).unwrap_or_else(|e| {
-            panic!("failed to read schema test dir {}: {}", SCHEMA_TEST_DIR, e)
-        });
-        let mut entries: Vec<_> = dir
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().map(|ft| ft.is_file()).unwrap_or(false))
-            .map(|e| e.path())
-            .collect();
-        entries.sort_by_key(|p| p.file_name().unwrap().to_owned());
+fn struct_name<T>() -> String {
+    let type_name = type_name::<T>();
+    type_name
+        .split("::")
+        .last()
+        .unwrap_or(type_name)
+        .to_string()
+        .to_snake_case()
+}
 
-        if entries.is_empty() {
-            panic!("no files in {}", SCHEMA_TEST_DIR);
-        }
+fn schema_dir<T>() -> PathBuf {
+    Path::new("schema_test").join(struct_name::<T>())
+}
 
-        let mut last_contents = None;
-        for path in &entries {
-            let name = path.file_name().unwrap().to_string_lossy();
-            let contents = fs::read_to_string(path)
-                .unwrap_or_else(|e| panic!("failed to read {}: {}", name, e));
-            let _resp: ModuleResp = serde_json::from_str(&contents)
-                .unwrap_or_else(|e| panic!("failed to deserialize {}: {}", name, e));
-            last_contents = Some(contents);
-        }
+fn check_schema_evolution<T>()
+where
+    T: Serialize + DeserializeOwned + Default,
+{
+    let struct_name = struct_name::<T>();
+    let schema_dir = schema_dir::<T>();
+    let dir = fs::read_dir(&schema_dir).unwrap_or_else(|e| {
+        panic!(
+            "failed to read schema test dir {}: {}",
+            schema_dir.display(),
+            e
+        )
+    });
+    let mut entries: Vec<_> = dir
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|ft| ft.is_file()).unwrap_or(false))
+        .map(|e| e.path())
+        .collect();
+    entries.sort_by_key(|p| p.file_name().unwrap().to_owned());
 
-        let last_json = last_contents.unwrap();
-        let default_json =
-            serde_json::to_string_pretty(&ModuleResp::default()).expect("serialize default");
-        if last_json != default_json {
-            panic!(
-                "last file {} does not match ModuleResp::default() (as serialized JSON)",
+    if entries.is_empty() {
+        panic!("no files in {}", schema_dir.display());
+    }
+
+    let mut last_contents = None;
+    for path in &entries {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let contents =
+            fs::read_to_string(path).unwrap_or_else(|e| panic!("failed to read {}: {}", name, e));
+        let _resp: T = serde_json::from_str(&contents)
+            .unwrap_or_else(|e| panic!("failed to deserialize {}: {}", name, e));
+        last_contents = Some(contents.clone());
+    }
+
+    let last_json = last_contents.unwrap();
+    let default_json = serde_json::to_string_pretty(&T::default()).expect("serialize default");
+    if last_json != default_json {
+        panic!(
+                "last file {} does not match {}::default() (as serialized JSON), you need to add new generation using 'generate_new_{}'",
                 entries
                     .last()
                     .unwrap()
                     .file_name()
                     .unwrap()
-                    .to_string_lossy()
+                    .to_string_lossy(),
+                &struct_name.to_upper_camel_case(),
+                &struct_name,
+            );
+    }
+}
+
+fn create_new_generation<T>()
+where
+    T: Serialize + Default,
+{
+    let struct_name = struct_name::<T>();
+    let schema_dir = schema_dir::<T>();
+    let resp = T::default();
+    let json = serde_json::to_string_pretty(&resp)
+        .unwrap_or_else(|e| panic!("failed to serialize {} : {}", &struct_name, e));
+    fs::create_dir_all(&schema_dir)
+        .unwrap_or_else(|e| panic!("failed to create {} : {}", schema_dir.display(), e));
+
+    let last_file = fs::read_dir(&schema_dir)
+        .unwrap_or_else(|e| {
+            panic!(
+                "failed to read schema test dir {}: {}",
+                schema_dir.display(),
+                e
+            )
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|ft| ft.is_file()).unwrap_or(false))
+        .filter_map(|e| {
+            let binding = e.file_name();
+            let name = binding.to_string_lossy();
+            let num = name
+                .strip_prefix(&format!("{}_gen_", &struct_name))?
+                .strip_suffix(".json")?;
+            num.parse::<u32>().ok().map(|n| (n, e.path()))
+        })
+        .max_by_key(|(n, _)| *n);
+
+    if let Some((_, path)) = &last_file {
+        let existing = fs::read_to_string(path)
+            .expect(&format!("read last generation for {} file", &struct_name));
+        if existing == json {
+            panic!(
+                "file already exists: default {} matches {}",
+                type_name::<T>(),
+                path.display(),
             );
         }
     }
 
-    #[test]
-    #[ignore]
-    fn write_new_default_module_resp_json() {
-        let resp = ModuleResp::default();
-        let json = serde_json::to_string_pretty(&resp).expect("serialize ModuleResp");
-        fs::create_dir_all(SCHEMA_TEST_DIR).expect("create schema_test/module_resp dir");
+    let next_num = last_file.map(|(n, _)| n + 1).unwrap_or(0);
+    let name = format!("{}_gen_{:04}.json", &struct_name, next_num);
+    let path = schema_dir.join(name);
+    fs::write(&path, json).expect(&format!("Failed to write {}", path.display()));
+}
 
-        let last_file = fs::read_dir(SCHEMA_TEST_DIR)
-            .expect("read schema_test/module_resp dir")
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().map(|ft| ft.is_file()).unwrap_or(false))
-            .filter_map(|e| {
-                let binding = e.file_name();
-                let name = binding.to_string_lossy();
-                let num = name
-                    .strip_prefix("module_resp_gen_")?
-                    .strip_suffix(".json")?;
-                num.parse::<u32>().ok().map(|n| (n, e.path()))
-            })
-            .max_by_key(|(n, _)| *n);
+#[test]
+fn module_resp_evolution() {
+    check_schema_evolution::<ModuleResp>();
+}
 
-        if let Some((_, path)) = &last_file {
-            let existing = fs::read_to_string(path).expect("read last module_resp file");
-            if existing == json {
-                panic!(
-                    "file already exists: default ModuleResp matches {}",
-                    path.display()
-                );
-            }
-        }
+#[test]
+#[ignore]
+fn generate_new_module_resp() {
+    create_new_generation::<ModuleResp>();
+}
 
-        let next_num = last_file.map(|(n, _)| n + 1).unwrap_or(0);
-        let name = format!("module_resp_gen_{:04}.json", next_num);
-        let path = format!("{}/{}", SCHEMA_TEST_DIR, name);
-        fs::write(&path, json).expect("write module_resp");
-    }
+#[test]
+fn provider_resp_evolution() {
+    check_schema_evolution::<ProviderResp>();
+}
+
+#[test]
+#[ignore]
+fn generate_new_provider_resp() {
+    create_new_generation::<ProviderResp>();
+}
+
+#[test]
+fn event_data_evolution() {
+    check_schema_evolution::<EventData>();
+}
+
+#[test]
+#[ignore]
+fn generate_new_event_data() {
+    create_new_generation::<EventData>();
+}
+
+#[test]
+fn api_infra_payload_evolution() {
+    check_schema_evolution::<ApiInfraPayload>();
+}
+
+#[test]
+#[ignore]
+fn generate_new_api_infra_payload() {
+    create_new_generation::<ApiInfraPayload>();
+}
+
+#[test]
+fn deployment_resp_evolution() {
+    check_schema_evolution::<DeploymentResp>();
+}
+
+#[test]
+#[ignore]
+fn generate_new_deployment_resp() {
+    create_new_generation::<DeploymentResp>();
 }

@@ -14,7 +14,7 @@ pub fn get_event_identifier(
     )
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct EventData {
     pub deployment_id: String,
     pub project_id: String,
