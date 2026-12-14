@@ -46,7 +46,9 @@ if [[ "$SET_DOCKER_IMAGES" = "true" ]] || [[ "$SET_DOCKER_IMAGES" = "t" ]] || [[
             ]
         },
         {
+            "name": "operator-aws",
             "bin": "operator",
+            "cloud": "aws",
             "bake-file": "operator/bake.hcl",
             "platforms": [
                 "linux/amd64",

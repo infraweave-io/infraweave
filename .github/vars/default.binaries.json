@@ -5,7 +5,8 @@
             "linux-amd64-musl",
             "linux-arm64-musl",
             "macos-arm64"
-        ]
+        ],
+        "unified": true
     },
     {
         "bin": "gitops",
@@ -25,7 +26,19 @@
         ],
         "features": [
             "aws"
-        ]
+        ],
+        "component": "internal-api"
+    },
+    {
+        "bin": "internal-api-azure-unified",
+        "targets": [
+            "linux-amd64-musl",
+            "linux-arm64-musl"
+        ],
+        "features": [
+            "azure"
+        ],
+        "component": "internal-api"
     },
     {
         "bin": "internal-api-local",

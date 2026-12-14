@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Script to build Linux Docker images locally (Linux or macOS)
-# Usage: ./build_image.sh [OPTIONS] [bin] [platform]
+# Usage: ./build_image.sh [OPTIONS] [image] [platform]
 # Example: ./build_image.sh cli linux/amd64
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,7 +35,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS] [bin] [platform]"
+            echo "Usage: $0 [OPTIONS] [image] [platform]"
             echo ""
             echo "Options:"
             echo "  --skip-binary    Skip building the binary (use existing)"
@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
             echo "  $0 --list"
             echo "  $0 --skip-binary cli linux/amd64"
             echo "  REGISTRY=123456789012.dkr.ecr.us-west-2.amazonaws.com/myorg \\"
-            echo "    $0 --push terraform_runner linux/arm64"
+            echo "    $0 --push runner-aws linux/arm64"
             exit 0
             ;;
         *)
@@ -138,20 +138,23 @@ extract_platform_arch() {
     echo "$platform" | sed 's|linux/||'
 }
 
-# Get available combinations (bin|platform; target is always musl)
+# An image is named by its "name" in default.docker.json, else by its "bin"
+# (e.g. operator-aws, runner-azure, cli, infraweave-chat).
+
+# Get available combinations (image|platform; target is always musl)
 get_combinations() {
-    jq -r '.[] | .bin as $bin | .platforms[] | "\($bin)|\(.)"' "$DOCKER_JSON"
+    jq -r '.[] | (.name // .bin) as $image | .platforms[] | "\($image)|\(.)"' "$DOCKER_JSON"
 }
 
-# Get list of binary names
+# Get list of image names
 get_bins() {
-    jq -r '.[].bin' "$DOCKER_JSON"
+    jq -r '.[] | .name // .bin' "$DOCKER_JSON"
 }
 
-# Get platforms for a given binary
+# Get platforms for a given image
 get_platforms_for_bin() {
-    local bin=$1
-    jq -r --arg bin "$bin" '.[] | select(.bin == $bin) | .platforms[]' "$DOCKER_JSON"
+    local image=$1
+    jq -r --arg image "$image" '.[] | select((.name // .bin) == $image) | .platforms[]' "$DOCKER_JSON"
 }
 
 # List all available combinations
@@ -166,7 +169,7 @@ list_combinations() {
     local i=1
     for combo in "${combinations[@]}"; do
         IFS='|' read -r bin platform <<< "$combo"
-        printf "  %2d) bin=%-20s platform=%s\n" "$i" "$bin" "$platform"
+        printf "  %2d) image=%-26s platform=%s\n" "$i" "$bin" "$platform"
         ((i++))
     done
     echo ""
@@ -179,7 +182,7 @@ select_combination() {
         bins+=("$line")
     done < <(get_bins)
 
-    echo "Select binary:" >&2
+    echo "Select image:" >&2
     echo "" >&2
     local i=1
     for b in "${bins[@]}"; do
@@ -187,7 +190,7 @@ select_combination() {
         ((i++))
     done
     echo "" >&2
-    echo -n "Select binary (1-${#bins[@]}): " >&2
+    echo -n "Select image (1-${#bins[@]}): " >&2
     read bin_selection
 
     if ! [[ "$bin_selection" =~ ^[0-9]+$ ]] || [[ "$bin_selection" -lt 1 ]] || [[ "$bin_selection" -gt "${#bins[@]}" ]]; then
@@ -239,7 +242,11 @@ build_binary() {
     local platform_arch=$3
 
     local binary_path="target/${rust_target}/release/${bin}"
-    local binary_dest="binaries/${bin}-linux-${platform_arch}-musl"
+    local binary_dest="binaries/${bin}${CLOUD:+-$CLOUD}-linux-${platform_arch}-musl"
+    local features=()
+    if [[ -n "$CLOUD" ]]; then
+        features=(--no-default-features --features "$CLOUD")
+    fi
 
     # Check if binary already exists and is up-to-date
     if [[ "$FORCE_REBUILD" = "false" ]] && [[ -f "$binary_dest" ]] && [[ -f "$binary_path" ]]; then
@@ -255,6 +262,7 @@ build_binary() {
     echo "Building binary..."
     echo "  bin: $bin"
     echo "  rust_target: $rust_target"
+    echo "  cloud: ${CLOUD:-all (default features)}"
     echo "  using: cross"
     echo ""
 
@@ -265,7 +273,7 @@ build_binary() {
     fi
 
     # Build the binary using cross
-    if ! cross build --release --locked --target "$rust_target" --bin "$bin"; then
+    if ! cross build --release --locked --target "$rust_target" ${features[@]+"${features[@]}"} --bin "$bin"; then
         echo "" >&2
         echo "Error: Cross compilation failed for target: $rust_target" >&2
         echo "  Suggestion: Try running 'cargo clean' and then retry the build" >&2
@@ -301,36 +309,45 @@ fi
 
 if [[ $# -eq 2 ]]; then
     # Arguments provided
-    BIN=$1
+    IMAGE=$1
     PLATFORM=$2
     TARGET=$TARGET_DEFAULT
 elif [[ $# -eq 0 ]]; then
     # Interactive selection
     SELECTED=$(select_combination)
-    IFS='|' read -r BIN PLATFORM <<< "$SELECTED"
+    IFS='|' read -r IMAGE PLATFORM <<< "$SELECTED"
     TARGET=$TARGET_DEFAULT
 else
-    echo "Usage: $0 [OPTIONS] [bin] [platform]" >&2
+    echo "Usage: $0 [OPTIONS] [image] [platform]" >&2
     echo "  Example: $0 cli linux/amd64" >&2
     echo "  Or run without arguments for interactive selection" >&2
     echo "  Use --help for more options" >&2
     exit 1
 fi
 
-# Validate the combination exists
-VALID_COMBO=$(jq -r --arg bin "$BIN" --arg platform "$PLATFORM" \
-    '[.[] | select(.bin == $bin and (.platforms | index($platform)))] | length' \
-    "$DOCKER_JSON")
+# Find the image: by name, else by binary when only one image has it (so
+# e.g. "gitops" still finds gitops-aws).
+ENTRY=$(jq -c --arg image "$IMAGE" --arg platform "$PLATFORM" '
+    map(select(.platforms | index($platform))) as $all
+    | ($all | map(select((.name // .bin) == $image))) as $by_name
+    | ($all | map(select(.bin == $image))) as $by_bin
+    | if ($by_name | length) > 0 then $by_name[0]
+      elif ($by_bin | length) == 1 then $by_bin[0]
+      else null end' "$DOCKER_JSON")
 
-if [[ "$VALID_COMBO" -eq 0 ]]; then
-    echo "Error: Invalid combination: bin=$BIN, platform=$PLATFORM" >&2
+if [[ "$ENTRY" = "null" ]]; then
+    echo "Error: Invalid combination: image=$IMAGE, platform=$PLATFORM" >&2
+    echo "  Use --list to see the images (an image built per cloud is named e.g. runner-aws)" >&2
     exit 1
 fi
 
-# Get bake-file
-BAKE_FILE=$(jq -r --arg bin "$BIN" --arg platform "$PLATFORM" \
-    '[.[] | select(.bin == $bin and (.platforms | index($platform)))] | .[0]."bake-file"' \
-    "$DOCKER_JSON")
+BIN=$(jq -r '.bin' <<< "$ENTRY")
+# Set for the images of binaries built per cloud (operator, terraform_runner):
+# the binary is built with only that cloud and named <bin>-<cloud>-<target>.
+CLOUD=$(jq -r '.cloud // ""' <<< "$ENTRY")
+# The bake target, as docker.yml bakes it; empty bakes the default group.
+BAKE_TARGET=$(jq -r '.name // ""' <<< "$ENTRY")
+BAKE_FILE=$(jq -r '."bake-file"' <<< "$ENTRY")
 
 if [[ -z "$BAKE_FILE" ]] || [[ "$BAKE_FILE" = "null" ]]; then
     echo "Error: Could not find bake-file for combination" >&2
@@ -359,7 +376,9 @@ PLATFORM_ARCH=$(extract_platform_arch "$PLATFORM")
 
 echo ""
 echo "Selected combination:"
+echo "  image: $IMAGE"
 echo "  bin: $BIN"
+echo "  cloud: ${CLOUD:-all}"
 echo "  platform: $PLATFORM"
 echo "  target: $TARGET"
 echo "  bake-file: $BAKE_FILE"
@@ -381,7 +400,7 @@ if [[ "$PUSH" = "true" ]] && [[ "$REGISTRY" = "localhost" ]]; then
     echo "" >&2
     echo "For example:" >&2
     echo "  REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com/<namespace> \\" >&2
-    echo "    $0 --push $BIN $PLATFORM" >&2
+    echo "    $0 --push $IMAGE $PLATFORM" >&2
     exit 1
 fi
 
@@ -415,10 +434,14 @@ echo "  Output: $BAKE_OUTPUT_FLAG"
 echo ""
 
 # Build with bake
+BAKE_TARGETS=()
+if [[ -n "$BAKE_TARGET" ]]; then
+    BAKE_TARGETS=("$BAKE_TARGET")
+fi
 if ! docker buildx bake \
     --file "$BAKE_FILE" \
     --set "*.platform=$PLATFORM" \
-    "$BAKE_OUTPUT_FLAG"; then
+    "$BAKE_OUTPUT_FLAG" ${BAKE_TARGETS[@]+"${BAKE_TARGETS[@]}"}; then
     echo "" >&2
     echo "Error: Docker buildx bake failed" >&2
     if [[ "$PUSH" = "true" ]]; then
@@ -443,7 +466,8 @@ fi
 
 # Report the tags the bake file actually produced. They don't always match
 # "$REGISTRY/$BIN:$VERSION" — some targets rename the image (terraform_runner
-# is published as runner, internal-api-aws-unified as internal-api-aws).
-docker buildx bake --file "$BAKE_FILE" --print 2>/dev/null \
+# is published as runner-aws and runner-azure, internal-api-aws-unified as
+# internal-api-aws).
+docker buildx bake --file "$BAKE_FILE" --print ${BAKE_TARGETS[@]+"${BAKE_TARGETS[@]}"} 2>/dev/null \
     | jq -r '.target[].tags[]? | "  " + .' 2>/dev/null \
     || echo "  ${REGISTRY}/${BIN}:${VERSION}"

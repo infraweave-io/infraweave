@@ -34,8 +34,19 @@
         ]
     },
     {
-        "name": "operator",
+        "name": "operator-aws",
         "bin": "operator",
+        "cloud": "aws",
+        "bake-file": "operator/bake.hcl",
+        "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+        ]
+    },
+    {
+        "name": "operator-azure",
+        "bin": "operator",
+        "cloud": "azure",
         "bake-file": "operator/bake.hcl",
         "platforms": [
             "linux/amd64",
@@ -52,8 +63,19 @@
         ]
     },
     {
-        "name": "runner",
+        "name": "runner-aws",
         "bin": "terraform_runner",
+        "cloud": "aws",
+        "bake-file": "terraform_runner/bake.hcl",
+        "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+        ]
+    },
+    {
+        "name": "runner-azure",
+        "bin": "terraform_runner",
+        "cloud": "azure",
         "bake-file": "terraform_runner/bake.hcl",
         "platforms": [
             "linux/amd64",

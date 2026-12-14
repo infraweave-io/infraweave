@@ -3,6 +3,9 @@ variable "VERSION" {}
 variable "PLATFORMS" {
   default = "linux/arm64"
 }
+variable "CLOUDS" {
+  default = ["aws", "azure"]
+}
 
 target "tofu-stage" {
   context = "."
@@ -27,10 +30,15 @@ target "runner-common" {
   }
 }
 
+# One image per cloud, runner-aws and runner-azure, each with the binary
+# built for that cloud (binaries/<bin>-<cloud>-<os>-<arch>-musl).
 target "runner-multiarch" {
-  inherits = ["runner-common"]
+  inherits  = ["runner-common"]
+  matrix    = { cloud = CLOUDS }
+  name      = "runner-${cloud}-multiarch"
+  args      = { CLOUD = cloud }
   platforms = split(",", PLATFORMS)
-  tags = ["${REGISTRY}/runner:${VERSION}"]
+  tags      = ["${REGISTRY}/runner-${cloud}:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
     "type=sbom"
@@ -39,23 +47,21 @@ target "runner-multiarch" {
 
 target "runner-per-arch" {
   inherits = ["runner-common"]
-  name     = "runner-${replace(item.platform, "linux/", "")}"
   matrix = {
-    item = [for p in split(",", PLATFORMS) : {
-      platform = p
-      suffix   = replace(p, "linux/", "")
-    }]
+    cloud    = CLOUDS
+    platform = split(",", PLATFORMS)
   }
-  platforms  = [item.platform]
-  tags       = ["${REGISTRY}/runner:${VERSION}-${item.suffix}"]
-  attest = []
+  name      = "runner-${cloud}-${replace(platform, "linux/", "")}"
+  args      = { CLOUD = cloud }
+  platforms = [platform]
+  tags      = ["${REGISTRY}/runner-${cloud}:${VERSION}-${replace(platform, "linux/", "")}"]
+  attest    = []
 }
 
-group "runner" {
-  targets = ["runner-multiarch", "runner-per-arch"]
+group "runner-aws" {
+  targets = concat(["runner-aws-multiarch"], [for p in split(",", PLATFORMS) : "runner-aws-${replace(p, "linux/", "")}"])
 }
 
-# build_image.sh bakes without naming a target.
-group "default" {
-  targets = ["runner"]
+group "runner-azure" {
+  targets = concat(["runner-azure-multiarch"], [for p in split(",", PLATFORMS) : "runner-azure-${replace(p, "linux/", "")}"])
 }

@@ -1,6 +1,8 @@
 FROM alpine:3.20
 ARG TARGETOS
 ARG TARGETARCH
+# The cloud the binary was built for: aws or azure (set by bake.hcl).
+ARG CLOUD
 ENV REGISTRY_API_HOSTNAME=registry.opentofu.org
 
 # TELEMETRY_EXPORTER is set by the deployment (the ECS task definition) rather
@@ -11,7 +13,7 @@ ENV REGISTRY_API_HOSTNAME=registry.opentofu.org
 
 COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=opa /usr/local/bin/opa /usr/local/bin/opa
-COPY --chmod=+x binaries/terraform_runner-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/terraform_runner
+COPY --chmod=+x binaries/terraform_runner-${CLOUD}-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/terraform_runner
 
 WORKDIR /app
 

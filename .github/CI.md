@@ -94,6 +94,7 @@ Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
   - **test.yml**, **docs.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
   - **docker.yml** – `cache-image` and `cache-binary` are enabled only on the default branch; Docker layer cache is written only there.
+- **binaries.yml** keeps one Rust cache per target, keyed `deps-<selected features>-<rust target>` (e.g. `deps-aws-azure-x86_64-unknown-linux-musl`). It holds the dependencies of every per-cloud build of that target, and a fork that changes `FEATURES` starts with a fresh cache instead of restoring one built for other features.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
 
@@ -107,9 +108,10 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 |--------|---------|
 | **calculate-version.sh** | Derives semantic version from last tag and commits (conventional commits); writes `version`, `base_tag`, `commit_count` to `GITHUB_OUTPUT`. |
 | **binaries_validate-targets.sh** | Ensures all targets referenced in `BINARIES` exist in `TARGETS`. |
-| **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`, leaving out binaries `FEATURES` does not select. |
-| **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries (for the images `FEATURES` selects). |
-| **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default), leaving out images whose binary `FEATURES` does not select. |
+| **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`: per target, the unified build and one build per selected cloud, leaving out binaries `FEATURES` does not select. Writes the cloud gap report. |
+| **binaries_build.sh** | Runs one build of a target and copies its binaries to `release/` under their per-cloud names. |
+| **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries (for the images `FEATURES` selects), and that the image of a binary built per cloud names a cloud the binary supports. |
+| **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default), leaving out images whose binary or cloud `FEATURES` does not select. |
 | **lib_features.sh** | Sourced by the scripts above: the `FEATURES` filtering. |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
@@ -138,9 +140,14 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 Every crate that talks to a cloud has the Cargo features `aws` and `azure`, on by default, so this repository builds every cloud. A fork that ships only some clouds sets the repository variable **`FEATURES`** to a comma-separated list, e.g. `aws` or `azure`:
 
-- `binaries.yml` builds with `--no-default-features --features "$FEATURES"`, so the binaries contain only those clouds' SDKs. A binary run with `CLOUD_PROVIDER` / `PROVIDER` set to a cloud it was built without fails with an error that says so.
+- `binaries.yml` builds each binary with `--no-default-features --features <clouds>`, so the binaries contain only those clouds' SDKs. A binary run with `CLOUD_PROVIDER` / `PROVIDER` set to a cloud it was built without fails with an error that says so.
 - An entry in `BINARIES` (`default.binaries.json`) may list the features it needs in `"features"`, e.g. `"features": ["aws"]` for the Lambda-based gitops and reconciler. With `FEATURES` set, binaries whose features are not all selected are skipped. Entries without `"features"` work with any cloud and are always built.
-- A Docker image is skipped when its binary is. Images have no `"features"` of their own.
+- Binaries are built **per cloud**. One job per target runs the builds one after another in one `target/`, so later builds reuse the dependencies the first one compiled:
+  - entries with `"unified": true` (the CLI) are built once with every selected cloud, as `<bin>-<target>`;
+  - every other binary is built once for each selected cloud it supports. One that supports several clouds is named `<bin>-<cloud>-<target>`, e.g. `operator-aws-linux-amd64-musl` and `operator-azure-linux-amd64-musl`; one of a single cloud keeps `<bin>-<target>`, e.g. `gitops-linux-amd64-musl`;
+  - builds with the same features are one cargo call, so with one cloud selected there is a single build per target.
+- The setup job's summary has a **cloud gap report**: the components (`"component"`, else the binary name) that one cloud has a binary for and another has not.
+- A Docker image is skipped when its binary is. The image of a binary built per cloud names its cloud in `"cloud"` (`default.docker.json`), e.g. the `operator-aws` / `operator-azure` and `runner-aws` / `runner-azure` images; the Dockerfile gets it as the build arg `CLOUD`. An image is skipped when its cloud is not selected.
 - Tests (`test.yml`) ignore `FEATURES` and always cover every cloud, so changes from a fork are checked against all of them.
 
 For contributors, the rule that keeps this working: **a crate reaches a cloud only through its own `aws` / `azure` features.**

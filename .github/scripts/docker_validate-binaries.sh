@@ -64,6 +64,22 @@ while IFS= read -r docker_entry; do
     errors+=("$error_msg")
     entry_summary="${entry_summary}❌ **ERROR**: ${error_msg}\n"
   else
+    # A binary built per cloud (see lib_features.sh) exists once per cloud, so
+    # its image must say which one in "cloud", and the binary must support it.
+    cloud_error=$(jq -rn --argjson binaries "$BINARIES" --argjson image "$docker_entry" \
+      --argjson all "$ALL_CLOUDS" "$PER_CLOUD_JQ_DEF"'
+      ($binaries | map(select(.bin == $image.bin)) | .[0]) as $b
+      | if ($b | per_cloud($all)) and $image.cloud == null then
+          "Docker image for binary `\($image.bin)` needs \"cloud\": the binary is built once per cloud"
+        elif $image.cloud != null and (($b.features // $all) | index($image.cloud) | not) then
+          "Docker image for binary `\($image.bin)` has cloud `\($image.cloud)`, which the binary does not support"
+        else empty end')
+    if [[ -n "$cloud_error" ]]; then
+      entry_errors+=("$cloud_error")
+      errors+=("$cloud_error")
+      entry_summary="${entry_summary}❌ **ERROR**: ${cloud_error}\n"
+    fi
+
     # Get targets for this binary
     bin_targets=$(echo "$BINARIES" | jq -r --arg bin "$bin" '.[] | select(.bin == $bin) | .targets[]')
     

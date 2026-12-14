@@ -88,7 +88,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "deps-${{ matrix.rust_target }}"
+          shared-key: ${{ matrix.cache_key }}
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           cache-bin: ${{ runner.os != 'macOS' }}
 
@@ -96,45 +96,29 @@ jobs:
         if: ${{ matrix.cross == true }}
         run: cargo install cross --git https://github.com/cross-rs/cross --rev 49cd054de9b832dfc11a4895c72b0aef533b5c6a
 
-      # vars.FEATURES (e.g. "aws") selects the clouds to build, in place of the
-      # default features of every workspace crate; unset, every cloud is built.
-      # The matrix already left out the binaries it doesn't select. See .github/CI.md.
-      - name: Build with cross
-        if: ${{ matrix.cross == true }}
+      # Runs the target's builds one after another in one target/: the
+      # unified binaries (cli) with every selected cloud, then each cloud's
+      # binaries with only that cloud (vars.FEATURES selects the clouds; see
+      # .github/CI.md). binaries_build.sh copies each build's binaries to
+      # release/ before the next build overwrites them.
+      - name: Build
         shell: bash
         env:
-          FEATURES: ${{ vars.FEATURES }}
-        run: >-
-          cross build --release --locked --target ${{ matrix.rust_target }}
-          ${FEATURES:+--no-default-features --features "$FEATURES"}
-          --bin ${{ join(matrix.bins, ' --bin ') }}
-
-      - name: Build with cargo
-        if: ${{ matrix.cross == false }}
-        shell: bash
-        env:
-          FEATURES: ${{ vars.FEATURES }}
-        run: >-
-          cargo build --release --locked --target ${{ matrix.rust_target }}
-          ${FEATURES:+--no-default-features --features "$FEATURES"}
-          --bin ${{ join(matrix.bins, ' --bin ') }}
-
-      - name: Prepare artifact (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
+          TOOL: ${{ matrix.cross && 'cross' || 'cargo' }}
+          TARGET: ${{ matrix.rust_target }}
+          NAME: ${{ matrix.name }}
+          BUILDS: ${{ toJson(matrix.builds) }}
         run: |
-          mkdir -p release
-          for bin in ${{ join(matrix.bins, ' ') }}; do
-            cp "target/${{ matrix.rust_target }}/release/$bin.exe" "release/$bin-${{ matrix.name }}.exe"
-          done
-          
-      - name: Prepare artifact (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p release
-          for bin in ${{ join(matrix.bins, ' ') }}; do
-            cp "target/${{ matrix.rust_target }}/release/$bin" "release/$bin-${{ matrix.name }}"
+          # Read the builds before running them: cross runs docker, which must
+          # not read the loop's stdin. (No mapfile: macOS has bash 3.2.)
+          builds=()
+          while IFS= read -r build; do builds+=("$build"); done < <(jq -c '.[]' <<< "$BUILDS")
+          for build in "${builds[@]}"; do
+            LABEL=$(jq -r '.label' <<< "$build") \
+            FEATURES=$(jq -r '.features' <<< "$build") \
+            BINS=$(jq -r '.bins | join(" ")' <<< "$build") \
+            FILES=$(jq -r '.files | join(" ")' <<< "$build") \
+              .github/scripts/binaries_build.sh < /dev/null
           done
 
       - name: Upload artifact
