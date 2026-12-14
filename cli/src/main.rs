@@ -498,6 +498,9 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
         #[arg(long)]
         generate_sbom: bool,
+        /// Specify a path to put the generated stack code
+        #[arg(long)]
+        output_path: Option<String>,
     },
 }
 
@@ -522,6 +525,9 @@ struct StackPublishArgs {
     /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
     #[arg(long)]
     generate_sbom: bool,
+    // Specify an output path for the generated stack code
+    #[arg(long)]
+    output_path: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -873,6 +879,7 @@ async fn main() {
                     args.version.as_deref(),
                     args.no_fail_on_exist,
                     args.generate_sbom,
+                    args.output_path,
                 )
                 .await;
             }
@@ -904,8 +911,9 @@ async fn main() {
             StackCommands::Check {
                 path,
                 generate_sbom,
+                output_path,
             } => {
-                commands::stack::handle_check(&path, generate_sbom).await;
+                commands::stack::handle_check(&path, generate_sbom, output_path).await;
             }
         },
         Commands::Policy { command } => match command {

@@ -57,6 +57,7 @@ pub async fn build_stack(
     handler: &GenericCloudHandler,
     manifest_path: &str,
     generate_sbom: bool,
+    output_path: Option<String>,
 ) -> anyhow::Result<(ModuleResp, Vec<u8>), ModuleError> {
     println!("Building stack from {}", manifest_path);
 
@@ -70,9 +71,10 @@ pub async fn build_stack(
 
     validate_claim_modules(&claim_modules)?;
 
-    // Create tempdir
-    let temp_dir = tempdir().map_err(|e| anyhow!(e))?;
-    let temp_dir = temp_dir.path();
+    let output_dir = match output_path {
+        Some(val) => Path::new(&val).to_owned(),
+        None => tempdir().unwrap().path().to_owned(),
+    };
 
     // Download and merge providers
     let requested_providers: HashSet<&String> = claim_modules
@@ -237,12 +239,12 @@ pub async fn build_stack(
                 .await?;
             env_utils::download_zip_to_vec(&url).await?
         };
-        env_utils::unzip_vec_to(&zip_data, temp_dir)?;
+        env_utils::unzip_vec_to(&zip_data, &output_dir)?;
         // Clean modules(remove provider) "iw-generated-providers.tf"
-        clean_root(temp_dir).unwrap_or_else(|e| {
+        clean_root(&output_dir).unwrap_or_else(|e| {
             panic!(
                 "Unable to clean root files from {}: {:?}",
-                temp_dir.display(),
+                output_dir.display(),
                 e
             )
         });
@@ -323,7 +325,7 @@ pub async fn build_stack(
     let tf_stack_providers = hcl::format::to_string(&tf_provider_mgmt.build()).unwrap();
 
     info!("Root provider setup:\n{}", tf_stack_providers);
-    tokio::fs::write(temp_dir.join("providers.tf"), &tf_stack_providers)
+    tokio::fs::write(output_dir.join("providers.tf"), &tf_stack_providers)
         .await
         .expect("Unable to write root providers.tf");
 
@@ -332,17 +334,20 @@ pub async fn build_stack(
             .expect("Unable to build root main.tf");
 
     info!("Root module calls:\n{}", tf_stack_main);
-    tokio::fs::write(temp_dir.join("main.tf"), &tf_stack_main)
+    tokio::fs::write(output_dir.join("main.tf"), &tf_stack_main)
         .await
         .expect("Unable to write root main.tf");
 
     // Create lock-file
-    let lock_result = run_terraform_provider_lock(temp_dir, generate_sbom)
+    let lock_result = run_terraform_provider_lock(&output_dir, generate_sbom)
         .await
         .unwrap(); // runs docker
-    tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), &lock_result.lockfile)
-        .await
-        .expect("Unable to write lock-file to stack");
+    tokio::fs::write(
+        output_dir.join(".terraform.lock.hcl"),
+        &lock_result.lockfile,
+    )
+    .await
+    .expect("Unable to write lock-file to stack");
 
     if let Some(sbom) = &lock_result.sbom {
         tokio::fs::write("providers-sbom.json", sbom)
@@ -524,7 +529,7 @@ pub async fn build_stack(
         ..Default::default()
     };
     let stack_zip = match env_utils::get_zip_file(
-        Path::new(temp_dir),
+        Path::new(&output_dir),
         &Path::new(manifest_path).join("stack.yaml"),
     )
     .await
