@@ -88,9 +88,16 @@ pub async fn handle_preview(path: &str) {
     println!("{}", stack_module);
 }
 
-pub async fn handle_check(path: &str, generate_sbom: bool) {
+pub async fn handle_check(path: &str, generate_sbom: bool, output_path: Option<String>) {
     const REQUIRED_CONTENT: &str = "Y";
-    match build_stack(&current_region_handler().await, path, generate_sbom).await {
+    match build_stack(
+        &current_region_handler().await,
+        path,
+        generate_sbom,
+        output_path,
+    )
+    .await
+    {
         Ok((stack_module, _)) => {
             println!(
                 "Stack \"{}\" @ {} builds",
@@ -290,9 +297,10 @@ pub async fn handle_publish(
     version: Option<&str>,
     no_fail_on_exist: bool,
     generate_sbom: bool,
+    output_path: Option<String>,
 ) {
     let handler = &current_region_handler().await;
-    match build_stack(handler, path, generate_sbom).await {
+    match build_stack(handler, path, generate_sbom, output_path).await {
         Ok((stack_module, stack_zip)) => {
             println!("Built stack");
             let mut stack_module = stack_module;

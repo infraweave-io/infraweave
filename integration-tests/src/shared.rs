@@ -120,9 +120,10 @@ impl Fixture {
 
         join_all(self.stacks().iter().map(|(stack, version)| async move {
             let path = fixtures_dir.join("stacks").join(stack);
-            let (built, zip) = env_common::build_stack(handler, path.to_str().unwrap(), false)
-                .await
-                .unwrap_or_else(|e| panic!("Failed to build stack {stack}@{version}: {e:?}"));
+            let (built, zip) =
+                env_common::build_stack(handler, path.to_str().unwrap(), false, None)
+                    .await
+                    .unwrap_or_else(|e| panic!("Failed to build stack {stack}@{version}: {e:?}"));
             env_common::publish_stack(handler, Some(version), "dev", built, zip)
                 .await
                 .unwrap_or_else(|e| panic!("Failed to publish stack {stack}@{version}: {e:?}"));

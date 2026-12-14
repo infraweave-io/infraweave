@@ -11,6 +11,7 @@ mod stack_tests {
     use env_utils::read_tf_from_zip;
     use hcl::Expression;
     use pretty_assertions::assert_eq;
+    use rand::Rng;
     use std::{collections::HashSet, env};
 
     #[tokio::test]
@@ -18,8 +19,15 @@ mod stack_tests {
         shared_scaffold(Fixture::ProvidersAndModules, |ctx| async move {
             let handler = ctx.api_handler.clone();
             let current_dir = env::current_dir().expect("Failed to get current directory");
+            let output_dir =
+                env::temp_dir().join(format!("iw-stack-output-{}", rand::rng().next_u32()));
+            assert!(
+                !output_dir.exists(),
+                "Output dir should not exist before build"
+            );
+            let output_path = output_dir.to_str().unwrap().to_string();
 
-            build_and_publish_stack(
+            build_and_publish_stack_output(
                 &handler,
                 &current_dir
                     .join("stacks/bucketcollection-dev/")
@@ -28,6 +36,7 @@ mod stack_tests {
                     .to_string(),
                 &"dev".to_string(),
                 Some("0.1.2-dev+test.10"),
+                Some(output_path),
             )
             .await
             .unwrap();
@@ -140,6 +149,27 @@ mod stack_tests {
             assert_eq!(promoted.version, "0.1.2-alpha+test.10");
             assert_eq!(promoted.track, "alpha");
             assert_eq!(promoted.s3_key, original_s3key);
+
+            assert!(
+                output_dir.join("main.tf").is_file(),
+                "main.tf missing from output path"
+            );
+            assert!(
+                output_dir.join("providers.tf").is_file(),
+                "providers.tf missing from output path"
+            );
+            assert!(
+                output_dir.join(".terraform.lock.hcl").is_file(),
+                ".terraform.lock.hcl missing from output path"
+            );
+
+            let main_tf = std::fs::read_to_string(output_dir.join("main.tf"))
+                .expect("Unable to read main.tf");
+            let body = hcl::parse(&main_tf).unwrap();
+            let has_module = body.blocks().any(|b| b.identifier() == "module");
+            assert!(has_module, "main.tf should contain module blocks");
+
+            std::fs::remove_dir_all(&output_dir).ok();
         })
         .await;
     }
@@ -1014,7 +1044,17 @@ mod stack_tests {
         track: &str,
         version_arg: Option<&str>,
     ) -> anyhow::Result<(), ModuleError> {
-        match env_common::build_stack(handler, manifest_path, false).await {
+        build_and_publish_stack_output(handler, manifest_path, track, version_arg, None).await
+    }
+
+    async fn build_and_publish_stack_output(
+        handler: &GenericCloudHandler,
+        manifest_path: &str,
+        track: &str,
+        version_arg: Option<&str>,
+        output_path: Option<String>,
+    ) -> anyhow::Result<(), ModuleError> {
+        match env_common::build_stack(handler, manifest_path, false, output_path).await {
             Ok((stack_module, stack_zip)) => {
                 env_common::publish_stack(handler, version_arg, track, stack_module, stack_zip)
                     .await
