@@ -3,9 +3,10 @@ use integration_tests::shared::{shared_scaffold, Fixture};
 #[cfg(test)]
 mod runner_tests {
     use super::*;
-    use env_common::logic::run_claim;
-    use env_defs::ExtraData;
-    use env_defs::{CloudProvider, DeploymentStatus};
+    use env_common::logic::{driftcheck_infra, run_claim};
+    use env_defs::{CIRun, ExtraData, JobDetails, Owner, Repository, User};
+    use env_defs::{CloudProvider, DeploymentStatus, Initiator};
+    use log::{error, info};
     use pretty_assertions::assert_eq;
     use serde::Deserialize;
     use std::env;
@@ -330,6 +331,212 @@ mod runner_tests {
                     assert!(false, "Stack runner failed: {:?}", e);
                 }
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_reconcile_no_remediation() {
+        shared_scaffold(Fixture::Runner, |ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+            let claim_path = current_dir.join("claims/s3bucket-dev-claim-driftcheck.yaml");
+            let claim_yaml_str =
+                std::fs::read_to_string(claim_path).expect("Failed to read claim.yaml");
+            let claims: Vec<serde_yaml::Value> =
+                serde_yaml::Deserializer::from_str(&claim_yaml_str)
+                    .map(|doc| serde_yaml::Value::deserialize(doc).unwrap_or("".into()))
+                    .collect();
+
+            let environment = "k8s-cluster-1/playground".to_string();
+            let command = "apply".to_string();
+            let flags = vec![];
+            let extra_data = ExtraData::CI(CIRun {
+                repository: Repository {
+                    owner: Owner {
+                        login: "kalle".into(),
+                    },
+                    name: "kalles_repo".into(),
+                    full_name: "kalle_helt_och_hallet".into(),
+                },
+                job_details: JobDetails {
+                    change_type: "test".into(),
+                    region: "local".into(),
+                    environment: "test".into(),
+                    deployment_id: "deployment_1".into(),
+                    job_id: "job_1".into(),
+                    file_path: "some/path".into(),
+                    status: "".into(),
+                    error_text: "".into(),
+                },
+                user: User {
+                    name: "kalle".into(),
+                    email: "kalle@kalle.com".into(),
+                    username: "the_kalle".into(),
+                    profile_url: "https://example.com/profiles/u/the_kalle".into(),
+                },
+                commit_sha: "abcdefg1234567879".into(),
+            });
+            let (job_id, deployment_id, payload_with_variables) = match run_claim(
+                &handler,
+                &claims[0],
+                &environment,
+                &command,
+                flags,
+                extra_data.clone(),
+                "",
+            )
+            .await
+            {
+                Ok((job_id, deployment_id, payload_with_variables)) => {
+                    (job_id, deployment_id, Some(payload_with_variables))
+                }
+                Err(e) => {
+                    println!("Error: {:?}", e);
+                    ("error".to_string(), "error".to_string(), None)
+                }
+            };
+
+            println!("Job ID: {}", job_id);
+            println!("Deployment ID: {}", deployment_id);
+
+            assert_eq!(job_id, "running-test-job-id");
+
+            let (deployment, dependencies) = match handler
+                .get_deployment_and_dependents(&deployment_id, &environment, false)
+                .await
+            {
+                Ok((deployment, dependencies)) => (deployment, dependencies),
+                Err(_e) => Err("error").unwrap(),
+            };
+
+            assert_eq!(deployment.is_some(), true);
+            assert_eq!(dependencies.len(), 0);
+
+            let payload = payload_with_variables.clone().unwrap().payload;
+            env::set_var("TF_BUCKET", "tf-state");
+            env::set_var("REGION", "us-west-2");
+
+            // Set cloud provider specific environment variables
+            match handler.get_cloud_provider() {
+                "aws" => {
+                    println!("Using AWS test credentials with floci for Terraform");
+                }
+                "azure" => {
+                    env::set_var("CONTAINER_GROUP_NAME", "running-test-job-id");
+                    env::set_var("ACCOUNT_ID", "dummy-account-id");
+                    env::set_var("STORAGE_ACCOUNT", "devstoreaccount1");
+                    env::set_var("RESOURCE_GROUP_NAME", "dummy-resource-group");
+                }
+                _ => panic!("Unsupported cloud provider"),
+            }
+
+            let temp_dir = tempfile::Builder::new()
+                .prefix(&format!(
+                    "infraweave-test-{}-",
+                    deployment_id.replace("/", "-")
+                ))
+                .tempdir()
+                .expect("Failed to create temp directory");
+
+            let _guard = RestoreDir::new(temp_dir.path());
+            println!("Working directory: {:?}", temp_dir.path());
+
+            println!("Running terraform runner...");
+            run_terraform_runner_with_payload(&handler, payload)
+                .await
+                .unwrap_or_else(|e| panic!("Apply run failed: {:?}", e));
+
+            let next_drift_check_epoch = match handler
+                .get_deployment(&deployment_id, &environment, false)
+                .await
+            {
+                Ok(deployment_opt) => {
+                    assert_eq!(deployment_opt.is_some(), true);
+                    let deployment = deployment_opt.unwrap();
+                    assert_eq!(deployment.status, DeploymentStatus::Successful); // This is set as last step in the runner
+
+                    // Verify runtime_context is populated with software items
+                    assert!(
+                        !deployment.runtime_context.is_empty(),
+                        "Runtime context should be populated"
+                    );
+                    let has_tool_version = deployment
+                        .runtime_context
+                        .iter()
+                        .any(|i| i.key == "tofu" || i.key == "opa");
+                    assert!(
+                        has_tool_version,
+                        "Should have at least tofu or opa version in runtime_context"
+                    );
+
+                    // Verify runtime_context contains hardware items
+                    let cpu_item = deployment
+                        .runtime_context
+                        .iter()
+                        .find(|i| i.key == "cpu_cores");
+                    assert!(
+                        cpu_item.is_some(),
+                        "Should have cpu_cores in runtime_context"
+                    );
+                    let cpu_cores = cpu_item.unwrap().value.as_str().unwrap();
+                    let cpu_count: usize = cpu_cores.parse().expect("cpu_cores should be a number");
+                    assert!(cpu_count > 0, "Should have at least 1 CPU core");
+                    assert!(matches!(deployment.extra_data, ExtraData::CI(_)));
+                    if let ExtraData::CI(val) = &deployment.extra_data {
+                        assert_eq!(
+                            val.user.name, "kalle",
+                            "Unexpected user in ExtraData::CI.user.name"
+                        );
+                    } else {
+                        assert!(false, "ExtraData::CI missing");
+                    }
+                    deployment.next_drift_check_epoch
+                }
+                Err(_e) => Err("Failed to get deployment").unwrap(),
+            };
+
+            let initiator = Initiator::Reconciler("Kalle".to_string());
+
+            let mut payload = payload_with_variables.unwrap().payload;
+            payload.command = "plan".to_string();
+            payload.initiated_by = initiator.clone();
+
+            match driftcheck_infra(
+                &handler,
+                &deployment_id,
+                &environment,
+                false,
+                extra_data.clone(),
+                initiator.clone(),
+            )
+            .await
+            {
+                Ok(_) => {
+                    info!("Successfully requested drift check");
+                }
+                Err(e) => {
+                    error!("Failed to request drift check: {}", e);
+                }
+            }
+
+            run_terraform_runner_with_payload(&handler, payload)
+                .await
+                .unwrap_or_else(|e| panic!("Driftcheck run failed: {:?}", e));
+
+            match handler
+                .get_deployment(&deployment_id, &environment, false)
+                .await
+            {
+                Ok(deployment_opt) => {
+                    assert_eq!(deployment_opt.is_some(), true);
+                    let deployment = deployment_opt.unwrap();
+                    assert_ne!(next_drift_check_epoch, -1);
+                    assert_ne!(next_drift_check_epoch, deployment.next_drift_check_epoch);
+                }
+                Err(_e) => Err("Failed to get deployment").unwrap(),
+            };
         })
         .await;
     }

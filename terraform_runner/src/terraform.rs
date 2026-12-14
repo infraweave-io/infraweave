@@ -386,7 +386,6 @@ pub async fn terraform_show(
     let project_id = &payload.project_id;
     let region = &payload.region;
 
-    let command = &payload.command;
     let refresh_only = payload.flags.iter().any(|e| e == "-refresh-only");
 
     let cmd = "show";
@@ -445,7 +444,7 @@ pub async fn terraform_show(
                 }
             }
 
-            if command == "plan" && refresh_only {
+            if status_handler.is_drift_check() {
                 let drift_has_occurred = !content
                     .get("resource_drift")
                     .unwrap_or(&serde_json::from_str("[]").unwrap())

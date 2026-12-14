@@ -39,12 +39,21 @@ pub async fn handle_plan(
 }
 
 pub async fn handle_driftcheck(deployment_id: &str, environment: &str, remediate: bool) {
+    let handler = current_region_handler().await;
+    let user_id = match handler.get_user_id().await {
+        Ok(user_id) => user_id,
+        Err(e) => {
+            error!("Failed to get user id for drift check: {}", e);
+            std::process::exit(1);
+        }
+    };
     let (job_id, region) = match driftcheck_infra(
-        &current_region_handler().await,
+        &handler,
         deployment_id,
         environment,
         remediate,
         ExtraData::None,
+        env_defs::Initiator::Reconciler(user_id),
     )
     .await
     {

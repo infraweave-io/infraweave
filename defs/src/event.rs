@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{DeploymentStatus, DriftDetection, PolicyResult};
+use crate::{DeploymentStatus, DriftDetection, Initiator, PolicyResult};
 
 pub fn get_event_identifier(
     project_id: &str,
@@ -37,6 +37,6 @@ pub struct EventData {
     pub timestamp: String,
     pub output: serde_json::Value,
     pub policy_results: Vec<PolicyResult>,
-    pub initiated_by: String,
+    pub initiated_by: Initiator,
     pub event_duration: u128,
 }

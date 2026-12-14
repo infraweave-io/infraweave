@@ -1,10 +1,71 @@
-use log::error;
-use serde::{Deserialize, Serialize};
-
 use crate::{
     deployment::{Dependency, DriftDetection},
     ExtraData,
 };
+use log::error;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt::{self};
+use std::str::FromStr;
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Initiator {
+    #[default]
+    Unset,
+    Reconciler(String),
+    User(String),
+}
+
+impl Initiator {
+    const UNSET_MARKER: &str = "Unset";
+    const USER_MARKER: &str = "User | ";
+    const RECONCILER_MARKER: &str = "Reconciler | ";
+}
+
+impl fmt::Display for Initiator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Initiator::Unset => write!(f, "{}", Self::UNSET_MARKER),
+            Initiator::User(inner) => write!(f, "{}{}", Self::USER_MARKER, inner),
+            Initiator::Reconciler(inner) => write!(f, "{}{}", Self::RECONCILER_MARKER, inner),
+        }
+    }
+}
+
+impl Serialize for Initiator {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.collect_str(&self.to_string())
+    }
+}
+
+impl FromStr for Initiator {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s == Self::UNSET_MARKER {
+            Ok(Initiator::Unset)
+        } else if let Some(inner) = s.strip_prefix(Self::USER_MARKER) {
+            Ok(Initiator::User(inner.to_string()))
+        } else if let Some(inner) = s.strip_prefix(Self::RECONCILER_MARKER) {
+            Ok(Initiator::Reconciler(inner.to_string()))
+        } else {
+            Ok(Initiator::User(s.to_string()))
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Initiator {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        Self::from_str(&s).map_err(serde::de::Error::custom)
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct ApiInfraPayload {
@@ -23,7 +84,7 @@ pub struct ApiInfraPayload {
     pub next_drift_check_epoch: i128,
     pub annotations: serde_json::value::Value,
     pub dependencies: Vec<Dependency>,
-    pub initiated_by: String,
+    pub initiated_by: Initiator,
     pub cpu: String,
     pub memory: String,
     pub reference: String,

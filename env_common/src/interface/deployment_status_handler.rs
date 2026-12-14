@@ -1,5 +1,5 @@
 use env_defs::{
-    Dependency, DeploymentResp, DeploymentStatus, DriftDetection, EventData, ExtraData,
+    Dependency, DeploymentResp, DeploymentStatus, DriftDetection, EventData, ExtraData, Initiator,
     PolicyResult, RuntimeContextItem,
 };
 use env_utils::{get_epoch, get_timestamp};
@@ -7,7 +7,7 @@ use humantime::parse_duration;
 use log::{debug, error, info};
 use serde_json::Value;
 
-use crate::logic::{insert_event, set_deployment};
+use crate::logic::{insert_event, set_deployment, update_drift_check};
 
 use super::GenericCloudHandler;
 
@@ -29,12 +29,11 @@ pub struct DeploymentStatusHandler<'a> {
     drift_detection: DriftDetection,
     next_drift_check_epoch: i128,
     has_drifted: bool,
-    is_drift_check: bool,
     deleted: bool,
     dependencies: Vec<Dependency>,
     output: Value,
     policy_results: Vec<PolicyResult>,
-    initiated_by: &'a str,
+    initiated_by: Initiator,
     last_event_epoch: u128, // During lifetime of this status handler (useful for calculating duration between events)
     event_duration: u128,
     cpu: String,
@@ -69,7 +68,7 @@ impl<'a> DeploymentStatusHandler<'a> {
         dependencies: Vec<Dependency>,
         output: Value,
         policy_results: Vec<PolicyResult>,
-        initiated_by: &'a str,
+        initiated_by: Initiator,
         cpu: String,
         memory: String,
         reference: String,
@@ -94,7 +93,6 @@ impl<'a> DeploymentStatusHandler<'a> {
             drift_detection,
             next_drift_check_epoch,
             has_drifted: false,
-            is_drift_check: false,
             deleted: false,
             dependencies,
             output,
@@ -151,8 +149,8 @@ impl<'a> DeploymentStatusHandler<'a> {
         self.has_drifted = drift_has_occurred;
     }
 
-    pub fn set_is_drift_check(&mut self) {
-        self.is_drift_check = true;
+    pub fn is_drift_check(&self) -> bool {
+        self.command == "plan" && matches!(&self.initiated_by, Initiator::Reconciler(_))
     }
 
     pub fn set_last_event_epoch(&mut self) {
@@ -204,7 +202,7 @@ impl<'a> DeploymentStatusHandler<'a> {
             output: self.output.clone(),
             policy_results: self.policy_results.clone(),
             timestamp: get_timestamp(),
-            initiated_by: self.initiated_by.to_string(),
+            initiated_by: self.initiated_by.clone(),
             event_duration: self.event_duration,
         };
         match insert_event(handler, event).await {
@@ -280,7 +278,7 @@ impl<'a> DeploymentStatusHandler<'a> {
             error_text: self.error_text.to_string(),
             deleted: self.deleted,
             dependencies: self.dependencies.clone(),
-            initiated_by: self.initiated_by.to_string(),
+            initiated_by: self.initiated_by.clone(),
             cpu: self.cpu.to_string(),
             memory: self.memory.to_string(),
             reference: self.reference.to_string(),
@@ -300,14 +298,21 @@ impl<'a> DeploymentStatusHandler<'a> {
         }
 
         // If is drift check, also update existing deployment to indicate drift (or in sync)
-        if self.is_drift_check && self.is_final_update() {
-            match set_deployment(handler, &deployment, false).await {
+        if self.is_drift_check() && self.is_final_update() {
+            let mut has_drifted = deployment.has_drifted;
+            if self.is_error_status() {
+                has_drifted = true;
+            }
+            match update_drift_check(handler, &deployment, &has_drifted).await {
                 Ok(_) => {
-                    info!("Drifted deployment inserted");
+                    info!("Update drift information for deployment");
                 }
                 Err(e) => {
-                    error!("Error inserting drifted deployment: {:?}", e);
-                    return Err(anyhow::anyhow!("Error inserting drifted deployment: {}", e));
+                    error!("Error updating drift information for deployment: {:?}", e);
+                    return Err(anyhow::anyhow!(
+                        "Error updating drift information for deployment: {}",
+                        e,
+                    ));
                 }
             }
         }
@@ -321,5 +326,9 @@ impl<'a> DeploymentStatusHandler<'a> {
 
     fn is_final_update(&self) -> bool {
         self.status.is_final()
+    }
+
+    fn is_error_status(&self) -> bool {
+        self.status.is_failure()
     }
 }

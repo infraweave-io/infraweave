@@ -59,6 +59,7 @@ async fn func(event: LambdaEvent<Value>) -> Result<Value, Error> {
                 &environment,
                 remediate,
                 deployment.extra_data.clone(),
+                env_defs::Initiator::Reconciler("InfraWeave".to_string()),
             )
             .await
             {

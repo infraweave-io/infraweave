@@ -6,7 +6,9 @@ mod infra_tests {
 
     use super::*;
     use env_common::logic::run_claim;
-    use env_defs::{CloudProvider, CloudProviderCommon, DeploymentStatus, ExtraData};
+    use env_defs::{
+        CloudProvider, CloudProviderCommon, DeploymentStatus, ExtraData, Initiator::User,
+    };
     use pretty_assertions::assert_eq;
     use serde::Deserialize;
     use std::env;
@@ -93,6 +95,7 @@ mod infra_tests {
             assert_eq!(deployment.deployment_id, "s3bucket/my-s3bucket2");
             assert_eq!(deployment.module, "s3bucket");
             assert_eq!(deployment.environment, "k8s-cluster-1/playground");
+            assert!(matches!(deployment.initiated_by, User(_)));
             assert_eq!(
                 deployment.reference,
                 "https://github.com/some-repo/some-path/claim.yaml"

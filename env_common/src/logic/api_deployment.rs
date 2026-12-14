@@ -228,14 +228,48 @@ pub async fn set_deployment(
         Err(e) => Err(anyhow::anyhow!("Failed to update deployment: {}", e)),
     }?;
 
-    if is_plan && deployment.has_drifted {
-        let updated_deployment_payload = get_payload(deployment, false);
-        let event = env_defs::insert_db_event("deployments", &updated_deployment_payload);
-        match handler.run_function(&event).await {
+    Ok(())
+}
+
+pub async fn update_drift_check(
+    handler: &GenericCloudHandler,
+    deployment: &DeploymentResp,
+    has_drifted: &bool,
+) -> Result<(), anyhow::Error> {
+    let deployment_table_placeholder = "deployments";
+
+    if let Ok(Some(mut current_deployment)) = handler
+        .get_deployment(&deployment.deployment_id, &deployment.environment, false)
+        .await
+    {
+        current_deployment.has_drifted = *has_drifted;
+        current_deployment.next_drift_check_epoch = deployment.next_drift_check_epoch;
+        let deployment_payload = get_payload(&current_deployment, false);
+
+        // -------------------------
+        // Execute the Transaction
+        // -------------------------
+        let payload = serde_json::json!({
+            "event": "transact_write",
+            "items": vec!(serde_json::json!({
+            "Put": {
+                "TableName": deployment_table_placeholder,
+                "Item": deployment_payload
+            }
+        })),
+        });
+
+        match handler.run_function(&payload).await {
             Ok(_) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("Failed to update deployment: {}", e)),
         }?;
-    }
 
-    Ok(())
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "Failed to find deployment: {}/{}",
+            deployment.environment,
+            deployment.deployment_id
+        ))
+    }
 }

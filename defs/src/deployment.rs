@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
-use crate::ExtraData;
+use crate::{ExtraData, Initiator};
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -233,7 +233,7 @@ pub struct DeploymentResp {
     #[serde(deserialize_with = "deserialize_bool_from_int")]
     pub deleted: bool,
     pub dependencies: Vec<Dependency>,
-    pub initiated_by: String,
+    pub initiated_by: Initiator,
     pub cpu: String,
     pub memory: String,
     pub reference: String,

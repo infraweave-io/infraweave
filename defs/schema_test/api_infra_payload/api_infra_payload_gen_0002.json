@@ -1,0 +1,27 @@
+{
+  "command": "",
+  "flags": [],
+  "module": "",
+  "module_version": "",
+  "module_type": "",
+  "module_track": "",
+  "name": "",
+  "environment": "",
+  "deployment_id": "",
+  "project_id": "",
+  "region": "",
+  "drift_detection": {
+    "enabled": false,
+    "interval": "15m",
+    "autoRemediate": false,
+    "webhooks": []
+  },
+  "next_drift_check_epoch": 0,
+  "annotations": null,
+  "dependencies": [],
+  "initiated_by": "Unset",
+  "cpu": "",
+  "memory": "",
+  "reference": "",
+  "extra_data": null
+}

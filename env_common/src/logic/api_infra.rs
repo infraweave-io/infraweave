@@ -1,7 +1,7 @@
 use env_defs::{
     ApiInfraPayload, ApiInfraPayloadWithVariables, Casings, CloudHandlerError, CloudProvider,
     Dependency, DeploymentManifest, DeploymentResp, DeploymentStatus, DriftDetection, ExtraData,
-    GenericFunctionResponse, Webhook,
+    GenericFunctionResponse, Initiator, Webhook,
 };
 use env_utils::{
     convert_first_level_keys_to_snake_case, flatten_and_convert_first_level_keys_to_snake_case,
@@ -276,7 +276,7 @@ pub async fn validate_and_prepare_claim(
         next_drift_check_epoch: -1, // Prevent reconciler from finding this deployment since it is in progress
         annotations,
         dependencies,
-        initiated_by: handler.get_user_id().await.unwrap_or("cli".into()),
+        initiated_by: Initiator::User(handler.get_user_id().await.unwrap_or("cli".into())),
         cpu: module_resp.cpu.clone(),
         memory: module_resp.memory.clone(),
         reference: reference.clone(),
@@ -414,7 +414,7 @@ pub async fn destroy_infra(
         next_drift_check_epoch: -1,
         annotations,
         dependencies,
-        initiated_by: handler.get_user_id().await.unwrap_or("cli".into()),
+        initiated_by: Initiator::User(handler.get_user_id().await.unwrap_or("cli".into())),
         cpu: deployment.cpu,
         memory: deployment.memory,
         reference: deployment.reference,
@@ -467,6 +467,7 @@ pub async fn driftcheck_infra(
     environment: &str,
     remediate: bool,
     extra_data: ExtraData,
+    initiated_by: Initiator,
 ) -> Result<(String, String), anyhow::Error> {
     let name = "".to_string();
 
@@ -535,7 +536,7 @@ pub async fn driftcheck_infra(
         next_drift_check_epoch: -1,
         annotations,
         dependencies,
-        initiated_by: handler.get_user_id().await.unwrap_or("cli".into()),
+        initiated_by,
         cpu: deployment.cpu.clone(),
         memory: deployment.memory.clone(),
         reference: deployment.reference.clone(),
@@ -619,7 +620,7 @@ pub async fn insert_request_event(
         payload.dependencies.clone(),
         serde_json::Value::Null,
         vec![],
-        payload.initiated_by.as_str(),
+        payload.initiated_by.clone(),
         payload.cpu.clone(),
         payload.memory.clone(),
         payload.reference.clone(),
