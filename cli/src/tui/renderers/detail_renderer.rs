@@ -504,15 +504,13 @@ fn build_deployment_detail_content(
             ]));
         }
 
-        if !deployment.initiated_by.is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("Initiated By: ", Style::default().fg(Color::DarkGray)),
-                Span::styled(
-                    deployment.initiated_by.clone(),
-                    Style::default().fg(Color::White),
-                ),
-            ]));
-        }
+        lines.push(Line::from(vec![
+            Span::styled("Initiated By: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                deployment.initiated_by.to_string(),
+                Style::default().fg(Color::White),
+            ),
+        ]));
 
         lines.push(Line::from(""));
 

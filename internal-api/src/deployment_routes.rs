@@ -344,7 +344,9 @@ async fn deployment_action_from_existing_authorized(
         next_drift_check_epoch: -1,
         annotations: serde_json::json!({}),
         dependencies: deployment.dependencies.clone(),
-        initiated_by: handler.get_user_id().await.unwrap_or("api".into()),
+        initiated_by: env_defs::Initiator::User(
+            handler.get_user_id().await.unwrap_or("api".into()),
+        ),
         cpu: deployment.cpu.clone(),
         memory: deployment.memory.clone(),
         reference: deployment.reference.clone(),

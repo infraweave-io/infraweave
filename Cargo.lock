@@ -3836,6 +3836,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "kube-runtime",
+ "log",
  "operator",
  "pretty_assertions",
  "rand 0.10.1",

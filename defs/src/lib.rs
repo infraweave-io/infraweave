@@ -8,6 +8,8 @@ mod events;
 mod gitprovider;
 mod infra;
 mod infra_change_record;
+#[cfg(test)]
+mod infra_test;
 mod log;
 mod module;
 #[cfg(test)]
@@ -44,7 +46,7 @@ pub use gitprovider::{
 };
 pub use infra::{
     filter_allowed_flags, is_allowed_flag, validate_flags, ApiInfraPayload,
-    ApiInfraPayloadWithVariables,
+    ApiInfraPayloadWithVariables, Initiator,
 };
 pub use infra_change_record::{get_change_record_identifier, InfraChangeRecord};
 pub use log::LogData;

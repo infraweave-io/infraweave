@@ -1753,7 +1753,7 @@ mod tests {
                 error_text: "".to_string(),
                 deleted: false,
                 dependencies: vec![],
-                initiated_by: "test-user".to_string(),
+                initiated_by: env_defs::Initiator::User("test-user".to_string()),
                 cpu: "1024".to_string(),
                 memory: "2048".to_string(),
                 reference: "https://github.com/somerepo/somepath/here.yaml".to_string(),

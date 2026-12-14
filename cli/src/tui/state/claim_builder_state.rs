@@ -673,7 +673,7 @@ impl ClaimBuilderState {
             error_text: String::new(),
             deleted: false,
             dependencies: Vec::new(),
-            initiated_by: String::new(),
+            initiated_by: env_defs::Initiator::User(String::new()),
             cpu: String::new(),
             memory: String::new(),
             reference: String::new(),

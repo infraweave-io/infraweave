@@ -4,8 +4,8 @@ use env_common::logic::{driftcheck_infra, publish_notification};
 use env_common::DeploymentStatusHandler;
 use env_defs::{
     ApiInfraPayload, ApiInfraPayloadWithVariables, CloudProvider, Dependency, Dependent,
-    DeploymentResp, DeploymentStatus, ExtraData, JobDetails, ModuleResp, NotificationData,
-    RuntimeContextItem,
+    DeploymentResp, DeploymentStatus, ExtraData, Initiator, JobDetails, ModuleResp,
+    NotificationData, RuntimeContextItem,
 };
 use env_utils::{store_backend_file, store_tf_vars_json};
 use futures::future::join_all;
@@ -51,7 +51,7 @@ pub async fn run_terraform_runner_with_payload(
     root_span.record("module", payload.module.as_str());
     root_span.record("version", payload.module_version.as_str());
     root_span.record("command", payload.command.as_str());
-    root_span.record("initiated_by", payload.initiated_by.as_str());
+    root_span.record("initiated_by", payload.initiated_by.to_string().as_str());
 
     // Skeleton with empty variables; real values are fetched from the DB
     // inside the guarded section below and patched in via set_variables.
@@ -254,9 +254,6 @@ async fn run_runner_inner<'a>(
 
     log::info!("Read deployment id from environment variable...");
 
-    let command = &payload.command;
-    let refresh_only = payload.flags.iter().any(|e| e == "-refresh-only");
-
     let initial_deployment = get_initial_deployment(payload, handler).await?;
     if let Some(d) = &initial_deployment {
         status_handler.set_output(d.output.clone());
@@ -267,9 +264,6 @@ async fn run_runner_inner<'a>(
     ensure_valid_job_id(status_handler, handler, &job_id, &job_id_for_variables).await?;
 
     // Mark that the deployment has started
-    if command == "plan" && refresh_only {
-        status_handler.set_is_drift_check();
-    }
     status_handler.send_event(handler).await;
     status_handler.send_deployment(handler).await?;
 
@@ -417,7 +411,7 @@ async fn terraform_flow<'a>(
     status_handler.send_deployment(handler).await?;
 
     // if !dependents.is_empty() {
-    //     _trigger_dependent_deployments(&dependents).await; // TODO: WIP: needs to launch with replaced variables
+    //     _trigger_dependent_deployments(&dependents, payload.initiated_by.clone).await; // TODO: WIP: needs to launch with replaced variables
     // }
 
     Ok(())
@@ -441,11 +435,15 @@ fn log_used_module(module_resp: &ModuleResp) {
     info!("\n#### Deployment details end ####");
 }
 
-async fn _trigger_dependent_deployments(dependent_deployments: &Vec<Dependent>) {
+async fn _trigger_dependent_deployments(
+    dependent_deployments: &Vec<Dependent>,
+    initiated_by: Initiator,
+) {
     // Retrigger each deployment asynchronously to run them in parallel
     let dependent_deployment_runs = dependent_deployments.clone().into_iter().map(|dependent| {
         let deployment_id = dependent.dependent_id.clone();
         let environment = dependent.environment.clone();
+        let initiator = initiated_by.clone();
         async move {
             log::info!(
                 "Deploymentid: {}, environment: {}",
@@ -460,6 +458,7 @@ async fn _trigger_dependent_deployments(dependent_deployments: &Vec<Dependent>) 
                 &environment,
                 remediate,
                 ExtraData::None,
+                initiator,
             )
             .await
             {
@@ -661,7 +660,7 @@ fn initiate_deployment_status_handler<'a>(
         } else {
             vec![]
         },
-        initiated_by,
+        initiated_by.clone(),
         payload.cpu.clone(),
         payload.memory.clone(),
         payload.reference.clone(),

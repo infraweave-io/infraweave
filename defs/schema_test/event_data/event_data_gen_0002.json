@@ -1,0 +1,29 @@
+{
+  "deployment_id": "",
+  "project_id": "",
+  "region": "",
+  "environment": "",
+  "event": "",
+  "epoch": 0,
+  "error_text": "",
+  "id": "",
+  "job_id": "",
+  "metadata": null,
+  "drift_detection": {
+    "enabled": false,
+    "interval": "15m",
+    "autoRemediate": false,
+    "webhooks": []
+  },
+  "next_drift_check_epoch": 0,
+  "has_drifted": false,
+  "module": "",
+  "module_version": "",
+  "name": "",
+  "status": "requested",
+  "timestamp": "",
+  "output": null,
+  "policy_results": [],
+  "initiated_by": "Unset",
+  "event_duration": 0
+}

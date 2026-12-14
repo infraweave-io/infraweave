@@ -2071,7 +2071,7 @@ mod tests {
             next_drift_check_epoch: -1,
             annotations: json!({}),
             dependencies: vec![],
-            initiated_by: "test-user".to_string(),
+            initiated_by: env_defs::Initiator::User("test-user".to_string()),
             cpu: "256".to_string(),
             memory: "512".to_string(),
             reference: "test".to_string(),

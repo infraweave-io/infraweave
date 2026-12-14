@@ -78,6 +78,10 @@ pub async fn get_project_id() -> Result<String, anyhow::Error> {
 }
 
 pub async fn get_user_id() -> Result<String, anyhow::Error> {
+    if std::env::var("TEST_MODE").is_ok() {
+        // When in test use same as AWS
+        return Ok("test_user_id".to_string());
+    };
     let user_id = "generic_user_id"; // TODO: implement
 
     Ok(user_id.to_string())
