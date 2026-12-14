@@ -33,21 +33,30 @@ jobs:
       contents: write
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download Binary Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./binaries
           pattern: binaries-*
           merge-multiple: true
       
       - name: Download Wheel Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./wheels
           pattern: wheels-*
           merge-multiple: true
+
+      - name: Remove musl suffix from binaries
+        run: |
+          for f in *-musl; do
+            if [ -f "$f" ]; then
+              mv "$f" "${f%-musl}"
+            fi
+          done
+        working-directory: ./binaries
 
       - name: Available Artifacts
         run: |
@@ -85,7 +94,7 @@ jobs:
       id-token: write
     steps:
       - name: Download built wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist/
           pattern: wheels-*
@@ -102,6 +111,6 @@ jobs:
 
       - name: Publish release distributions to PyPI
         if: ${{ inputs.release && vars.PYPI_PUBLISH == 'true' }}
-        uses: pypa/gh-action-pypi-publish@76f52bc884231f62b9a034ebfe128415bbaabdfc
+        uses: pypa/gh-action-pypi-publish@76f52bc884231f62b9a034ebfe128415bbaabdfc # v1.12.4
         with:
           packages-dir: dist_collected/
