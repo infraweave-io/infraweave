@@ -1,0 +1,24 @@
+{
+  "name": "",
+  "version": "",
+  "timestamp": "",
+  "description": "",
+  "reference": "",
+  "manifest": {
+    "metadata": {
+      "name": ""
+    },
+    "apiVersion": "",
+    "kind": "",
+    "spec": {
+      "provider": "",
+      "alias": null,
+      "version": null,
+      "description": "",
+      "reference": ""
+    }
+  },
+  "tf_variables": [],
+  "tf_extra_environment_variables": [],
+  "s3_key": ""
+}
