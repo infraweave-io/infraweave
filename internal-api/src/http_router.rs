@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Query},
+    extract::{Extension, Path, Query},
     http::{HeaderMap, HeaderName, Method, StatusCode},
     middleware,
     response::{IntoResponse, Json},
@@ -22,10 +22,11 @@ use crate::publish_routes::{
     deprecate_module, deprecate_stack, download_provider, publish_module, publish_policy,
     publish_provider, publish_stack,
 };
+use crate::runtime::AuthMode;
 
 // Swagger UI and the generated OpenAPI document are only compiled in with the
 // `swagger` feature, so builds without it are untouched. The feature is
-// orthogonal to aws/azure/local and can be combined with any of them.
+// orthogonal to aws/azure and can be combined with any of them.
 #[cfg(feature = "swagger")]
 use utoipa::OpenApi;
 #[cfg(feature = "swagger")]
@@ -112,7 +113,13 @@ use utoipa_swagger_ui::SwaggerUi;
 )]
 struct ApiDoc;
 
+/// The router for the deployed binaries: every request needs an authenticated user.
 pub fn create_router() -> Router {
+    create_router_with_auth(AuthMode::STRICT)
+}
+
+/// The router, with `auth` deciding how requests without a user are treated.
+pub fn create_router_with_auth(auth: AuthMode) -> Router {
     // Configure CORS to allow requests from any origin
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -303,6 +310,9 @@ pub fn create_router() -> Router {
     app
         // Add CORS layer
         .layer(cors)
+        // Outermost, so every route and middleware sees it. Request extensions
+        // can't be set by the client.
+        .layer(Extension(auth))
     // NOTE: CompressionLayer removed because API Gateway v2 HTTP API strips the
     // Content-Encoding header, causing clients to receive compressed data without
     // knowing it's compressed. Use CloudFront for compression instead.
@@ -538,6 +548,7 @@ async fn get_deployments_for_module(
 /// here can cover every project — and each page is filtered after being read, so an empty
 /// page does not mean the end of the results. Follow `x-next-token` until it is absent.
 async fn get_deployments_for_module_globally(
+    mode: AuthMode,
     headers: HeaderMap,
     Path((region, module)): Path<(String, String)>,
     Query(query): Query<GlobalModuleDeploymentsQuery>,
@@ -547,7 +558,7 @@ async fn get_deployments_for_module_globally(
         "module": module
     });
 
-    if let Some(response) = apply_project_scope(&headers, &mut payload) {
+    if let Some(response) = apply_project_scope(mode, &headers, &mut payload) {
         return response;
     }
 
@@ -587,13 +598,14 @@ async fn get_deployments_for_module_globally(
 /// module route, filtered after being read, so an empty page does not mean the end of
 /// the results. Follow `x-next-token` until it is absent.
 async fn get_fleet_deployments(
+    mode: AuthMode,
     headers: HeaderMap,
     Path(region): Path<String>,
     Query(query): Query<GlobalModuleDeploymentsQuery>,
 ) -> impl IntoResponse {
     let mut payload = json!({ "region": region });
 
-    if let Some(response) = apply_project_scope(&headers, &mut payload) {
+    if let Some(response) = apply_project_scope(mode, &headers, &mut payload) {
         return response;
     }
 
@@ -1339,28 +1351,16 @@ async fn get_modules(Query(query): Query<ModulePaginationQuery>) -> impl IntoRes
 /// response is what the caller must send: an unscoped payload would answer as if the
 /// missing token granted everything.
 fn apply_project_scope(
+    mode: AuthMode,
     headers: &HeaderMap,
     payload: &mut Value,
 ) -> Option<axum::response::Response> {
     let user_id = match headers.get("x-auth-user").and_then(|v| v.to_str().ok()) {
         Some(uid) => uid.to_string(),
-        None => {
-            #[cfg(feature = "local")]
-            {
-                log::warn!("Missing x-auth-user header, using 'local-user' (LOCAL MODE ONLY)");
-                "local-user".to_string()
-            }
-            #[cfg(not(feature = "local"))]
-            {
-                return Some(
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        Json(json!({ "error": "Missing authentication user context" })),
-                    )
-                        .into_response(),
-                );
-            }
-        }
+        None => match mode.scope_user() {
+            Ok(user) => user,
+            Err(rejection) => return Some(rejection.into_response()),
+        },
     };
 
     payload["user_id"] = json!(user_id);
@@ -1370,10 +1370,10 @@ fn apply_project_scope(
     // header must not be able to widen it. Without them the caller sees nothing.
     // Azure never sets the verified-claims header; EasyAuth validates the bearer
     // before the request arrives, so it keeps reading the Authorization header.
-    #[cfg(not(feature = "azure"))]
-    let claims = crate::http_authz::extract_verified_claims(headers);
-    #[cfg(feature = "azure")]
-    let claims = crate::http_authz::extract_jwt_claims(headers);
+    let claims = match crate::runtime::cloud() {
+        crate::CloudRuntime::Aws => crate::http_authz::extract_verified_claims(headers),
+        crate::CloudRuntime::Azure => crate::http_authz::extract_jwt_claims(headers),
+    };
     if let Some(claims) = claims {
         let claim_key = crate::auth_handler::allowed_projects_claim_key();
         if let Some(allowed_projects_str) = claims.get(&claim_key).and_then(|v| v.as_str()) {
@@ -1393,30 +1393,7 @@ fn apply_project_scope(
         }
     }
 
-    // In local builds there is no JWT to carry an `allowed_projects` claim, so
-    // fall back to the `LOCAL_ALLOWED_PROJECTS` env var. An explicit list scopes
-    // access; unset/`*` allows all projects (modelled as "no auth filtering" by
-    // dropping `user_id`, which `handlers::get_projects` treats as unrestricted).
-    #[cfg(feature = "local")]
-    if payload.get("allowed_projects").is_none() {
-        match crate::auth_handler::local_allowed_projects() {
-            Some(list) => {
-                log::warn!(
-                    "Applying {} LOCAL_ALLOWED_PROJECTS (LOCAL MODE ONLY)",
-                    list.len()
-                );
-                payload["allowed_projects"] = json!(list);
-            }
-            None => {
-                log::warn!(
-                    "LOCAL_ALLOWED_PROJECTS unset or '*'; returning all projects (LOCAL MODE ONLY)"
-                );
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.remove("user_id");
-                }
-            }
-        }
-    }
+    mode.adjust_project_scope(payload);
 
     None
 }
@@ -1432,12 +1409,13 @@ fn apply_project_scope(
     responses((status = 200, description = "List of projects the user may access"))
 ))]
 async fn get_projects(
+    mode: AuthMode,
     headers: HeaderMap,
     Query(query): Query<PaginationQuery>,
 ) -> impl IntoResponse {
     let mut payload = json!({});
 
-    if let Some(response) = apply_project_scope(&headers, &mut payload) {
+    if let Some(response) = apply_project_scope(mode, &headers, &mut payload) {
         return response;
     }
 
@@ -1999,11 +1977,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
+    /// Without a user, the deployed router refuses to scope a cross-project list.
+    #[test]
+    fn project_scope_requires_a_user_when_strict() {
+        let headers = axum::http::HeaderMap::new();
+        let mut payload = json!({});
+        let response = apply_project_scope(AuthMode::STRICT, &headers, &mut payload)
+            .expect("a request without a user must be refused");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
     /// The scope of the cross-project lists comes only from claims the gateway verified.
     /// A bearer the client wrote itself, with a claim granting more, must not widen it.
-    #[cfg(not(any(feature = "azure", feature = "local")))]
+    /// (On Azure, EasyAuth verifies the bearer before the request arrives.)
+    #[cfg(feature = "aws")]
     #[test]
     fn project_scope_ignores_an_unverified_bearer() {
+        crate::runtime::select_cloud(crate::CloudRuntime::Aws);
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         let forged = URL_SAFE_NO_PAD.encode(
             json!({ crate::auth_handler::allowed_projects_claim_key(): "999999999999" })
@@ -2017,7 +2007,7 @@ mod tests {
         );
 
         let mut payload = json!({});
-        assert!(apply_project_scope(&headers, &mut payload).is_none());
+        assert!(apply_project_scope(AuthMode::STRICT, &headers, &mut payload).is_none());
 
         assert!(
             payload.get("allowed_projects").is_none(),
@@ -2027,7 +2017,6 @@ mod tests {
     }
 
     /// The same claim, verified by the gateway, does scope the list.
-    #[cfg(not(feature = "local"))]
     #[test]
     fn project_scope_uses_verified_claims() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -2040,7 +2029,7 @@ mod tests {
         headers.insert("x-infraweave-verified-claims", claims.parse().unwrap());
 
         let mut payload = json!({});
-        assert!(apply_project_scope(&headers, &mut payload).is_none());
+        assert!(apply_project_scope(AuthMode::STRICT, &headers, &mut payload).is_none());
 
         assert_eq!(
             payload["allowed_projects"],
@@ -2130,7 +2119,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn stack_publish_accepts_embedded_track_without_top_level_fields() {
         let body = json!({
@@ -2158,9 +2146,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
-    // The `local` feature compiles in an auth bypass (missing x-auth-user is
-    // allowed), so these auth-requirement assertions only hold with it off.
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn provider_download_requires_auth_context() {
         let response = create_router()
@@ -2193,7 +2178,6 @@ mod tests {
             .is_none());
     }
 
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn account_costs_route_requires_auth_context() {
         let response = create_router()
@@ -2234,7 +2218,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn resource_costs_route_requires_auth_context() {
         let response = create_router()
@@ -2312,7 +2295,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn cost_route_requires_auth_context() {
         let response = create_router()
@@ -2329,7 +2311,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn project_routes_require_auth_context_before_project_check() {
         let response = create_router()
@@ -2346,7 +2327,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn policy_publish_route_requires_publish_auth_context() {
         let response = create_router()
@@ -2368,7 +2348,6 @@ mod tests {
 
     /// The token is the only thing scoping this route, so a request without one has to
     /// be refused rather than treated as unscoped.
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn global_module_deployments_require_auth_context() {
         let response = create_router()
@@ -2386,7 +2365,6 @@ mod tests {
     }
 
     /// Same rule as the module route: the token is the only scope, so no token, no rows.
-    #[cfg(not(feature = "local"))]
     #[tokio::test]
     async fn fleet_deployments_require_auth_context() {
         let response = create_router()

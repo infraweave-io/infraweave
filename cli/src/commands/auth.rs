@@ -574,8 +574,8 @@ fn generate_pkce_verifier() -> String {
 /// challenge = BASE64URL(SHA256(verifier))
 fn generate_pkce_challenge(verifier: &str) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest.as_ref())
+    use sha2::{Digest, Sha256};
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 /// Extract expiration time from JWT token
@@ -609,6 +609,15 @@ fn extract_jwt_expiration(token: &str) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The example from RFC 7636 Appendix B.
+    #[test]
+    fn pkce_challenge_matches_rfc_7636_example() {
+        assert_eq!(
+            generate_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
     fn make_jwt(payload_json: &str) -> String {

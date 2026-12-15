@@ -25,7 +25,7 @@ testcontainers-modules = { workspace = true, features = ["k3s"] }
 bollard = { workspace = true }
 
 env_defs = { path = "../defs" }
-env_azure = { path = "../env_azure", features = ["test-mode"] }
+env_azure = { path = "../env_azure" }
 env_common = { path = "../env_common", features = ["otel"] }
 env_utils = { path = "../utils", features = ["otel"] }
 terraform_runner = { path = "../terraform_runner" }
@@ -36,7 +36,7 @@ tempfile = { workspace = true }
 reqwest = { workspace = true }
 tracing = "0.1"
 http_client = { path = "../http_client" }
-internal-api = { path = "../internal-api", features = ["local"] }
+internal-api-local = { path = "../internal-api-local" }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 kube-runtime = { version = "5.2.0" }

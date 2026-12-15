@@ -1,14 +1,9 @@
 #![cfg(feature = "azure")]
 use anyhow::{anyhow, Result};
-use axum::{
-    body::Body,
-    http::header,
-    response::{IntoResponse, Response},
-};
-use log::info;
+use axum::{body::Body, http::header, response::Response};
 use serde_json::{json, Value};
 
-use crate::api_common::{self, DatabaseQuery, JobRunner};
+use crate::api_common::{DatabaseQuery, JobRunner};
 use crate::common::get_env_var;
 use crate::get_param;
 use azure_core::credentials::TokenCredential;
@@ -355,8 +350,8 @@ pub async fn generate_presigned_url(payload: &Value) -> Result<Value> {
 
     let storage_account = get_env_var("AZURE_STORAGE_ACCOUNT")?;
 
-    let key = env_azure::sas::get_user_delegation_key(&storage_account, expires_in).await?;
-    let url = env_azure::sas::create_user_delegation_sas_url(
+    let key = env_azure_direct::sas::get_user_delegation_key(&storage_account, expires_in).await?;
+    let url = env_azure_direct::sas::create_user_delegation_sas_url(
         &storage_account,
         container_name,
         blob_name,

@@ -4,7 +4,7 @@ use base64::{engine::general_purpose, Engine as _};
 use env_common::interface::initialize_project_id_and_region;
 use env_common::telemetry;
 use internal_api::aws_handlers as handlers;
-use internal_api::http_router;
+use internal_api::{http_router, runtime, CloudRuntime};
 use lambda_runtime::{service_fn, Error, LambdaEvent};
 use log::{debug, info, warn};
 use serde_json::Value;
@@ -385,6 +385,12 @@ async fn unified_handler(event: LambdaEvent<Value>) -> Result<Value, Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does, rather than rely on rustls picking one from its enabled features.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    runtime::select_cloud(CloudRuntime::Aws);
+
     // The Lambda executable is named `bootstrap`, which says nothing about the caller.
     env_utils::set_http_user_agent_package("internal-api");
 
