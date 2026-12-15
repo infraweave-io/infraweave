@@ -5,6 +5,7 @@ use comfy_table::{Cell, CellAlignment, ColumnConstraint, ContentArrangement, Row
 use env_common::{
     errors::ModuleError,
     logic::{build_module, deprecate_module, promote_module, publish_module, write_module_to_path},
+    ALLOWED_TRACKS,
 };
 use env_defs::{CloudProvider, ModuleExample, ModuleManifest};
 use env_utils::to_camel_case;
@@ -18,7 +19,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::{exit_on_err, exit_on_none};
-use crate::{current_region_handler, table::format_table_with_title};
+use crate::{
+    current_region_handler,
+    table::{format_table_with_title, new_cli_table},
+};
 
 async fn fetch_all_latest_modules(track: &str) -> Result<Vec<env_defs::ModuleResp>> {
     if is_http_mode_enabled() {
@@ -248,23 +252,74 @@ pub async fn handle_check(path: &str, generate_sbom: bool) {
     }
 }
 
-pub async fn handle_list(track: &str) {
-    let modules = exit_on_err(fetch_all_latest_modules(track).await);
-
-    println!(
-        "{:<20} {:<20} {:<20} {:<15} {:<15} {:<10}",
-        "Module", "ModuleName", "Version", "Track", "Status", "Ref"
-    );
-    for entry in &modules {
-        let status = if entry.deprecated {
-            "DEPRECATED"
-        } else {
-            "Active"
+pub async fn handle_list(track: Option<&str>) {
+    let show_track = track.is_none();
+    let tracks = match track {
+        Some(track) => vec![track],
+        None => ALLOWED_TRACKS.iter().copied().collect(),
+    };
+    let mut printed_any = false;
+    for current_track in tracks {
+        let modules = match fetch_all_latest_modules(current_track).await {
+            Ok(modules) => modules,
+            Err(e) => {
+                error!("Failed to list modules for track {}: {}", current_track, e);
+                std::process::exit(1);
+            }
         };
-        println!(
-            "{:<20} {:<20} {:<20} {:<15} {:<15} {:<10}",
-            entry.module, entry.module_name, entry.version, entry.track, status, entry.reference,
-        );
+        if modules.is_empty() {
+            continue;
+        }
+        if printed_any {
+            println!();
+        }
+        printed_any = true;
+        let mut table = new_cli_table();
+        let mut columns = vec![
+            ("Module", ColumnConstraint::LowerBoundary(Width::Fixed(24))),
+            (
+                "ModuleName",
+                ColumnConstraint::LowerBoundary(Width::Fixed(24)),
+            ),
+            ("Version", ColumnConstraint::LowerBoundary(Width::Fixed(20))),
+            ("Status", ColumnConstraint::LowerBoundary(Width::Fixed(8))),
+            ("Ref", ColumnConstraint::LowerBoundary(Width::Fixed(10))),
+        ];
+        if show_track {
+            columns.insert(
+                3,
+                ("Track", ColumnConstraint::LowerBoundary(Width::Fixed(8))),
+            );
+        }
+        let mut header = Vec::with_capacity(columns.len());
+        let mut constraints = Vec::with_capacity(columns.len());
+        let mut column_names = Vec::with_capacity(columns.len());
+        for (name, constraint) in columns {
+            header.push(Cell::new(name));
+            constraints.push(constraint);
+            column_names.push(name);
+        }
+        table.set_header(header);
+        table.set_constraints(constraints);
+
+        for entry in &modules {
+            let status = if entry.deprecated { "DEPR" } else { "ACTIVE" };
+            let mut row = Vec::with_capacity(column_names.len());
+            for name in &column_names {
+                let cell = match *name {
+                    "Module" => Cell::new(&entry.module),
+                    "ModuleName" => Cell::new(&entry.module_name),
+                    "Version" => Cell::new(&entry.version),
+                    "Track" => Cell::new(&entry.track),
+                    "Status" => Cell::new(status),
+                    "Ref" => Cell::new(&entry.reference),
+                    _ => Cell::new(""),
+                };
+                row.push(cell);
+            }
+            table.add_row(row);
+        }
+        println!("{}", table);
     }
 }
 
@@ -286,29 +341,37 @@ pub async fn handle_get(module: &str, version: &str, track: &str) {
 }
 
 pub async fn handle_versions(module: &str, track: &str) {
-    let versions = exit_on_err(fetch_all_module_versions(track, module).await);
+    let mut versions = exit_on_err(fetch_all_module_versions(track, module).await);
 
     if versions.is_empty() {
         println!("No versions found for module {} on track {}", module, track);
         return;
     }
-
-    println!(
-        "{:<20} {:<15} {:<30} {}",
-        "Version", "Status", "Created", "Message"
-    );
+    versions.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    let mut table = new_cli_table();
+    table.set_header(vec![
+        Cell::new("Version"),
+        Cell::new("Status"),
+        Cell::new("Created"),
+        Cell::new("Message"),
+    ]);
+    table.set_constraints(vec![
+        ColumnConstraint::LowerBoundary(Width::Fixed(20)),
+        ColumnConstraint::LowerBoundary(Width::Fixed(8)),
+        ColumnConstraint::LowerBoundary(Width::Fixed(30)),
+        ColumnConstraint::LowerBoundary(Width::Fixed(30)),
+    ]);
     for entry in &versions {
-        let status = if entry.deprecated {
-            "DEPRECATED"
-        } else {
-            "Active"
-        };
+        let status = if entry.deprecated { "DEPR" } else { "ACTIVE" };
         let message = entry.deprecated_message.as_deref().unwrap_or("");
-        println!(
-            "{:<20} {:<15} {:<30} {}",
-            entry.version, status, entry.timestamp, message
-        );
+        table.add_row(vec![
+            Cell::new(&entry.version),
+            Cell::new(status),
+            Cell::new(&entry.timestamp),
+            Cell::new(message),
+        ]);
     }
+    println!("{}", table);
 }
 
 pub async fn handle_deprecate(module: &str, track: &str, version: &str, message: Option<&str>) {
