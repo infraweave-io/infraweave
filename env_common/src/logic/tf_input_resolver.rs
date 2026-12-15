@@ -1,15 +1,18 @@
 use env_utils::to_snake_case;
+use hcl::edit::expr::Expression as EditExpr;
 use hcl::{
-    expr::{Heredoc, TemplateExpr, Traversal, Variable},
+    expr::{Heredoc, TemplateExpr},
     Expression, Identifier,
 };
 use log::debug;
 use regex::Regex;
+use std::str::FromStr;
 
 use crate::errors::ModuleError;
 
 pub struct TfInputResolver {
-    regex: Regex,
+    regex_reference: Regex,
+    regex_func: Regex,
     known_variables: Vec<String>,
     known_outputs: Vec<String>,
 }
@@ -19,10 +22,11 @@ impl TfInputResolver {
         debug!("Known Variables: {known_variables:?}");
         debug!("Known Output: {known_outputs:?}");
         TfInputResolver {
-            regex: Regex::new(
+            regex_reference: Regex::new(
                 r"(?P<full_ref>\{\{\s?(?P<kind>\w+):+(?P<claim>\w+):+(?P<field>\w+)\s?\}\})",
             )
             .unwrap(),
+            regex_func: Regex::new(r"^(?:\w*\(|(?:\{|\[)(?i:\s*for\s))").unwrap(),
             known_variables,
             known_outputs,
         }
@@ -76,8 +80,9 @@ impl TfInputResolver {
     }
 
     fn string_to_expression(&self, input: &str) -> Result<Expression, ModuleError> {
-        let mut return_string = input.to_string();
-        for m in self.regex.captures_iter(input) {
+        let mut replacements: Vec<(String, String, String)> = Vec::new();
+
+        for m in self.regex_reference.captures_iter(input) {
             let to_replace = m.name("full_ref").unwrap().as_str();
             let kind = m.name("kind").unwrap().as_str();
             let claim_name = m.name("claim").unwrap().as_str();
@@ -86,7 +91,6 @@ impl TfInputResolver {
             // Validate canonical format matches expected pattern
             let canonical_pattern = format!("{kind}::{claim_name}::{field}");
             if !to_replace.contains(&canonical_pattern) {
-                // This should not happen with strict regex enforcement, but keep check for safety
                 return Err(ModuleError::InvalidReference(
                     to_replace.to_string(),
                     format!("{{{{ {}::{}::{} }}}}", kind, claim_name, field),
@@ -97,20 +101,12 @@ impl TfInputResolver {
 
             // Handle Stack::variables::* references
             if kind == "Stack" && claim_name == "variables" {
-                // Stack-level variables are stored as stack__<variable_name>
                 let stack_var_key = format!("stack__{}", field_snake_case);
 
                 if self.known_variables.contains(&stack_var_key) {
-                    if input.len() == to_replace.len() {
-                        return Ok(Expression::from(
-                            Traversal::builder(Variable::new("var").unwrap())
-                                .attr(stack_var_key)
-                                .build(),
-                        ));
-                    } else {
-                        return_string = return_string
-                            .replace(to_replace, &format!("${{var.{}}}", stack_var_key));
-                    }
+                    let bare = format!("var.{}", stack_var_key);
+                    let interpolated = format!("${{var.{}}}", stack_var_key);
+                    replacements.push((to_replace.to_string(), bare, interpolated));
                     continue;
                 } else {
                     return Err(ModuleError::UnresolvedReference(
@@ -123,39 +119,18 @@ impl TfInputResolver {
             let search_key = TfInputResolver::prefix_name(claim_name, &field_snake_case);
 
             if self.known_outputs.contains(&search_key) {
-                if input.len() == to_replace.len() {
-                    return Ok(Expression::from(
-                        Traversal::builder(Variable::new("module").unwrap())
-                            .attr(to_snake_case(claim_name))
-                            .attr(field_snake_case)
-                            .build(),
-                    ));
-                } else {
-                    return_string = return_string.replace(
-                        to_replace,
-                        &format!(
-                            "${{module.{}.{}}}",
-                            to_snake_case(claim_name),
-                            field_snake_case
-                        ),
-                    );
-                }
+                let bare = format!("module.{}.{}", to_snake_case(claim_name), field_snake_case);
+                let interpolated = format!(
+                    "${{module.{}.{}}}",
+                    to_snake_case(claim_name),
+                    field_snake_case
+                );
+                replacements.push((to_replace.to_string(), bare, interpolated));
             } else if self.known_variables.contains(&search_key) {
-                if input.len() == to_replace.len() {
-                    return Ok(Expression::from(
-                        Traversal::builder(Variable::new("var").unwrap())
-                            .attr(TfInputResolver::prefix_name(claim_name, &field_snake_case))
-                            .build(),
-                    ));
-                } else {
-                    return_string = return_string.replace(
-                        to_replace,
-                        &format!(
-                            "${{var.{}}}",
-                            TfInputResolver::prefix_name(claim_name, &field_snake_case)
-                        ),
-                    );
-                }
+                let var_name = TfInputResolver::prefix_name(claim_name, &field_snake_case);
+                let bare = format!("var.{}", var_name);
+                let interpolated = format!("${{var.{}}}", var_name);
+                replacements.push((to_replace.to_string(), bare, interpolated));
             } else {
                 return Err(ModuleError::UnresolvedReference(
                     to_replace.to_string(),
@@ -163,18 +138,55 @@ impl TfInputResolver {
                 ));
             }
         }
-        if return_string == input {
-            Ok(Expression::String(input.to_string()))
-        } else {
-            // If the string contains newlines, use heredoc format
-            if return_string.contains('\n') {
-                Ok(Expression::from(TemplateExpr::Heredoc(Heredoc::new(
-                    Identifier::new("EOF").unwrap(),
-                    return_string,
-                ))))
-            } else {
-                Ok(Expression::from(TemplateExpr::QuotedString(return_string)))
+
+        // No replacements needed
+        if replacements.is_empty() {
+            // Only try to parse as HCL if it looks like a function call
+            if input.contains('(') {
+                if let Ok(edit_expr) = EditExpr::from_str(input) {
+                    return Ok(edit_expr.into());
+                }
             }
+            return Ok(Expression::String(input.to_string()));
+        }
+
+        // Single replacement covering entire input
+        if replacements.len() == 1 && replacements[0].0.len() == input.len() {
+            let bare = &replacements[0].1;
+            if let Ok(edit_expr) = EditExpr::from_str(bare) {
+                return Ok(edit_expr.into());
+            }
+        }
+
+        // Build bare form string
+        let mut bare_string = input.to_string();
+        for (orig, bare, _) in &replacements {
+            bare_string = bare_string.replace(orig, bare);
+        }
+
+        // Looks like function
+        if self.regex_func.is_match(&bare_string) {
+            if let Ok(edit_expr) = EditExpr::from_str(&bare_string) {
+                return Ok(edit_expr.into());
+            }
+        }
+
+        // Fall back to interpolated form (for string templates)
+        let mut interpolated_string = input.to_string();
+        for (orig, _, interp) in &replacements {
+            interpolated_string = interpolated_string.replace(orig, interp);
+        }
+
+        // If the string contains newlines, use heredoc format
+        if interpolated_string.contains('\n') {
+            Ok(Expression::from(TemplateExpr::Heredoc(Heredoc::new(
+                Identifier::new("EOF").unwrap(),
+                interpolated_string,
+            ))))
+        } else {
+            Ok(Expression::from(TemplateExpr::QuotedString(
+                interpolated_string,
+            )))
         }
     }
 
@@ -185,11 +197,13 @@ impl TfInputResolver {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, str::FromStr};
 
     use hcl::{Expression, Identifier};
 
     use crate::{errors::ModuleError, logic::tf_input_resolver::TfInputResolver};
+
+    use pretty_assertions::assert_eq;
 
     #[test]
     fn no_reference_just_converts() {
@@ -708,5 +722,179 @@ mod tests {
             "Expected HCL output to contain variable reference, got: {}",
             hcl_output
         );
+    }
+
+    #[test]
+    fn function_concat_with_references() {
+        let tf_input_resolver = TfInputResolver::new(
+            Vec::with_capacity(0),
+            vec![
+                String::from("vpc__private_subnet_ids"),
+                String::from("vpc__secondary_subnet_ids"),
+            ],
+        );
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "concat({{ VPC::vpc::privateSubnetIds }}, {{ VPC::vpc::secondarySubnetIds }})"
+                .to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        // Should be a FuncCall, not a TemplateExpr (quoted string)
+        assert!(
+            matches!(expr, Expression::FuncCall(_)),
+            "Expected Expression::FuncCall, got: {:?}",
+            expr
+        );
+
+        // Verify the formatted output is an unquoted function call
+        let formatted = hcl::format::to_string(&expr).unwrap();
+        assert_eq!(
+            formatted,
+            "concat(module.vpc.private_subnet_ids, module.vpc.secondary_subnet_ids)"
+        );
+    }
+
+    #[test]
+    fn function_toset_with_reference() {
+        let tf_input_resolver =
+            TfInputResolver::new(Vec::with_capacity(0), vec![String::from("vpc__subnet_ids")]);
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "toset({{ VPC::vpc::subnetIds }})".to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        assert!(
+            matches!(expr, Expression::FuncCall(_)),
+            "Expected Expression::FuncCall, got: {:?}",
+            expr
+        );
+
+        let formatted = hcl::format::to_string(&expr).unwrap();
+        assert_eq!(formatted, "toset(module.vpc.subnet_ids)");
+    }
+
+    #[test]
+    fn function_tolist_with_reference() {
+        let tf_input_resolver =
+            TfInputResolver::new(Vec::with_capacity(0), vec![String::from("vpc__subnet_ids")]);
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "tolist({{ VPC::vpc::subnetIds }})".to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        assert!(
+            matches!(expr, Expression::FuncCall(_)),
+            "Expected Expression::FuncCall, got: {:?}",
+            expr
+        );
+
+        let formatted = hcl::format::to_string(&expr).unwrap();
+        assert_eq!(formatted, "tolist(module.vpc.subnet_ids)");
+    }
+
+    #[test]
+    fn function_merge_with_references() {
+        let tf_input_resolver = TfInputResolver::new(
+            vec![String::from("stack__tags")],
+            vec![String::from("bucket__extra_tags")],
+        );
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "merge({{ Stack::variables::tags }}, {{ S3Bucket::bucket::extraTags }})".to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        assert!(
+            matches!(expr, Expression::FuncCall(_)),
+            "Expected Expression::FuncCall, got: {:?}",
+            expr
+        );
+
+        let formatted = hcl::format::to_string(&expr).unwrap();
+        assert_eq!(
+            formatted,
+            "merge(var.stack__tags, module.bucket.extra_tags)"
+        );
+    }
+
+    #[test]
+    fn function_without_references_plain_expression() {
+        // A function call with no {{ }} references should also work
+        let tf_input_resolver = TfInputResolver::new(vec![], vec![]);
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "toset([\"a\", \"b\", \"c\"])".to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        assert!(
+            matches!(expr, Expression::FuncCall(_)),
+            "Expected Expression::FuncCall, got: {:?}",
+            expr
+        );
+
+        let formatted = hcl::format::to_string(&expr).unwrap();
+        assert_eq!(formatted, "toset([\"a\", \"b\", \"c\"])");
+    }
+
+    #[test]
+    fn parenthesis_expression() {
+        // A function call with no {{ }} references should also work
+        let tf_input_resolver =
+            TfInputResolver::new(vec![String::from("stack__environment")], vec![]);
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "({{ Stack::variables::environment }} == \"prod\" ? 1:0)".to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        assert!(
+            matches!(expr, Expression::Parenthesis(_)),
+            "Expected Expression::Parenthesis, got: {:?}",
+            expr
+        );
+
+        let formatted = hcl::format::to_string(&expr).unwrap();
+        assert_eq!(formatted, "(var.stack__environment == \"prod\" ? 1 : 0)");
+    }
+
+    #[test]
+    fn for_expression() {
+        use hcl::edit::expr::Expression as EditExpr;
+        // A function call with no {{ }} references should also work
+        let tf_input_resolver = TfInputResolver::new(
+            vec![
+                String::from("stack__product"),
+                String::from("stack__environment"),
+            ],
+            vec![],
+        );
+        let expr = tf_input_resolver.resolve(serde_yaml::Value::String(
+            "[for k in {{Stack::variables::product}} : { name = k, environment = {{Stack::variables::environment}} }]".to_string(),
+        ));
+
+        assert!(expr.is_ok(), "Didn't return a result");
+        let expr = expr.unwrap();
+
+        assert!(
+            matches!(expr, Expression::ForExpr(_)),
+            "Expected Expression::Parenthesis, got: {:?}",
+            expr
+        );
+
+        let expected = EditExpr::from_str(
+            "[for k in var.stack__product : { name = k, environment = var.stack__environment }]",
+        )
+        .unwrap();
+        assert_eq!(expr, expected.into());
     }
 }

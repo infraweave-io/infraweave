@@ -7,3 +7,7 @@ spec:
   reference: https://github.com/infraweave-io/stacks/route53records
   description: |
     This is a dummy stack that creates two route53 records.
+  stackVariableDefinitions:
+    - name: records
+      type: list(string)
+      default: ["uat1.example.com", "uat2.example.com"]

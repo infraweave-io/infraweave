@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
 use env_defs::{
-    get_module_identifier, Casings, CloudProvider, DeploymentManifest, ModuleExample,
+    get_module_identifier, Casings, CloudProvider, DeploymentManifest, Lifecycle, ModuleExample,
     ModuleManifest, ModuleResp, ModuleVersionDiff, Provider, ProviderResp, StackManifest,
     TfLockProvider, TfOutput, TfRequiredProvider, TfVariable,
 };
@@ -68,6 +68,12 @@ pub async fn build_stack(
 
     let claims = get_claims_in_stack(manifest_path)?;
     let claim_modules = get_modules_in_stack(handler, &claims).await;
+
+    let propagate_variable = match std::env::var("NO_VARIABLE_PROPAGATION") {
+        Ok(val) => !(val.to_lowercase() == "true" || val == "1"),
+        Err(_) => true,
+    };
+    let should_propagate_variable = |s: &String| propagate_variable || s.starts_with("stack__");
 
     validate_claim_modules(&claim_modules)?;
 
@@ -255,7 +261,8 @@ pub async fn build_stack(
     let dependency_map = generate_dependency_map(&variable_collection, &output_collection)?;
 
     for (variable_name, tf_variable) in variable_collection.clone() {
-        if dependency_map.contains_key(&variable_name) {
+        if dependency_map.contains_key(&variable_name) || !should_propagate_variable(&variable_name)
+        {
             continue;
         }
         let mut var = tf_variable.clone();
@@ -263,12 +270,23 @@ pub async fn build_stack(
         tf_provider_mgmt.add_block(&var.to_block());
     }
 
+    let lifecycles_enabled = stack_manifest
+        .spec
+        .lifecycles
+        .clone()
+        .and_then(|l| l.enabled)
+        .unwrap_or(HashMap::new());
+
     for (output_name, tf_output) in output_collection.clone() {
         let value: Vec<&str> = output_name.split("__").collect();
+        let module_name = value[0];
         tf_provider_mgmt.add_block(
             &TfOutput {
                 name: output_name.clone(),
-                value: format!("module.{}", value.join(".")),
+                value: match lifecycles_enabled.contains_key(module_name) {
+                    true => format!("try(module.{}, null)", value.join(".")),
+                    false => format!("module.{}", value.join(".")),
+                },
                 ..tf_output
             }
             .to_block(),
@@ -292,6 +310,15 @@ pub async fn build_stack(
             );
             continue;
         }
+        let lifecycle_enabled_variable = match lifecycles_enabled.get(&deployment.metadata.name) {
+            Some(v) => Some(Lifecycle {
+                enabled: tf_input_resolver
+                    .resolve(serde_yaml::Value::String(v.clone()))
+                    .unwrap()
+                    .to_string(),
+            }),
+            None => None,
+        };
         tf_root_modules.push(module_block(
             &deployment,
             &variables(
@@ -301,23 +328,32 @@ pub async fn build_stack(
                     .map(|tf_var| {
                         (
                             tf_var.name.clone(),
-                            format!(
-                                "{}__{}",
-                                deployment.metadata.name.clone(),
-                                tf_var.name.clone()
-                            ),
+                            {
+                                let fq_name = format!(
+                                    "{}__{}",
+                                    deployment.metadata.name.clone(),
+                                    tf_var.name.clone()
+                                );
+                                if should_propagate_variable(&fq_name) {
+                                    Some(fq_name)
+                                } else {
+                                    None
+                                }
+                            },
+                            tf_var.required(),
                         )
                     })
                     .collect(),
                 &deployment,
                 &tf_input_resolver,
-            ),
+            )?,
             &providers(&module.tf_providers),
             &claim_dependencies
                 .iter()
                 .filter(|d| d.for_claim == deployment.metadata.name)
                 .flat_map(|d| d.depends_on.clone().into_iter())
                 .collect(),
+            lifecycle_enabled_variable,
             &format!("./{}", module.module_path()),
         ));
     }
@@ -368,6 +404,7 @@ pub async fn build_stack(
     let tf_variables = _tf_variables
         .iter()
         .filter(|x| !x.name.starts_with("INFRAWEAVE_"))
+        .filter(|x| should_propagate_variable(&x.name))
         .cloned()
         .collect::<Vec<TfVariable>>();
     let tf_extra_environment_variables = _tf_variables
@@ -1940,8 +1977,7 @@ fn validate_example(
     let dont_flatten: Vec<&String> = provider_variables.iter().map(|v| &v.name).collect();
     let variables =
         flatten_and_convert_first_level_keys_to_snake_case(&provided_variables, "", dont_flatten);
-    println!("{:?}", variables);
-    println!("provided {:?}", provided_variables);
+
     if let Err(e) = env_utils::verify_variable_existence_and_type(
         stack_variables,
         provider_variables,

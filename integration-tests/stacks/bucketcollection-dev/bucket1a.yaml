@@ -5,4 +5,5 @@ metadata:
 spec:
   moduleVersion: 0.1.2-dev+test.10
   region: N/A
-  variables: {}
+  variables: 
+    bucketName: "{{ Stack::variables::bucketName }}"
