@@ -9,3 +9,7 @@ output "region" {
 output "sse_algorithm" {
   value = aws_s3_bucket.example.bucket_domain_name
 }
+
+output "bucket_name" {
+  value = aws_s3_bucket.example.bucket
+}

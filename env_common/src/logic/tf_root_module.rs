@@ -1,4 +1,5 @@
-use env_defs::{DeploymentManifest, ProviderResp};
+use anyhow::{anyhow, Error};
+use env_defs::{DeploymentManifest, Lifecycle, ProviderResp};
 use env_utils::to_camel_case;
 use hcl::{
     expr::{Traversal, TraversalOperator, Variable},
@@ -13,6 +14,7 @@ pub fn module_block(
     variables: &Vec<Attribute>,
     providers: &Vec<(ObjectKey, Expression)>,
     dependencies: &Vec<String>,
+    lifecycle_enabled_variable: Option<Lifecycle>,
     source_block: &String,
 ) -> Block {
     Block::builder("module")
@@ -30,30 +32,39 @@ pub fn module_block(
             )],
         })
         .add_attributes(dependencies_attributes(dependencies))
+        .add_blocks(match &lifecycle_enabled_variable {
+            None => Vec::with_capacity(0),
+            Some(lifecycle) => {
+                let parsed_expr = hcl::edit::parser::parse_expr(&lifecycle.enabled).unwrap();
+                vec![Block::builder("lifecycle")
+                    .add_attribute(Attribute::new("enabled", parsed_expr))
+                    .build()]
+            }
+        })
         .build()
 }
 
 pub fn variables(
-    module_inputs: &Vec<(String, String)>,
+    module_inputs: &Vec<(String, Option<String>, bool)>,
     deployment: &DeploymentManifest,
     input_resolver: &TfInputResolver,
-) -> Vec<Attribute> {
+) -> Result<Vec<Attribute>, Error> {
     let mut return_val: Vec<Attribute> = Vec::new();
-    for (input_name, fq_input_name) in module_inputs {
+    for (input_name, fq_input_name, required) in module_inputs {
         if let Some(val) = deployment
             .spec
             .variables
             .get(serde_yaml::Value::String(to_camel_case(input_name)))
         {
-            let mut expr = input_resolver
-                .resolve(val.clone())
-                .unwrap_or_else(|e| panic!("{e}"));
+            let mut expr = input_resolver.resolve(val.clone())?;
             if can_be_variable(&expr) {
-                expr = Expression::from(
-                    hcl::expr::Traversal::builder(Variable::new("var").unwrap())
-                        .attr(fq_input_name.to_string())
-                        .build(),
-                )
+                if let Some(name) = fq_input_name {
+                    expr = Expression::from(
+                        hcl::expr::Traversal::builder(Variable::new("var").unwrap())
+                            .attr(name.to_string())
+                            .build(),
+                    )
+                }
             }
             info!(
                 "Assigning {}={} for {}",
@@ -63,17 +74,25 @@ pub fn variables(
             );
             return_val.push(Attribute::new(input_name.to_string(), expr));
         } else {
-            return_val.push(Attribute::new(
-                input_name.to_string(),
-                Expression::from(
-                    hcl::expr::Traversal::builder(Variable::new("var").unwrap())
-                        .attr(fq_input_name.to_string())
-                        .build(),
-                ),
-            ));
+            if let Some(name) = fq_input_name {
+                return_val.push(Attribute::new(
+                    input_name.to_string(),
+                    Expression::from(
+                        hcl::expr::Traversal::builder(Variable::new("var").unwrap())
+                            .attr(name.to_string())
+                            .build(),
+                    ),
+                ));
+            } else if *required {
+                return Err(anyhow!(
+                    "Missing required variable for module {} variable {}",
+                    deployment.metadata.name,
+                    input_name
+                ));
+            }
         }
     }
-    return_val
+    Ok(return_val)
 }
 
 // TODO: Check this, I believe that Expression::Array, Expression::Object can never be variable. Since the assignment will be wonky, I think.
@@ -83,6 +102,9 @@ fn can_be_variable(expr: &Expression) -> bool {
         Expression::Object(vec_map) => vec_map.values().all(can_be_variable),
         Expression::TemplateExpr(_) => false,
         Expression::Traversal(_) => false,
+        Expression::FuncCall(_) => false,
+        Expression::Parenthesis(_) => false,
+        Expression::ForExpr(_) => false,
         _ => true,
     }
 }

@@ -354,7 +354,7 @@ pub async fn write_module_to_path(
         &module_inputs,
         &providers(&tf_providers),
         source_block,
-    );
+    )?;
 
     module_dir
         .to_str()
@@ -463,7 +463,7 @@ fn write_root_module_call(
     module_inputs: &[hcl::Block],
     providers: &Vec<(hcl::ObjectKey, hcl::Expression)>,
     source_block: &String,
-) {
+) -> Result<()> {
     let deployment = DeploymentManifest {
         api_version: "infraweave.io/v1".to_string(),
         metadata: DeploymentMetadata {
@@ -490,16 +490,21 @@ fn write_root_module_call(
             &variables(
                 &module_inputs
                     .iter()
-                    .map(|block| {
-                        let name = block.labels().first().unwrap().as_str().to_string();
-                        return (name.clone(), name.clone());
+                    .map(|block| match TfVariable::try_from(block) {
+                        Ok(tf_var) => Ok((
+                            tf_var.name.clone(),
+                            Some(tf_var.name.clone()),
+                            tf_var.required(),
+                        )),
+                        Err(e) => Err(e),
                     })
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
                 &deployment,
                 &TfInputResolver::new(Vec::new(), Vec::new()),
-            ),
+            )?,
             providers,
             &Vec::with_capacity(0),
+            None,
             source_block,
         ))
         .build();
@@ -509,6 +514,7 @@ fn write_root_module_call(
     info!("Root module call:\n{}", &tf_root_main);
     std::fs::write(root_dir.join("main.tf"), tf_root_main)
         .expect("Unable to write root providers.tf");
+    Ok(())
 }
 
 fn validate_providers(tf_providers: &Vec<ProviderResp>) {
@@ -1871,7 +1877,8 @@ mod tests {
                 module_inputs,
                 providers,
                 &"./SomeKind-1.0.2-dev+abc123".to_string(),
-            );
+            )
+            .expect("Unable to write root module");
             hcl::parse(&read_tf_directory(root_dir).unwrap()).unwrap()
         }
     }

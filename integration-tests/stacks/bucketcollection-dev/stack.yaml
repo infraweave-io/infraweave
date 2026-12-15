@@ -5,6 +5,11 @@ metadata:
 spec:
   stackName: BucketCollection
   reference: https://github.com/infraweave-io/stacks/bucketcollection
+  stackVariableDefinitions:
+    - name: bucketName
+      description: Base name for buckets
+      type: "string"
+      default: bucketitybucket
   description: |
     This is a deployment stack consisting of a two S3-buckets and are for testing dependencies between modules.
     
@@ -13,7 +18,6 @@ spec:
 
     The second S3 bucket has a name that depends on bucket1a, and will add '-after' appended at the end.
     It will also add a tag with the ARN of the first bucket as a value.
-
   examples:
     - name: bucketcollection
       description: |
@@ -32,5 +36,5 @@ spec:
         
         It also shows how to use tags with dependencies.
       variables:
-        bucket1a:
+        stack:
           bucketName: bucket1a-name

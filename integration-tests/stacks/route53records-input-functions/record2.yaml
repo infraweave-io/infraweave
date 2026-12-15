@@ -6,6 +6,4 @@ spec:
   moduleVersion: 0.1.2-dev+test.10
   region: N/A
   variables:
-    records:
-      - uat1.example.com
-      - uat2.example.com
+    records: concat({{ Stack::variables::records }}, ["uat3.example.com"])

@@ -1,7 +1,10 @@
+use crate::utils::{test_scaffold, EnvGuard};
 use integration_tests::shared::{shared_scaffold, Fixture};
 
 #[cfg(test)]
 mod stack_tests {
+    use crate::utils::build_and_publish_module;
+
     use super::*;
     use env_common::{
         download_to_vec_from_modules, errors::ModuleError, interface::GenericCloudHandler,
@@ -26,21 +29,23 @@ mod stack_tests {
                 "Output dir should not exist before build"
             );
             let output_path = output_dir.to_str().unwrap().to_string();
+            {
+                let _guard = EnvGuard::set("NO_VARIABLE_PROPAGATION", "true");
 
-            build_and_publish_stack_output(
-                &handler,
-                &current_dir
-                    .join("stacks/bucketcollection-dev/")
-                    .to_str()
-                    .unwrap()
-                    .to_string(),
-                &"dev".to_string(),
-                Some("0.1.2-dev+test.10"),
-                Some(output_path),
-            )
-            .await
-            .unwrap();
-
+                build_and_publish_stack_output(
+                    &handler,
+                    &current_dir
+                        .join("stacks/bucketcollection-dev/")
+                        .to_str()
+                        .unwrap()
+                        .to_string(),
+                    &"dev".to_string(),
+                    Some("0.1.2-dev+test.10"),
+                    Some(output_path),
+                )
+                .await
+                .unwrap();
+            }
             let track = "".to_string();
 
             let stacks = match handler.get_all_latest_stack(&track).await {
@@ -63,7 +68,7 @@ mod stack_tests {
             assert_eq!(
                 examples[0]
                     .variables
-                    .get("bucket1a")
+                    .get("stack")
                     .unwrap()
                     .get("bucketName")
                     .unwrap(),
@@ -86,11 +91,7 @@ mod stack_tests {
                     .iter()
                     .map(|v| v.name.as_str())
                     .collect::<HashSet<&str>>(),
-                HashSet::from_iter(vec![
-                    "bucket1a__bucket_name",
-                    "bucket1a__enable_acl",
-                    "bucket2__enable_acl",
-                ])
+                HashSet::from_iter(vec!["stack__bucket_name",])
             );
 
             assert_eq!(
@@ -103,9 +104,11 @@ mod stack_tests {
                     "bucket1a__bucket_arn",
                     "bucket1a__region",
                     "bucket1a__sse_algorithm",
+                    "bucket1a__bucket_name",
                     "bucket2__bucket_arn",
                     "bucket2__region",
                     "bucket2__sse_algorithm",
+                    "bucket2__bucket_name",
                 ])
             );
 
@@ -331,6 +334,175 @@ mod stack_tests {
             } else {
                 assert!(false, "route1__ttl is missing");
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_stack_publish_route53records_functions_in_claim() {
+        test_scaffold(|ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+
+            env_common::publish_provider(
+                &handler,
+                &current_dir
+                    .join("providers/aws-5-us-east-1/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                None,
+                None,
+                Some("0.1.2"),
+            )
+            .await
+            .unwrap();
+
+            build_and_publish_module(
+                &handler,
+                &current_dir
+                    .join("modules/route53record/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                &"dev".to_string(),
+                Some("0.1.2-dev+test.10"),
+            )
+            .await
+            .unwrap();
+
+            build_and_publish_module(
+                &handler,
+                &current_dir
+                    .join("modules/route53record/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                &"dev".to_string(),
+                Some("0.1.3-dev+test.10"),
+            )
+            .await
+            .unwrap();
+
+            build_and_publish_stack(
+                &handler,
+                &current_dir
+                    .join("stacks/route53records-input-functions/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                &"dev".to_string(),
+                Some("0.1.4-dev+test.10"),
+            )
+            .await
+            .unwrap();
+
+            let track = "".to_string();
+
+            let stacks = match handler.get_all_latest_stack(&track).await {
+                Ok(stacks) => stacks,
+                Err(_e) => {
+                    let empty: Vec<env_defs::ModuleResp> = vec![];
+                    empty
+                }
+            };
+
+            assert_eq!(stacks.len(), 1);
+            assert_eq!(stacks[0].module, "route53records");
+            assert_eq!(stacks[0].version, "0.1.4-dev+test.10");
+            assert_eq!(stacks[0].track, "dev");
+
+            let examples = stacks[0].clone().manifest.spec.examples;
+            assert_eq!(examples.is_none(), true);
+
+            assert_eq!(
+                stacks[0]
+                    .tf_providers
+                    .iter()
+                    .flat_map(|provider| provider.tf_variables.iter())
+                    .count(),
+                1,
+                "Incorrect number of provider variables"
+            );
+            println!("{:?}", stacks[0]);
+            assert_eq!(
+                stacks[0].tf_variables.len(),
+                6,
+                "Incorrect number of module variables"
+            );
+
+            if let Some(route1_records) = stacks[0]
+                .tf_variables
+                .iter()
+                .find(|v| v.name == "stack__records")
+            {
+                assert_eq!(route1_records._type, "list(string)");
+                assert_eq!(
+                    route1_records.default,
+                    Some(serde_json::json!(["uat1.example.com", "uat2.example.com"]))
+                );
+            } else {
+                assert!(false, "route1__records is missing")
+            }
+
+            // route2__records should not exist as a variable since it uses a function expression
+            assert!(
+                stacks[0]
+                    .tf_variables
+                    .iter()
+                    .find(|v| v.name == "route2__records")
+                    .is_none(),
+                "route2__records should not exist as it is a function expression"
+            );
+
+            if let Some(route1_ttl) = stacks[0]
+                .tf_variables
+                .iter()
+                .find(|v| v.name == "route1__ttl")
+            {
+                assert_eq!(route1_ttl._type, "number");
+                assert_eq!(route1_ttl.default, Some(serde_json::json!(300))); // Default value in variables.tf is null, but 300 is set in claim
+            } else {
+                assert!(false, "route1__ttl is missing");
+            }
+
+            if let Some(route2_ttl) = stacks[0]
+                .tf_variables
+                .iter()
+                .find(|v| v.name == "route2__ttl")
+            {
+                assert_eq!(route2_ttl._type, "number");
+                assert_eq!(route2_ttl.default, None);
+            } else {
+                assert!(false, "route2__ttl is missing");
+            }
+
+            let stack_zip = download_to_vec_from_modules(&handler, &stacks[0].s3_key).await;
+            let tf_content = read_tf_from_zip(&stack_zip).unwrap();
+            let body = hcl::parse(&tf_content).unwrap();
+            let module_route2 = body.blocks().find(|b| {
+                b.identifier() == "module"
+                    && b.labels()
+                        .contains(&hcl::BlockLabel::String("route2".to_string()))
+            });
+            assert_ne!(module_route2, None, "Missing route2 module");
+
+            let records_attr = module_route2
+                .unwrap()
+                .body()
+                .attributes()
+                .find(|attr| attr.key() == "records");
+            assert_ne!(
+                records_attr, None,
+                "Missing records attribute in route2 module"
+            );
+
+            let records_value = records_attr.unwrap().expr().to_string();
+            assert!(
+                records_value.contains("concat(var.stack__records, [\"uat3.example.com\"])"),
+                "Expected concat function expression in route2.records. Got:\n{}",
+                records_value
+            );
         })
         .await;
     }
@@ -1034,6 +1206,130 @@ mod stack_tests {
                 environment_val.unwrap().as_str().unwrap(),
                 "production"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_stack_publish_with_lifecycle() {
+        shared_scaffold(Fixture::ProvidersAndModules, |ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+
+            build_and_publish_stack(
+                &handler,
+                &current_dir
+                    .join("stacks/bucketcollection-lifecycle/")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                &"dev".to_string(),
+                Some("0.1.0-dev+test.1"),
+            )
+            .await
+            .unwrap();
+
+            let track = "".to_string();
+
+            let stacks = match handler.get_all_latest_stack(&track).await {
+                Ok(stacks) => stacks,
+                Err(_e) => {
+                    let empty: Vec<env_defs::ModuleResp> = vec![];
+                    empty
+                }
+            };
+
+            let stack = stacks
+                .iter()
+                .find(|s| s.module == "bucketcollectionlifecycle")
+                .expect("Stack not found");
+
+            assert_eq!(stack.version, "0.1.0-dev+test.1");
+            assert_eq!(stack.track, "dev");
+
+            // Check that stack-level variable was created
+            let stack_vars: Vec<&str> = stack
+                .tf_variables
+                .iter()
+                .filter(|v| v.name.starts_with("stack__"))
+                .map(|v| v.name.as_str())
+                .collect();
+
+            assert!(
+                stack_vars.contains(&"stack__enable_two_buckets"),
+                "Stack variable 'stack__enable_two_buckets' not found. Found variables: {:?}",
+                stack
+                    .tf_variables
+                    .iter()
+                    .map(|v| &v.name)
+                    .collect::<Vec<_>>()
+            );
+
+            // Verify example structure includes stack variables
+            let examples = stack.clone().manifest.spec.examples.unwrap();
+            assert_eq!(examples[0].name, "bucketcollection-lifecycle-example");
+
+            let stack_vars_in_example = examples[0].variables.get("stack");
+            assert!(
+                stack_vars_in_example.is_some(),
+                "Example doesn't have 'stack' section in variables"
+            );
+
+            // Download and parse the generated Terraform
+            let zip_data = download_to_vec_from_modules(&handler, &stack.s3_key).await;
+            let tf_content = read_tf_from_zip(&zip_data).unwrap();
+
+            println!("Generated Terraform:\n{}", tf_content);
+
+            let body = hcl::parse(&tf_content).unwrap();
+
+            let module_bucket2 = body.blocks().find(|b| {
+                b.identifier() == "module"
+                    && b.labels()
+                        .contains(&hcl::BlockLabel::String("bucket2".to_string()))
+            });
+            assert_ne!(module_bucket2, None, "Missing bucket2 module");
+
+            let lifecycle = module_bucket2
+                .unwrap()
+                .body()
+                .blocks()
+                .find(|attr| attr.identifier() == "lifecycle");
+            assert_ne!(lifecycle, None, "Missing lifecycle block");
+            let enabled = lifecycle
+                .unwrap()
+                .body()
+                .attributes()
+                .find(|attr| attr.key.as_str() == "enabled");
+            assert_ne!(
+                enabled, None,
+                "Missing expected enabled attribute in lifecycle"
+            );
+            assert_eq!(
+                enabled.unwrap().expr.to_string(),
+                "var.stack__enable_two_buckets"
+            );
+
+            let bucket2_arn_output = body.blocks().find(|b| {
+                b.identifier() == "output"
+                    && b.labels()
+                        .contains(&hcl::BlockLabel::String("bucket2__bucket_arn".to_string()))
+            });
+            assert_ne!(bucket2_arn_output, None, "Missing bucket2 output");
+            let bucket2_arn_output_value = bucket2_arn_output
+                .unwrap()
+                .body()
+                .attributes()
+                .find(|attr| attr.key() == "value");
+            assert_ne!(
+                bucket2_arn_output_value, None,
+                "Value of bucket2 output arn missing"
+            );
+            // Verify try is used, tenary that checks module existens first, will taint all outputs as sensitive
+            assert_eq!(
+                bucket2_arn_output_value.unwrap().expr.to_string(),
+                "try(module.bucket2.bucket_arn, null)"
+            )
         })
         .await;
     }
