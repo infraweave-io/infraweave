@@ -70,6 +70,8 @@ jobs:
       packages: write
       contents: read
       actions: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix: 
@@ -132,3 +134,50 @@ jobs:
           VERSION: ${{ env.SANITIZED_VERSION }}
           TOFU_VERSION: ${{ env.TOFU_VERSION }}
           PLATFORMS: ${{ join(matrix.platforms, ',') }}
+
+      # From bake's metadata: the multi-arch index (target "*-multiarch") as step
+      # outputs, and one "<digest>  <image>" line per per-arch image.
+      - name: Collect image digests
+        id: digests
+        if: ${{ inputs.push && github.event_name != 'pull_request' }}
+        env:
+          METADATA: ${{ steps.bake.outputs.metadata }}
+        run: |
+          images=$(echo "$METADATA" | jq -c '
+            [ to_entries[]
+              | select(.value | type == "object")
+              | select(.value["containerimage.digest"] and .value["image.name"])
+              | { target: .key,
+                  name: (.value["image.name"] | split(",")[0] | sub(":[^:/]+$"; "")),
+                  digest: .value["containerimage.digest"] } ]')
+          echo "$images" | jq .
+
+          index=$(echo "$images" | jq -c '[.[] | select(.target | endswith("-multiarch"))]')
+          test "$(echo "$index" | jq length)" -eq 1
+          echo "index_name=$(echo "$index" | jq -r '.[0].name')" >> "$GITHUB_OUTPUT"
+          echo "index_digest=$(echo "$index" | jq -r '.[0].digest')" >> "$GITHUB_OUTPUT"
+
+          echo "$images" | jq -r '.[] | select(.target | endswith("-multiarch") | not)
+            | "\(.digest | sub("^sha256:"; ""))  \(.name)"' > per-arch-digests.txt
+          test -s per-arch-digests.txt
+
+      # Signed SLSA build provenance for the multi-arch index, pushed to GHCR as
+      # an OCI referrer next to the image (the index itself is not modified),
+      # so registry-side tools like cosign or Kyverno can find it.
+      # Verify with: gh attestation verify oci://<image>:<tag> --repo <owner>/<repo>
+      - name: Attest multi-arch image
+        if: ${{ inputs.push && github.event_name != 'pull_request' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.digests.outputs.index_name }}
+          subject-digest: ${{ steps.digests.outputs.index_digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # Per-arch images (what Lambda/Fargate run). push-to-registry takes one
+      # subject per call, so these are signed together and stored in GitHub.
+      - name: Attest per-arch images
+        if: ${{ inputs.push && github.event_name != 'pull_request' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: per-arch-digests.txt
