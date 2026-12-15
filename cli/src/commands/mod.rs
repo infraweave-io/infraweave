@@ -11,6 +11,7 @@ pub mod policy;
 pub mod project;
 pub mod provider;
 pub mod stack;
+pub mod track;
 pub mod upgrade;
 
 use anyhow::Result;

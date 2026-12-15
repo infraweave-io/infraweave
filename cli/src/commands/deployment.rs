@@ -1,4 +1,5 @@
 use anyhow::Result;
+use comfy_table::{Cell, ColumnConstraint, Width};
 use http_client::{
     http_describe_deployment, http_get_deployments, http_get_logs, http_get_module_version,
     is_http_mode_enabled,
@@ -6,7 +7,7 @@ use http_client::{
 use log::error;
 
 use super::{exit_on_err, exit_on_none, fetch_all_projects};
-use crate::current_region_handler;
+use crate::{current_region_handler, table::new_cli_table};
 use env_defs::{CloudProvider, CloudProviderCommon, DeploymentResp, ModuleResp};
 
 async fn fetch_deployment(
@@ -123,30 +124,59 @@ pub async fn handle_list(project: Option<&str>, region: Option<&str>) {
         exit_on_err(fetch_deployments_across_projects(project, region).await)
     };
 
-    println!(
-        "{:<15} {:<30} {:<15} {:<50} {:<20} {:<25} {:<40}",
-        "Status", "Project", "Region", "Deployment ID", "Module", "Version", "Environment",
-    );
-    for entry in &all_deployments {
-        println!(
-            "{:<15} {:<30} {:<15} {:<50} {:<20} {:<25} {:<40}",
-            entry.status,
-            entry.project_id,
-            entry.region,
-            entry.deployment_id,
-            entry.module,
-            format!(
-                "{}{}",
-                &entry.module_version.chars().take(21).collect::<String>(),
-                if entry.module_version.len() > 21 {
-                    "..."
-                } else {
-                    ""
-                },
-            ),
-            entry.environment,
-        );
+    let mut table = new_cli_table();
+    let columns = vec![
+        ("Status", ColumnConstraint::LowerBoundary(Width::Fixed(12))),
+        ("Project", ColumnConstraint::LowerBoundary(Width::Fixed(30))),
+        ("Region", ColumnConstraint::LowerBoundary(Width::Fixed(15))),
+        (
+            "Deployment ID",
+            ColumnConstraint::LowerBoundary(Width::Fixed(40)),
+        ),
+        ("Module", ColumnConstraint::LowerBoundary(Width::Fixed(20))),
+        ("Version", ColumnConstraint::LowerBoundary(Width::Fixed(20))),
+        (
+            "Environment",
+            ColumnConstraint::LowerBoundary(Width::Fixed(40)),
+        ),
+    ];
+    let mut header = Vec::with_capacity(columns.len());
+    let mut constraints = Vec::with_capacity(columns.len());
+    let mut column_names = Vec::with_capacity(columns.len());
+    for (name, constraint) in columns {
+        header.push(Cell::new(name));
+        constraints.push(constraint);
+        column_names.push(name);
     }
+    table.set_header(header);
+    table.set_constraints(constraints);
+    for entry in &all_deployments {
+        let version = format!(
+            "{}{}",
+            &entry.module_version.chars().take(21).collect::<String>(),
+            if entry.module_version.len() > 21 {
+                "..."
+            } else {
+                ""
+            },
+        );
+        let mut row = Vec::with_capacity(column_names.len());
+        for name in &column_names {
+            let cell = match *name {
+                "Status" => Cell::new(&entry.status),
+                "Project" => Cell::new(&entry.project_id),
+                "Region" => Cell::new(&entry.region),
+                "Deployment ID" => Cell::new(&entry.deployment_id),
+                "Module" => Cell::new(&entry.module),
+                "Version" => Cell::new(&version),
+                "Environment" => Cell::new(&entry.environment),
+                _ => Cell::new(""),
+            };
+            row.push(cell);
+        }
+        table.add_row(row);
+    }
+    println!("{}", table);
 }
 
 pub async fn handle_get_claim(deployment_id: &str, environment: &str) {

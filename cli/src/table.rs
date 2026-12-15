@@ -1,4 +1,13 @@
-use comfy_table::Table;
+use comfy_table::{ContentArrangement, Table};
+
+pub const CLI_TABLE_PRESET: &str = "     ==             ";
+
+pub fn new_cli_table() -> Table {
+    let mut table = Table::new();
+    table.load_preset(CLI_TABLE_PRESET);
+    table.set_content_arrangement(ContentArrangement::Disabled);
+    table
+}
 
 pub fn format_table_with_title(table: &Table, title: &str) -> String {
     let table_output = table.to_string();

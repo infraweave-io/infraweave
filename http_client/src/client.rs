@@ -557,27 +557,36 @@ pub async fn http_post(path: &str, body: &Value) -> Result<Value> {
 }
 
 /// Get all latest modules via HTTP API
-pub async fn http_get_all_latest_modules(_track: &str) -> Result<Vec<ModuleResp>> {
+pub async fn http_get_all_latest_modules(track: &str) -> Result<Vec<ModuleResp>> {
     // Note: The HTTP API doesn't filter by track, it returns all latest modules
-    // Track filtering happens client-side
+    // Track filtering happens client-side (an empty track means all tracks)
     let path = "/api/v1/modules";
-    http_get_all_pages(path)
+    let modules = http_get_all_pages(path)
         .await?
         .into_iter()
         .map(|item| serde_json::from_value(item).context("Failed to parse module"))
-        .collect()
+        .collect::<Result<Vec<ModuleResp>>>()?;
+    Ok(filter_by_track(modules, track))
 }
 
 /// Get all latest stacks via HTTP API
-pub async fn http_get_all_latest_stacks(_track: &str) -> Result<Vec<ModuleResp>> {
+pub async fn http_get_all_latest_stacks(track: &str) -> Result<Vec<ModuleResp>> {
     // Note: The HTTP API doesn't filter by track, it returns all latest stacks
-    // Track filtering happens client-side
+    // Track filtering happens client-side (an empty track means all tracks)
     let path = "/api/v1/stacks";
-    http_get_all_pages(path)
+    let stacks = http_get_all_pages(path)
         .await?
         .into_iter()
         .map(|item| serde_json::from_value(item).context("Failed to parse stack"))
-        .collect()
+        .collect::<Result<Vec<ModuleResp>>>()?;
+    Ok(filter_by_track(stacks, track))
+}
+
+fn filter_by_track(modules: Vec<ModuleResp>, track: &str) -> Vec<ModuleResp> {
+    if track.is_empty() {
+        return modules;
+    }
+    modules.into_iter().filter(|m| m.track == track).collect()
 }
 
 /// Get all latest providers via HTTP API

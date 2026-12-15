@@ -1,11 +1,12 @@
 use anyhow::Result;
+use comfy_table::{Cell, ColumnConstraint, Width};
 use env_common::{errors::ModuleError, publish_provider};
 use env_defs::CloudProvider;
 use http_client::{http_get_all_latest_providers, is_http_mode_enabled};
 use log::{error, info};
 
 use super::exit_on_err;
-use crate::current_region_handler;
+use crate::{current_region_handler, table::new_cli_table};
 
 async fn fetch_all_latest_providers() -> Result<Vec<env_defs::ProviderResp>> {
     if is_http_mode_enabled() {
@@ -60,18 +61,47 @@ pub async fn handle_publish(
 pub async fn handle_list() {
     let providers = exit_on_err(fetch_all_latest_providers().await);
 
-    println!(
-        "{:<20} {:<20} {:<20} {:<15} {:<10}",
-        "Provider", "Version", "Config name", "Config alias", "Ref"
-    );
-    for entry in &providers {
-        println!(
-            "{:<20} {:<20} {:<20} {:<15} {:<10}",
-            entry.name,
-            entry.version,
-            entry.manifest.spec.provider,
-            entry.manifest.spec.alias.clone().unwrap_or("".to_string()),
-            entry.reference,
-        );
+    let mut table = new_cli_table();
+    let columns = vec![
+        (
+            "Provider",
+            ColumnConstraint::LowerBoundary(Width::Fixed(24)),
+        ),
+        ("Version", ColumnConstraint::LowerBoundary(Width::Fixed(20))),
+        (
+            "Config name",
+            ColumnConstraint::LowerBoundary(Width::Fixed(20)),
+        ),
+        (
+            "Config alias",
+            ColumnConstraint::LowerBoundary(Width::Fixed(15)),
+        ),
+        ("Ref", ColumnConstraint::LowerBoundary(Width::Fixed(10))),
+    ];
+    let mut header = Vec::with_capacity(columns.len());
+    let mut constraints = Vec::with_capacity(columns.len());
+    let mut column_names = Vec::with_capacity(columns.len());
+    for (name, constraint) in columns {
+        header.push(Cell::new(name));
+        constraints.push(constraint);
+        column_names.push(name);
     }
+    table.set_header(header);
+    table.set_constraints(constraints);
+    for entry in &providers {
+        let mut row = Vec::with_capacity(column_names.len());
+        for name in &column_names {
+            let cell = match *name {
+                "Provider" => Cell::new(&entry.name),
+                "Version" => Cell::new(&entry.version),
+                "Config name" => Cell::new(&entry.manifest.spec.provider),
+                "Config alias" => Cell::new(entry.manifest.spec.alias.as_deref().unwrap_or("")),
+                "Ref" => Cell::new(&entry.reference),
+                _ => Cell::new(""),
+            };
+            row.push(cell);
+        }
+        table.add_row(row);
+    }
+    println!("{}", table);
 }

@@ -68,26 +68,37 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Handles provider operations
+    #[command(alias = "providers", alias = "p")]
     Provider {
         #[command(subcommand)]
         command: ProviderCommands,
     },
     /// Handles module operations
+    #[command(alias = "modules", alias = "m")]
     Module {
         #[command(subcommand)]
         command: ModuleCommands,
     },
     /// Handles stack operations
+    #[command(alias = "stacks", alias = "s")]
     Stack {
         #[command(subcommand)]
         command: StackCommands,
     },
+    /// Handles track operations
+    #[command(alias = "tracks", alias = "t")]
+    Track {
+        #[command(subcommand)]
+        command: TrackCommands,
+    },
     /// Handles policy operations
+    #[command(alias = "policies", alias = "pol")]
     Policy {
         #[command(subcommand)]
         command: PolicyCommands,
     },
     /// GitOps operations for detecting and processing manifest changes
+    #[command(alias = "g")]
     Gitops {
         #[command(subcommand)]
         command: GitopsCommands,
@@ -97,6 +108,7 @@ enum Commands {
     /// Get all projects
     GetAllProjects,
     /// Plan a claim to a specific environment
+    #[command(alias = "pl")]
     Plan {
         /// Claim file to deploy, e.g. claim.yaml
         claim: String,
@@ -126,6 +138,7 @@ enum Commands {
         parallelism: Option<usize>,
     },
     /// Check drift of a deployment in a specific environment
+    #[command(alias = "dc")]
     Driftcheck {
         /// Deployment id to check, e.g. s3bucket/my-s3-bucket (optional, will prompt if not provided)
         deployment_id: Option<String>,
@@ -143,6 +156,7 @@ enum Commands {
         remediate: bool,
     },
     /// Apply a claim to a specific environment
+    #[command(alias = "a")]
     Apply {
         /// Claim file to apply, e.g. claim.yaml
         claim: String,
@@ -172,6 +186,7 @@ enum Commands {
         parallelism: Option<usize>,
     },
     /// Delete resources in cloud
+    #[command(alias = "des")]
     Destroy {
         /// Deployment id to remove, e.g. s3bucket/my-s3-bucket (optional, will prompt if not provided)
         deployment_id: Option<String>,
@@ -204,6 +219,7 @@ enum Commands {
         parallelism: Option<usize>,
     },
     /// Get YAML claim from a deployment
+    #[command(alias = "gc")]
     GetClaim {
         /// Deployment id to get claim for, e.g. s3bucket/my-s3-bucket (optional, will prompt if not provided)
         deployment_id: Option<String>,
@@ -218,6 +234,7 @@ enum Commands {
         region: Option<String>,
     },
     /// Download logs for a specific job ID
+    #[command(alias = "gl")]
     GetLogs {
         /// Job ID to download logs for
         job_id: String,
@@ -232,12 +249,14 @@ enum Commands {
         output: Option<String>,
     },
     /// Work with deployments
-    Deployments {
+    #[command(alias = "deployments", alias = "d")]
+    Deployment {
         #[command(subcommand)]
         command: DeploymentCommands,
     },
     /// Admin operations for advanced users (workspace setup, state file access)
     /// Requires elevated permissions to perform operations
+    #[command(alias = "adm")]
     Admin {
         #[command(subcommand)]
         command: AdminCommands,
@@ -262,6 +281,7 @@ enum Commands {
     #[command(hide = true)]
     GenerateDocs,
     /// Upgrade to the latest released version of InfraWeave
+    #[command(alias = "up")]
     Upgrade {
         /// Only check for available upgrades without installing
         #[arg(long)]
@@ -274,7 +294,9 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum ProviderCommands {
+    #[command(alias = "pu")]
     Publish(ProviderPublishArgs),
+    #[command(alias = "l", alias = "ls")]
     List,
 }
 
@@ -311,10 +333,13 @@ enum McpCommands {
 #[derive(Subcommand)]
 enum ModuleCommands {
     /// Upload and publish a module to a specific track
+    #[command(alias = "pu")]
     Publish(ModulePublishArgs),
     /// Promote a module to a track
+    #[command(alias = "pr")]
     Promote(commands::module::ModulePromoteArgs),
     /// Check that a module builds and prints variables and outputs
+    #[command(alias = "c")]
     Check {
         path: String,
         /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
@@ -322,26 +347,33 @@ enum ModuleCommands {
         generate_sbom: bool,
     },
     /// List all latest versions of modules from a specific track
-    #[command(after_help = r#"Example:
+    #[command(
+        alias = "l",
+        alias = "ls",
+        after_help = r#"Example:
 ```
 $ infraweave module list dev
 s3bucket         v0.1.4
 ec2instance      v0.2.1
 rdspostgres      v1.0.0
-```"#)]
+```"#
+    )]
     List {
-        /// Track to list from, e.g. dev, beta, stable
-        track: String,
+        /// Optional track to list from (stable, rc, beta, alpha, dev). If omitted, lists all tracks.
+        track: Option<String>,
     },
     /// List information about specific version of a module
-    #[command(after_help = r#"Example:
+    #[command(
+        alias = "g",
+        after_help = r#"Example:
 ```
 $ infraweave module get s3bucket dev 0.1.4
 Name: s3bucket
 Version: 0.1.4
 Track: dev
 Created: 2025-10-15 14:30:00
-```"#)]
+```"#
+    )]
     Get {
         /// Module name to get, e.g. s3bucket
         module: String,
@@ -351,14 +383,18 @@ Created: 2025-10-15 14:30:00
         version: String,
     },
     /// List all versions of a specific module on a track
-    #[command(after_help = r#"Example:
+    #[command(
+        alias = "v",
+        alias = "vs",
+        after_help = r#"Example:
 ```
 $ infraweave module versions s3bucket dev
 VERSION    STATUS       CREATED
 v0.1.4     Active       2025-10-15 14:30:00
 v0.1.3     DEPRECATED   2025-10-12 10:20:00
 v0.1.2     Active       2025-10-10 09:15:00
-```"#)]
+```"#
+    )]
     Versions {
         /// Module name, e.g. s3bucket
         module: String,
@@ -371,6 +407,7 @@ v0.1.2     Active       2025-10-10 09:15:00
         command: ModuleVersionCommands,
     },
     /// Deprecate a specific version of a module
+    #[command(alias = "dep")]
     Deprecate {
         /// Module name to deprecate, e.g. s3bucket
         module: String,
@@ -383,6 +420,7 @@ v0.1.2     Active       2025-10-10 09:15:00
         message: Option<String>,
     },
     /// Generate an example module with a given name and path (if provided) defaults to current directory with example name
+    #[command(alias = "ex")]
     Example {
         /// Path to the module directory containing the src folder
         ///
@@ -430,34 +468,48 @@ enum ModuleVersionCommands {
 #[derive(Subcommand)]
 enum StackCommands {
     /// Preview a stack before publishing
+    #[command(alias = "pv")]
     Preview {
         /// Path to the stack to preview, e.g. ./src
         path: String,
     },
     /// Upload and publish a stack to a specific track
+    #[command(alias = "pu")]
     Publish(StackPublishArgs),
     /// Promote a stack to a track
+    #[command(alias = "pr")]
     Promote(StackPromoteArgs),
-    /// List all latest versions of stacks from a specific track
-    #[command(after_help = r#"Example:
+    /// List latest stack versions, optionally filtered by track
+    #[command(
+        alias = "l",
+        alias = "ls",
+        after_help = r#"Example:
 ```
+$ infraweave stack list
+bucketcollection  v0.1.0  dev
+networkstack      v0.2.5  stable
+
 $ infraweave stack list dev
 bucketcollection  v0.1.0
 networkstack      v0.2.5
-```"#)]
+```"#
+    )]
     List {
-        /// Track to list from, e.g. dev, beta, stable
-        track: String,
+        /// Track to list from, e.g. dev, beta, stable (optional)
+        track: Option<String>,
     },
     /// List information about specific version of a stack
-    #[command(after_help = r#"Example:
+    #[command(
+        alias = "g",
+        after_help = r#"Example:
 ```
 $ infraweave stack get bucketcollection dev 0.1.0
 Name: bucketcollection
 Version: 0.1.0
 Track: dev
 Created: 2025-10-15 14:30:00
-```"#)]
+```"#
+    )]
     Get {
         /// Stack name to get, e.g. bucketcollection
         stack: String,
@@ -467,13 +519,17 @@ Created: 2025-10-15 14:30:00
         version: String,
     },
     /// List all versions of a specific stack on a track
-    #[command(after_help = r#"Example:
+    #[command(
+        alias = "v",
+        alias = "vs",
+        after_help = r#"Example:
 ```
 $ infraweave stack versions bucketcollection dev
 VERSION    STATUS       CREATED
 v0.1.0     Active       2025-10-15 14:30:00
 v0.0.9     DEPRECATED   2025-10-12 10:20:00
-```"#)]
+```"#
+    )]
     Versions {
         /// Stack name, e.g. bucketcollection
         stack: String,
@@ -481,6 +537,7 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         track: String,
     },
     /// Deprecate a specific version of a stack
+    #[command(alias = "dep")]
     Deprecate {
         /// Stack name to deprecate, e.g. bucketcollection
         stack: String,
@@ -493,6 +550,7 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         message: Option<String>,
     },
     /// Check that a stack builds and prints variables and outputs
+    #[command(alias = "c")]
     Check {
         path: String,
         /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
@@ -502,6 +560,13 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         #[arg(long)]
         output_path: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum TrackCommands {
+    /// List all available tracks
+    #[command(alias = "l", alias = "ls")]
+    List,
 }
 
 #[derive(Args)]
@@ -533,6 +598,7 @@ struct StackPublishArgs {
 #[derive(Subcommand)]
 enum PolicyCommands {
     /// Upload and publish a policy
+    #[command(alias = "pu")]
     Publish {
         /// Path to the policy to publish, e.g. ./src
         file: String,
@@ -542,11 +608,13 @@ enum PolicyCommands {
         description: Option<String>,
     },
     /// List all latest versions of policies from a specific environment
+    #[command(alias = "l", alias = "ls")]
     List {
         /// Environment to list from, e.g. aws, azure (optional, will prompt if not provided)
         environment_id: Option<String>,
     },
     /// List information about specific version of a policy
+    #[command(alias = "g")]
     Get {
         /// Policy name to get, e.g. s3bucket
         policy: String,
@@ -562,6 +630,7 @@ enum GitopsCommands {
     /// Detect changed manifests between two git references
     /// In GitHub Actions, use ${{ github.event.before }} and ${{ github.event.after }}
     /// For local testing, defaults to HEAD~1 (before) and HEAD (after)
+    #[command(alias = "d")]
     Diff {
         /// Git reference to compare from (e.g., commit SHA, branch, or HEAD~1 for local testing)
         /// In GitHub Actions: use ${{ github.event.before }}
@@ -577,6 +646,7 @@ enum GitopsCommands {
 #[derive(Subcommand)]
 enum DeploymentCommands {
     /// List all deployments for a specific environment
+    #[command(alias = "l", alias = "ls")]
     List {
         /// Project ID to list deployments from (required in HTTP mode)
         #[arg(long)]
@@ -586,6 +656,7 @@ enum DeploymentCommands {
         region: Option<String>,
     },
     /// Describe a specific deployment
+    #[command(alias = "desc")]
     Describe {
         /// Environment id where the deployment exists, e.g. cli/default (optional, will prompt if not provided)
         environment_id: Option<String>,
@@ -603,6 +674,7 @@ enum DeploymentCommands {
 #[derive(Subcommand)]
 enum AdminCommands {
     /// Set up a workspace for manual intervention on a specific deployment
+    #[command(alias = "sw")]
     SetupWorkspace {
         /// Environment id of the deployment, e.g. cli/default (optional, will prompt if not provided)
         environment_id: Option<String>,
@@ -616,6 +688,7 @@ enum AdminCommands {
         region: Option<String>,
     },
     /// Download the Terraform state file for a specific deployment
+    #[command(alias = "gs")]
     GetState {
         /// Environment id of the deployment, e.g. cli/default (optional, will prompt if not provided)
         environment_id: Option<String>,
@@ -652,7 +725,7 @@ async fn main() {
                 let _ = env_common::logic::PROJECT_ID.set(project_id.clone());
             }
         }
-        Commands::Deployments { command } => match command {
+        Commands::Deployment { command } => match command {
             DeploymentCommands::Describe { project, .. }
             | DeploymentCommands::List { project, .. } => {
                 if let Some(project_id) = project {
@@ -750,15 +823,15 @@ async fn main() {
                 require_project(project, "get-logs");
                 resolve_region(region, "get-logs");
             }
-            Commands::Deployments { command } => match command {
+            Commands::Deployment { command } => match command {
                 DeploymentCommands::List { project, .. } => {
-                    require_project(project, "deployments list");
+                    require_project(project, "deployment list");
                 }
                 DeploymentCommands::Describe {
                     project, region, ..
                 } => {
-                    require_project(project, "deployments describe");
-                    resolve_region(region, "deployments describe");
+                    require_project(project, "deployment describe");
+                    resolve_region(region, "deployment describe");
                 }
             },
             Commands::Admin { command } => match command {
@@ -842,7 +915,7 @@ async fn main() {
                 commands::module::handle_check(&path, generate_sbom).await;
             }
             ModuleCommands::List { track } => {
-                commands::module::handle_list(&track).await;
+                commands::module::handle_list(track.as_deref()).await;
             }
             ModuleCommands::Get {
                 module,
@@ -891,7 +964,7 @@ async fn main() {
                 commands::stack::handle_promote(args).await;
             }
             StackCommands::List { track } => {
-                commands::stack::handle_list(&track).await;
+                commands::stack::handle_list(track.as_deref()).await;
             }
             StackCommands::Get {
                 stack,
@@ -918,6 +991,11 @@ async fn main() {
                 output_path,
             } => {
                 commands::stack::handle_check(&path, generate_sbom, output_path).await;
+            }
+        },
+        Commands::Track { command } => match command {
+            TrackCommands::List => {
+                commands::track::handle_list().await;
             }
         },
         Commands::Policy { command } => match command {
@@ -1076,7 +1154,7 @@ async fn main() {
             )
             .await;
         }
-        Commands::Deployments { command } => match command {
+        Commands::Deployment { command } => match command {
             DeploymentCommands::List { project, region } => {
                 commands::deployment::handle_list(project.as_deref(), region.as_deref()).await;
             }
