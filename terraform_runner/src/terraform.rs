@@ -123,7 +123,7 @@ pub async fn run_terraform_command(
     }
 
     // Don't print output for graph, show, or state commands to avoid cluttering
-    let print_output = !["graph", "show", "state"].contains(&command);
+    let print_output = !["graph", "show", "state", "output"].contains(&command);
     let result = run_generic_command(&mut exec, max_output_lines, print_output).await;
 
     // Without this a failed command is just a span with no reason attached.
