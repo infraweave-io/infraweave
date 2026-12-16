@@ -37,7 +37,7 @@ pub fn exit_on_err<T>(result: anyhow::Result<T>) -> T {
     match result {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("{}", format!("Error: {}", e).red());
+            eprintln!("{}", format!("Error: {:#}", e).red());
             std::process::exit(1);
         }
     }
