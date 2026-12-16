@@ -342,14 +342,15 @@ pub async fn handle_publish(
     }
 }
 
-pub async fn handle_list(track: Option<&str>) {
+pub async fn handle_list(track: Option<&str>, json: bool) {
     let show_track = track.is_none();
-    let tracks = match track {
+    let tracks: Vec<&str> = match track {
         Some(track) => vec![track],
         None => ALLOWED_TRACKS.iter().copied().collect(),
     };
-    let mut printed_any = false;
-    for current_track in tracks {
+    let mut all_stacks = Vec::new();
+
+    for current_track in &tracks {
         let stacks = match fetch_all_latest_stacks(current_track).await {
             Ok(stacks) => stacks,
             Err(e) => {
@@ -357,6 +358,29 @@ pub async fn handle_list(track: Option<&str>) {
                 std::process::exit(1);
             }
         };
+        if stacks.is_empty() {
+            continue;
+        }
+        all_stacks.extend(stacks);
+    }
+
+    if json {
+        match serde_json::to_string_pretty(&all_stacks) {
+            Ok(json_str) => println!("{}", json_str),
+            Err(e) => {
+                error!("Failed to serialize stacks to JSON: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    let mut printed_any = false;
+    for current_track in &tracks {
+        let stacks: Vec<_> = all_stacks
+            .iter()
+            .filter(|s| s.track == *current_track)
+            .collect();
         if stacks.is_empty() {
             continue;
         }
@@ -426,14 +450,33 @@ pub async fn handle_get(stack: &str, version: &str, track: &str) {
     }
 }
 
-pub async fn handle_versions(stack: &str, track: &str) {
-    let mut versions = exit_on_err(fetch_all_stack_versions(track, stack).await);
+fn format_versions_json(versions: &[env_defs::ModuleResp]) -> String {
+    match serde_json::to_string_pretty(versions) {
+        Ok(json_str) => json_str,
+        Err(e) => {
+            error!("Failed to serialize stack versions to JSON: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
 
+pub async fn handle_versions(stack: &str, track: &str, json: bool) {
+    let mut versions = exit_on_err(fetch_all_stack_versions(track, stack).await);
     if versions.is_empty() {
-        println!("No versions found for stack {} on track {}", stack, track);
+        if json {
+            println!("[]");
+        } else {
+            println!("No versions found for stack {} on track {}", stack, track);
+        }
         return;
     }
     versions.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+
+    if json {
+        println!("{}", format_versions_json(&versions));
+        return;
+    }
+
     let mut table = new_cli_table();
     table.set_header(vec![
         Cell::new("Version"),
@@ -554,5 +597,31 @@ mod test_version_for_track {
     #[test]
     fn from_dev_to_stable() {
         assert_eq!(version_for_track("1.0.0-dev+abc", "stable"), "1.0.0+abc");
+    }
+}
+
+#[cfg(test)]
+mod test_format_versions_json {
+    use super::format_versions_json;
+
+    #[test]
+    fn empty_versions_returns_empty_json_array() {
+        let versions = vec![];
+        assert_eq!(format_versions_json(&versions), "[]");
+    }
+
+    #[test]
+    fn non_empty_versions_returns_valid_json_array() {
+        let versions = vec![env_defs::ModuleResp {
+            version: "1.0.0".to_string(),
+            timestamp: "2024-01-01T00:00:00Z".to_string(),
+            module_name: "test-stack".to_string(),
+            ..Default::default()
+        }];
+        let result = format_versions_json(&versions);
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert!(parsed.is_array());
+        assert_eq!(parsed.as_array().unwrap().len(), 1);
+        assert_eq!(parsed[0]["version"], "1.0.0");
     }
 }

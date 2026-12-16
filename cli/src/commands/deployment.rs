@@ -109,20 +109,34 @@ async fn fetch_deployments_across_projects(
     Ok(all)
 }
 
-pub async fn handle_describe(deployment_id: &str, environment: &str) {
+pub async fn handle_describe(deployment_id: &str, environment: &str, json: bool) {
     let d = exit_on_none(
         exit_on_err(fetch_deployment(deployment_id, environment).await),
         &format!("Deployment not found: {}", deployment_id),
     );
-    println!("Deployment: {}", serde_json::to_string_pretty(&d).unwrap());
+    if !json {
+        println!("Deployment:");
+    }
+    println!("{}", serde_json::to_string_pretty(&d).unwrap());
 }
 
-pub async fn handle_list(project: Option<&str>, region: Option<&str>) {
+pub async fn handle_list(project: Option<&str>, region: Option<&str>, json: bool) {
     let all_deployments = if let (Some(p), Some(r)) = (project, region) {
         exit_on_err(fetch_deployments(p, r).await)
     } else {
         exit_on_err(fetch_deployments_across_projects(project, region).await)
     };
+
+    if json {
+        match serde_json::to_string_pretty(&all_deployments) {
+            Ok(json_str) => println!("{}", json_str),
+            Err(e) => {
+                error!("Failed to serialize deployments to JSON: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     let mut table = new_cli_table();
     let columns = vec![
@@ -179,7 +193,7 @@ pub async fn handle_list(project: Option<&str>, region: Option<&str>) {
     println!("{}", table);
 }
 
-pub async fn handle_get_claim(deployment_id: &str, environment: &str) {
+pub async fn handle_get_claim(deployment_id: &str, environment: &str, json: bool) {
     let deployment = exit_on_none(
         exit_on_err(fetch_deployment(deployment_id, environment).await),
         &format!("Deployment not found: {}", deployment_id),
@@ -194,10 +208,26 @@ pub async fn handle_get_claim(deployment_id: &str, environment: &str) {
         .await,
     );
 
-    println!(
-        "{}",
-        env_utils::generate_deployment_claim(&deployment, &module)
-    );
+    let claim_string = env_utils::generate_deployment_claim(&deployment, &module);
+
+    if json {
+        let val: serde_json::Value = match serde_yaml::from_str(&claim_string) {
+            Ok(val) => val,
+            Err(e) => {
+                error!("Failed to parse YAML claim: {e}");
+                std::process::exit(1);
+            }
+        };
+        match serde_json::to_string_pretty(&val) {
+            Ok(json_str) => println!("{json_str}"),
+            Err(e) => {
+                error!("Failed to serialize claim to JSON: {e}");
+                std::process::exit(1);
+            }
+        };
+    } else {
+        println!("{}", claim_string);
+    }
 }
 
 pub async fn handle_get_logs(job_id: &str, output_path: Option<&str>) {

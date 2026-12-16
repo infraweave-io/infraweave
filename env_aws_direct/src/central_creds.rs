@@ -111,11 +111,11 @@ pub async fn init_central_credentials(region: &str) -> Result<()> {
 
     let sts = aws_sdk_sts::Client::new(&bootstrap);
     let identity = sts.get_caller_identity().send().await.map_err(|e| {
-        anyhow!(
+        crate::api::format_credential_error(&anyhow!(
             "Failed to verify central role assumption {}: {:?}",
             role_arn,
             e
-        )
+        ))
     })?;
 
     let provider = AssumeRoleProvider::builder(role_arn.clone())
@@ -133,11 +133,11 @@ pub async fn init_central_credentials(region: &str) -> Result<()> {
 
     let sts = aws_sdk_sts::Client::new(&assumed);
     let identity = sts.get_caller_identity().send().await.map_err(|e| {
-        anyhow!(
+        crate::api::format_credential_error(&anyhow!(
             "Failed to verify central role assumption {}: {:?}",
             role_arn,
             e
-        )
+        ))
     })?;
     log::info!(
         "Assumed central role {} (arn={:#?})",
@@ -198,11 +198,11 @@ pub(crate) async fn workload_config(
         .send()
         .await
         .map_err(|e| {
-            anyhow!(
+            crate::api::format_credential_error(&anyhow!(
                 "Failed to assume workload access role {}: {:?}",
                 role_arn,
                 e
-            )
+            ))
         })?;
 
     let credentials = assumed_role
@@ -301,13 +301,13 @@ pub(crate) async fn publish_config(
         .send()
         .await
         .map_err(|e| {
-            anyhow!(
+            crate::api::format_credential_error(&anyhow!(
                 "Failed to assume publish access role {} for {}/{}: {:?}",
                 role_arn,
                 scope.resource_type,
                 scope.resource_name,
                 e
-            )
+            ))
         })?;
 
     let credentials = assumed_role

@@ -72,7 +72,7 @@ impl GenericCloudHandler {
                     None => match env_azure::get_project_id().await {
                         Ok(p) => p,
                         Err(e) => {
-                            eprintln!("Error initializing: {:?}", e);
+                            eprintln!("Error initializing: {}", e);
                             exit(1);
                         }
                     },
@@ -97,7 +97,7 @@ impl GenericCloudHandler {
                     None => match env_aws_direct::get_project_id().await {
                         Ok(p) => p,
                         Err(e) => {
-                            eprintln!("Error initializing: {:?}", e);
+                            eprintln!("Error initializing: {}", e);
                             exit(1);
                         }
                     },

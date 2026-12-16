@@ -6,7 +6,8 @@ use cli::{
 };
 use env_common::interface::initialize_project_id_and_region;
 use env_defs::validate_flags;
-use env_utils::setup_logging;
+use env_utils::{check_for_container_runtime, setup_logging};
+use log::error;
 
 /// Build extra terraform flags from CLI arguments
 fn build_extra_flags(
@@ -61,6 +62,14 @@ fn get_default_branch() -> String {
 #[command(author = "InfraWeave <opensource@infraweave.com>")]
 #[command(about = "Handles all InfraWeave CLI operations")]
 struct Cli {
+    /// Output in JSON format
+    #[arg(global = true, long)]
+    json: bool,
+
+    /// Enable verbose logging (includes AWS SDK logs in JSON format)
+    #[arg(global = true, long)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -872,10 +881,11 @@ async fn main() {
         );
 
     if !skip_init {
-        setup_logging().unwrap();
+        setup_logging(cli.verbose).unwrap();
         initialize_project_id_and_region().await;
     }
 
+    let json = cli.json;
     match cli.command {
         Commands::Provider { command } => match command {
             ProviderCommands::Publish(args) => {
@@ -889,33 +899,43 @@ async fn main() {
                 .await;
             }
             ProviderCommands::List => {
-                commands::provider::handle_list().await;
+                commands::provider::handle_list(json).await;
             }
         },
         Commands::Module { command } => match command {
-            ModuleCommands::Publish(args) => {
-                commands::module::handle_publish(
-                    &args.path,
-                    &args.track,
-                    args.revision.as_deref(),
-                    args.comment.as_deref(),
-                    args.version.as_deref(),
-                    args.no_fail_on_exist,
-                    args.generate_sbom,
-                )
-                .await;
-            }
+            ModuleCommands::Publish(args) => match check_for_container_runtime().await {
+                Ok(_) => {
+                    commands::module::handle_publish(
+                        &args.path,
+                        &args.track,
+                        args.revision.as_deref(),
+                        args.comment.as_deref(),
+                        args.version.as_deref(),
+                        args.no_fail_on_exist,
+                        args.generate_sbom,
+                    )
+                    .await
+                }
+                Err(e) => {
+                    error!("Failed to publish module: {}", e);
+                    std::process::exit(1);
+                }
+            },
             ModuleCommands::Promote(args) => {
                 commands::module::handle_promote(args).await;
             }
             ModuleCommands::Check {
                 path,
                 generate_sbom,
-            } => {
-                commands::module::handle_check(&path, generate_sbom).await;
-            }
+            } => match check_for_container_runtime().await {
+                Ok(_) => commands::module::handle_check(&path, generate_sbom).await,
+                Err(e) => {
+                    error!("Failed to check module: {}", e);
+                    std::process::exit(1);
+                }
+            },
             ModuleCommands::List { track } => {
-                commands::module::handle_list(track.as_deref()).await;
+                commands::module::handle_list(track.as_deref(), json).await;
             }
             ModuleCommands::Get {
                 module,
@@ -925,7 +945,7 @@ async fn main() {
                 commands::module::handle_get(&module, &version, &track).await;
             }
             ModuleCommands::Versions { module, track } => {
-                commands::module::handle_versions(&module, &track).await;
+                commands::module::handle_versions(&module, &track, json).await;
             }
             ModuleCommands::Version { command: _ } => {
                 eprintln!("Module version promote not yet implemented");
@@ -947,24 +967,30 @@ async fn main() {
             StackCommands::Preview { path } => {
                 commands::stack::handle_preview(&path).await;
             }
-            StackCommands::Publish(args) => {
-                commands::stack::handle_publish(
-                    &args.path,
-                    &args.track,
-                    args.revision.as_deref(),
-                    args.comment.as_deref(),
-                    args.version.as_deref(),
-                    args.no_fail_on_exist,
-                    args.generate_sbom,
-                    args.output_path,
-                )
-                .await;
-            }
+            StackCommands::Publish(args) => match check_for_container_runtime().await {
+                Ok(_) => {
+                    commands::stack::handle_publish(
+                        &args.path,
+                        &args.track,
+                        args.revision.as_deref(),
+                        args.comment.as_deref(),
+                        args.version.as_deref(),
+                        args.no_fail_on_exist,
+                        args.generate_sbom,
+                        args.output_path,
+                    )
+                    .await
+                }
+                Err(e) => {
+                    error!("Failed to publish stack: {}", e);
+                    std::process::exit(1);
+                }
+            },
             StackCommands::Promote(args) => {
                 commands::stack::handle_promote(args).await;
             }
             StackCommands::List { track } => {
-                commands::stack::handle_list(track.as_deref()).await;
+                commands::stack::handle_list(track.as_deref(), json).await;
             }
             StackCommands::Get {
                 stack,
@@ -974,7 +1000,7 @@ async fn main() {
                 commands::stack::handle_get(&stack, &version, &track).await;
             }
             StackCommands::Versions { stack, track } => {
-                commands::stack::handle_versions(&stack, &track).await;
+                commands::stack::handle_versions(&stack, &track, json).await;
             }
             StackCommands::Deprecate {
                 stack,
@@ -989,13 +1015,17 @@ async fn main() {
                 path,
                 generate_sbom,
                 output_path,
-            } => {
-                commands::stack::handle_check(&path, generate_sbom, output_path).await;
-            }
+            } => match check_for_container_runtime().await {
+                Ok(_) => commands::stack::handle_check(&path, generate_sbom, output_path).await,
+                Err(e) => {
+                    error!("Failed to check stack: {}", e);
+                    std::process::exit(1);
+                }
+            },
         },
         Commands::Track { command } => match command {
             TrackCommands::List => {
-                commands::track::handle_list().await;
+                commands::track::handle_list(json).await;
             }
         },
         Commands::Policy { command } => match command {
@@ -1009,7 +1039,7 @@ async fn main() {
             PolicyCommands::List { environment_id } => {
                 let environment_id = resolve_environment_id(environment_id).await;
                 let env = get_environment(&environment_id);
-                commands::policy::handle_list(&env).await;
+                commands::policy::handle_list(&env, json).await;
             }
             PolicyCommands::Get {
                 policy,
@@ -1063,7 +1093,7 @@ async fn main() {
             commands::project::handle_get_current().await;
         }
         Commands::GetAllProjects => {
-            commands::project::handle_get_all().await;
+            commands::project::handle_get_all(json).await;
         }
         Commands::GetClaim {
             environment_id,
@@ -1074,7 +1104,7 @@ async fn main() {
             let (environment_id, deployment_id) =
                 resolve_environment_and_deployment(environment_id, deployment_id).await;
             let env = get_environment(&environment_id);
-            commands::deployment::handle_get_claim(&deployment_id, &env).await;
+            commands::deployment::handle_get_claim(&deployment_id, &env, json).await;
         }
         Commands::GetLogs {
             job_id,
@@ -1156,7 +1186,8 @@ async fn main() {
         }
         Commands::Deployment { command } => match command {
             DeploymentCommands::List { project, region } => {
-                commands::deployment::handle_list(project.as_deref(), region.as_deref()).await;
+                commands::deployment::handle_list(project.as_deref(), region.as_deref(), json)
+                    .await;
             }
             DeploymentCommands::Describe {
                 environment_id,
@@ -1166,7 +1197,7 @@ async fn main() {
             } => {
                 let (environment_id, deployment_id) =
                     resolve_environment_and_deployment(environment_id, deployment_id).await;
-                commands::deployment::handle_describe(&deployment_id, &environment_id).await;
+                commands::deployment::handle_describe(&deployment_id, &environment_id, json).await;
             }
         },
         Commands::Admin { command } => match command {

@@ -58,8 +58,19 @@ pub async fn handle_publish(
     }
 }
 
-pub async fn handle_list() {
+pub async fn handle_list(json: bool) {
     let providers = exit_on_err(fetch_all_latest_providers().await);
+
+    if json {
+        match serde_json::to_string_pretty(&providers) {
+            Ok(json_str) => println!("{}", json_str),
+            Err(e) => {
+                error!("Failed to serialize providers to JSON: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     let mut table = new_cli_table();
     let columns = vec![
