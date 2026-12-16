@@ -308,6 +308,9 @@ pub fn create_router_with_auth(auth: AuthMode) -> Router {
         app.merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()));
 
     app
+        // Scope check per route. Added with Router::layer, after every merge, so
+        // it covers all routes and sees the MatchedPath of the route axum chose.
+        .layer(middleware::from_fn(crate::route_scopes::scope_middleware))
         // Add CORS layer
         .layer(cors)
         // Outermost, so every route and middleware sees it. Request extensions
