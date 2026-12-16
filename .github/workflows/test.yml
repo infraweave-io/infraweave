@@ -10,7 +10,12 @@ permissions:
   packages: read
 
 env:
-  DOCKER_IMAGE_MIRROR: ghcr.io/${{ github.repository }}
+  # GHCR mirror the tests pull images from (pull only, never pushed to from here).
+  # Defaults to the public upstream mirror; set the repository variable
+  # IMAGE_MIRROR_REPOSITORY (lowercase owner/repo) to use your own.
+  DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
+  # syft image for --generate-sbom (utils/src/terraform.rs), from the same mirror
+  INFRAWEAVE_SYFT_IMAGE: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}/syft:v1.44.0
   CARGO_TERM_VERBOSE: true
   K8S_OPENAPI_ENABLED_VERSION: v1.33
   NEXTEST_VERSION: 0.9.152

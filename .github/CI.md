@@ -36,18 +36,28 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 ### Image mirror: `image_mirror.yml`
 
+#### Which mirror is used
+
+CI pulls from the **public upstream mirror `ghcr.io/infraweave-io/infraweave`** by default, so a fork works without mirroring anything itself. The mirror is **pull only**: built images are always pushed to `ghcr.io/${{ github.repository }}`, and `image_mirror.yml` always copies into `ghcr.io/${{ github.repository }}`.
+
+To use your own mirror instead (e.g. to try a new image before it is in upstream), run **Mirror Docker Images to GHCR** on your fork and set the repository variable **`IMAGE_MIRROR_REPOSITORY`** to your lowercase `owner/repo`. The host is always `ghcr.io`. `test.yml` and `docker.yml` then pull from `ghcr.io/<IMAGE_MIRROR_REPOSITORY>`.
+
 #### How it works in integration tests
 
-Integration tests start several container images (floci, floci-az, the Azure Functions host, k3s, Jaeger, OpenTofu, syft, the testcontainers ryuk reaper). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
+Integration tests start several container images (floci, floci-az, the Azure Functions host, k3s, Jaeger, OpenTofu, syft, the testcontainers ryuk reaper, the Rust base of the Python SDK test runner). To avoid Docker Hub throttling, CI pulls those images from the GHCR mirror instead.
 
-- **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. In `.github/workflows/test.yml`, the integration-test job sets it to `ghcr.io/${{ github.repository }}` so forks automatically target their own GHCR namespace. For local runs, export the same shape if you want mirrored pulls.
+- **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. `.github/workflows/test.yml` sets it to `ghcr.io/<IMAGE_MIRROR_REPOSITORY>` (default `ghcr.io/infraweave-io/infraweave`). For local runs, export the same shape if you want mirrored pulls.
 - **Code:** `integration-tests/src/scaffold.rs` defines a helper `get_image_name(original_image, tag)`.
   - If `DOCKER_IMAGE_MIRROR` is unset or empty, it returns `(original_image, tag)` unchanged (upstream image references).
   - If it is set, it matches `original_image` against a fixed list of upstream names (for example `floci/floci`, `rancher/k3s`) and maps each to a **short mirror basename** (for example `floci`, `k3s`). That basename must match the image part of the `to` field in `.github/vars/default.image_mirror.json` (e.g. `to: "floci:2.5.0"` → basename `floci`). It then returns `(format!("{prefix}/{basename}"), tag)`.
   - Any upstream image **not** handled in that `match` is left as the original reference even when the prefix is set, so new services need an explicit mapping in code.
-- **OpenTofu:** module/stack publishes run the OpenTofu image for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `ghcr.io/${{ github.repository }}/opentofu:<version>`, with the version read from `.tofu-version` (see **OpenTofu version** below).
-- **syft:** module/stack builds with `--generate-sbom` run `anchore/syft:v1.44.0` to produce the providers SBOM (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_SYFT_IMAGE`. The mirror holds it as `syft:v1.44.0`.
+- **OpenTofu:** module/stack publishes run the OpenTofu image for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `<DOCKER_IMAGE_MIRROR>/opentofu:<version>`, with the version read from `.tofu-version` (see **OpenTofu version** below).
+- **syft:** module/stack builds with `--generate-sbom` run `anchore/syft:v1.44.0` to produce the providers SBOM (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_SYFT_IMAGE`. `test.yml` sets it to the mirror's `syft:v1.44.0`.
 - **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu and syft images, and the Azure Functions base image that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `test.yml` logs in to GHCR before the tests, so private GHCR packages work as long as the repository has read access to them.
+
+#### Base images in Docker builds
+
+The Dockerfiles take their base images as build args that default to the upstream image (`ALPINE_IMAGE`, `DISTROLESS_IMAGE`, `LAMBDA_ADAPTER_IMAGE`, `AZURE_FUNCTIONS_IMAGE`, `RUST_IMAGE`). Each `*/bake.hcl` has an `IMAGE_MIRROR` variable: when it is set, the args point at `<IMAGE_MIRROR>/<to>`; when empty (the default, e.g. local `build_image.sh` runs), the Dockerfile defaults are used. `docker.yml` sets `IMAGE_MIRROR` to `ghcr.io/<IMAGE_MIRROR_REPOSITORY>`. The Python SDK test passes `RUST_IMAGE` from `get_image_name`.
 
 #### Populate the mirror
 
@@ -69,12 +79,13 @@ Run this workflow after changing the list or `.tofu-version` (or periodically) s
 
 - Extend the mirror list via the repository variable **`DOCKER_IMAGE_MIRROR`** (JSON array merged as above), or edit `.github/vars/default.image_mirror.json` on your fork if you prefer not to use the variable.
 - Add a **new arm** to the `match` in `get_image_name` in `integration-tests/src/scaffold.rs` so the upstream `original_image` maps to the same short name as the `to` field’s image component. Without that change, tests keep pulling the upstream image even when the mirror job pushes to GHCR.
-- Ensure GHCR packages are visible to the workflows or actors that pull them (package permissions), then run **Mirror Docker Images to GHCR** and run integration tests with `DOCKER_IMAGE_MIRROR` pointing at your `ghcr.io/owner/repo` prefix.
+- Ensure GHCR packages are visible to the workflows or actors that pull them (package permissions), run **Mirror Docker Images to GHCR**, and set **`IMAGE_MIRROR_REPOSITORY`** to your `owner/repo` so CI pulls from your mirror.
 
 ##### Contributing back to infraweave
 
 - Add a `{ "from", "to" }` entry to `.github/vars/default.image_mirror.json` using the same naming convention as existing rows (`to` is `basename:tag` under this repository’s GHCR path).
-- Extend `get_image_name` in `integration-tests/src/scaffold.rs` with the new upstream image string and matching short basename.
+- Extend `get_image_name` in `integration-tests/src/scaffold.rs` with the new upstream image string and matching short basename (or, for a Dockerfile base image, add a build arg and set it with `mirrored(...)` in the bake file).
+- After the PR merges, a maintainer runs **Mirror Docker Images to GHCR** (or with `from`/`to` for just the new image) so the upstream mirror has it.
 - Open a PR so default CI and the mirror workflow stay in sync.
 
 ### Documentation: `docs.yml`
@@ -123,7 +134,8 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
   - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
-  - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, not from this var.
+  - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
+  - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
 - **Default JSON configs** under `.github/vars/`:

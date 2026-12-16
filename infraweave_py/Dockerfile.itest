@@ -2,8 +2,10 @@
 # toolchain (to build the cdylib with maturin) and Python (to run pytest). It
 # copies nothing: the workspace is mounted at /workspace at run time, with
 # cargo's registry + target dirs mounted as volumes. Driven by
-# integration-tests/tests/python_sdk.rs.
-FROM rust:1-bookworm
+# integration-tests/tests/it/python_sdk.rs.
+# Pulled from the GHCR mirror when DOCKER_IMAGE_MIRROR is set (python_sdk.rs).
+ARG RUST_IMAGE=rust:1-bookworm
+FROM ${RUST_IMAGE}
 
 # python3 on bookworm is 3.11 (satisfies pyproject's requires-python >= 3.10).
 RUN apt-get update \
