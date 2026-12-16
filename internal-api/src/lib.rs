@@ -16,6 +16,7 @@ mod http_response;
 pub mod http_router;
 mod publish_auth;
 mod publish_routes;
+mod route_scopes;
 
 pub use common::CloudRuntime;
 pub use runtime::{missing_user, AuthMode, AuthRejection, MissingUserPolicy, Strict};
