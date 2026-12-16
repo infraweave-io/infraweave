@@ -50,8 +50,19 @@ pub async fn handle_publish(file: &str) {
     }
 }
 
-pub async fn handle_list(environment: &str) {
+pub async fn handle_list(environment: &str, json: bool) {
     let policies = exit_on_err(fetch_all_policies(environment).await);
+
+    if json {
+        match serde_json::to_string_pretty(&policies) {
+            Ok(json_str) => println!("{}", json_str),
+            Err(e) => {
+                error!("Failed to serialize policies to JSON: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     println!(
         "{:<30} {:<20} {:<20} {:<15} {:<10}",
@@ -67,5 +78,11 @@ pub async fn handle_list(environment: &str) {
 
 pub async fn handle_get(policy: &str, environment: &str, version: &str) {
     let policy = exit_on_err(fetch_policy(policy, environment, version).await);
-    println!("Policy: {}", serde_json::to_string_pretty(&policy).unwrap());
+    match serde_json::to_string_pretty(&policy) {
+        Ok(json_str) => println!("Policy: {}", json_str),
+        Err(e) => {
+            error!("Failed to serialize policy to JSON: {}", e);
+            std::process::exit(1);
+        }
+    }
 }

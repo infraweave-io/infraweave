@@ -58,7 +58,9 @@ async fn send_signed_request(
     let credentials = credentials_provider
         .provide_credentials()
         .await
-        .map_err(|e| anyhow!("Failed to get credentials: {}", e))?;
+        .map_err(|e| {
+            crate::api::format_credential_error(&anyhow!("Failed to get credentials: {}", e))
+        })?;
 
     // Prepare the request body
     let body_bytes = if let Some(json_body) = body {

@@ -6,6 +6,71 @@ use env_defs::{
 use env_utils::{get_epoch, zero_pad_semver};
 use serde_json::{json, Value};
 
+// Helper function to provide user-friendly error messages for AWS credential issues
+pub(crate) fn format_credential_error(e: &anyhow::Error) -> anyhow::Error {
+    let error_display = format!("{}", e);
+    let error_debug = format!("{:?}", e);
+
+    // Build a string representation of the entire error chain
+    let mut error_chain = error_display.clone();
+    let mut current_error: Option<&dyn std::error::Error> = e.source();
+    while let Some(source) = current_error {
+        error_chain.push_str(&format!(" -> {}", source));
+        current_error = source.source();
+    }
+
+    // Check for common credential-related errors in the chain
+    if error_chain.contains("ForbiddenException") || error_debug.contains("ForbiddenException") {
+        return anyhow::anyhow!(
+            "Authentication error: Access denied. Your AWS session may have expired.\n\
+            Please refresh your credentials (e.g., run 'aws sso login --profile <profile>')\n\
+            Tip: Run with --verbose flag to see detailed AWS SDK logs"
+        );
+    }
+
+    if error_chain.contains("ExpiredToken") || error_chain.contains("TokenRefreshRequired") {
+        return anyhow::anyhow!(
+            "Authentication error: AWS session has expired.\n\
+            Please refresh your credentials (e.g., run 'aws sso login --profile <profile>')\n\
+            Tip: Run with --verbose flag to see detailed AWS SDK logs"
+        );
+    }
+
+    if error_chain.contains("InvalidClientTokenId") {
+        return anyhow::anyhow!(
+            "Authentication error: Invalid AWS credentials. Please check your AWS_PROFILE and credentials configuration."
+        );
+    }
+
+    if error_chain.contains("NoCredentialsError") || error_chain.contains("CredentialsNotLoaded") {
+        return anyhow::anyhow!(
+            "Authentication error: AWS credentials not found.\n\
+            Please set AWS_PROFILE or configure your AWS credentials.\n\
+            Tip: Run with --verbose flag to see detailed AWS SDK logs"
+        );
+    }
+
+    // Check for dispatch failure - in AWS STS context, this almost always means credential issues
+    if error_display.contains("dispatch failure") {
+        return anyhow::anyhow!(
+            "Authentication error: Failed to authenticate with AWS. Your session may have expired or is invalid.\n\
+            Please refresh your credentials (e.g., run 'aws sso login --profile <profile>')\n\
+            Tip: Run with --verbose flag to see detailed AWS SDK logs"
+        );
+    }
+
+    // If we don't recognize the specific error, provide a generic but cleaner message
+    if error_chain.contains("credentials") || error_chain.contains("Credentials") {
+        return anyhow::anyhow!(
+            "Authentication error: Failed to load AWS credentials. Please check your AWS configuration and ensure your session is active.\n\
+            Tip: Run with --verbose flag to see detailed AWS SDK logs"
+        );
+    }
+
+    // Return original error if it's not credential-related
+    anyhow::anyhow!("{:#}", e)
+}
+
 pub async fn get_project_id() -> Result<String, anyhow::Error> {
     // Local mode - return dummy account ID
     Ok("000000000000".to_string())
@@ -30,7 +95,8 @@ pub async fn assume_role(
         .role_session_name(session_name)
         .duration_seconds(duration_seconds)
         .send()
-        .await?;
+        .await
+        .map_err(|e| format_credential_error(&anyhow::Error::new(e)))?;
 
     let creds = resp.credentials().unwrap().clone();
 

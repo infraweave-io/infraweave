@@ -1,4 +1,5 @@
 pub mod config_path;
+mod container;
 mod deployment;
 mod dir;
 mod docker_pull;
@@ -25,6 +26,7 @@ mod user_agent;
 mod variables;
 mod versioning;
 
+pub use container::check_for_container_runtime;
 pub use deployment::{generate_deployment_claim, generate_module_example_deployment};
 pub use dir::create_temp_dir;
 pub use docker_pull::{pull_image, registry_credentials};

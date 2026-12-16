@@ -301,7 +301,7 @@ async fn main() -> Result<(), Error> {
     // does, rather than rely on rustls picking one from its enabled features.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    setup_logging().unwrap();
+    setup_logging(false).unwrap();
     initialize_project_id_and_region().await;
 
     match env::var("RUN_MODE").as_deref() {
