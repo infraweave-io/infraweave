@@ -289,3 +289,101 @@ pub fn get_extra_data_from_env() -> ExtraData {
     }
     ExtraData::None
 }
+
+/// A project as shown in the project prompt: "name (id)".
+struct ProjectChoice(env_defs::ProjectData);
+
+impl std::fmt::Display for ProjectChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.name.is_empty() || self.0.name == self.0.project_id {
+            write!(f, "{}", self.0.project_id)
+        } else {
+            write!(f, "{} ({})", self.0.name, self.0.project_id)
+        }
+    }
+}
+
+/// In HTTP mode, set the project (and, when `region` is passed, the region) a
+/// command needs: from its flags, PROJECT_ID / AWS_REGION, or, on a terminal,
+/// by type-to-filter prompts over the caller's projects and their regions.
+/// Without a terminal it exits with the usage error, as before.
+pub async fn resolve_http_project_and_region(
+    project: &Option<String>,
+    region: Option<&Option<String>>,
+    command_name: &str,
+) {
+    use std::io::IsTerminal;
+
+    if let Some(p) = project {
+        let _ = PROJECT_ID.set(p.clone());
+    }
+    if let Some(region) = region {
+        if let Some(r) = region.clone().or_else(|| std::env::var("AWS_REGION").ok()) {
+            let _ = REGION.set(r);
+        }
+    }
+
+    let need_project = PROJECT_ID.get().is_none();
+    let need_region = region.is_some() && REGION.get().is_none();
+    if !need_project && !need_region {
+        return;
+    }
+
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        if need_project {
+            eprintln!(
+                "Error: --project is required for '{}' in HTTP mode.\n\
+                 Usage: infraweave <cmd> --project <project-id>",
+                command_name
+            );
+        } else {
+            eprintln!(
+                "Error: --region is required for '{}' in HTTP mode.\n\
+                 Usage: infraweave {} --region <region>\n\n\
+                 Alternatively, set the AWS_REGION environment variable.",
+                command_name, command_name
+            );
+        }
+        std::process::exit(1);
+    }
+
+    let mut projects = crate::commands::exit_on_err(crate::commands::fetch_all_projects().await);
+    projects.sort_by(|a, b| a.name.cmp(&b.name).then(a.project_id.cmp(&b.project_id)));
+
+    if need_project {
+        if projects.is_empty() {
+            eprintln!("Error: no projects are available to you; pass --project <project-id>.");
+            std::process::exit(1);
+        }
+        let choices = projects.iter().cloned().map(ProjectChoice).collect();
+        let selected = Select::new("Project (type to filter):", choices)
+            .with_page_size(15)
+            .prompt()
+            .unwrap_or_else(|_| std::process::exit(1));
+        let _ = PROJECT_ID.set(selected.0.project_id);
+    }
+
+    if need_region {
+        let project_id = PROJECT_ID.get().expect("project resolved above");
+        let mut regions = projects
+            .iter()
+            .find(|p| &p.project_id == project_id)
+            .map(|p| p.regions.clone())
+            .unwrap_or_default();
+        regions.sort();
+        let selected = match regions.len() {
+            // A project from --project that is not in the list, or has no regions.
+            0 => Text::new("Region:")
+                .prompt()
+                .unwrap_or_else(|_| std::process::exit(1)),
+            1 => {
+                eprintln!("Region: {}", regions[0]);
+                regions.remove(0)
+            }
+            _ => Select::new("Region (type to filter):", regions)
+                .prompt()
+                .unwrap_or_else(|_| std::process::exit(1)),
+        };
+        let _ = REGION.set(selected);
+    }
+}

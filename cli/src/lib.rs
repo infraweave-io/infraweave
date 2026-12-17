@@ -12,5 +12,5 @@ pub use run::run_claim_file;
 pub use utils::{
     current_region_handler, get_environment, resolve_deployment_id,
     resolve_environment_and_deployment, resolve_environment_id,
-    resolve_environment_id_for_new_deployment,
+    resolve_environment_id_for_new_deployment, resolve_http_project_and_region,
 };
