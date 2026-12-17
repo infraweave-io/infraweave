@@ -167,6 +167,9 @@ async fn report_tofu_failure(
     anyhow!("Error running tofu {}: {}", cmd, error)
 }
 
+/// How often `tofu init` runs when a provider fails to install.
+const INIT_ATTEMPTS: u32 = 3;
+
 #[tracing::instrument(skip_all, fields(cmd = %payload.command, module = %payload.module, version = %payload.module_version))]
 pub async fn terraform_init(
     payload: &ApiInfraPayload,
@@ -177,22 +180,43 @@ pub async fn terraform_init(
     let environment = &payload.environment;
 
     let cmd = "init";
-    match run_terraform_command(
-        cmd,
-        false,
-        false,
-        false,
-        false,
-        false,
-        true,
-        deployment_id,
-        environment,
-        50,
-        None,
-        &[],
-    )
-    .await
-    {
+    // A provider download that breaks off ("unexpected EOF") fails the whole
+    // init; tofu doesn't retry it, and init is safe to run again.
+    let mut attempt = 1;
+    let result = loop {
+        let result = run_terraform_command(
+            cmd,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            deployment_id,
+            environment,
+            50,
+            None,
+            &[],
+        )
+        .await;
+        match &result {
+            Err(e)
+                if attempt < INIT_ATTEMPTS
+                    && e.to_string().contains("Failed to install provider") =>
+            {
+                log::warn!(
+                    "tofu init failed to install a provider (attempt {}/{}), retrying: {}",
+                    attempt,
+                    INIT_ATTEMPTS,
+                    e
+                );
+                tokio::time::sleep(std::time::Duration::from_secs(5 * attempt as u64)).await;
+                attempt += 1;
+            }
+            _ => break result,
+        }
+    };
+    match result {
         Ok(_) => {
             log::info!("Tofu init successful");
             Ok(())
