@@ -617,8 +617,12 @@ pub async fn http_get_module_version(
 pub async fn http_get_all_versions_for_module(
     track: &str,
     module: &str,
+    include_deprecated: bool,
 ) -> Result<Vec<ModuleResp>> {
-    let path = format!("/api/v1/modules/versions/{}/{}", track, module);
+    let path = format!(
+        "/api/v1/modules/versions/{}/{}?include_deprecated={}",
+        track, module, include_deprecated
+    );
     http_get_all_pages(&path)
         .await?
         .into_iter()
@@ -638,8 +642,15 @@ pub async fn http_get_stack_version(
 }
 
 /// Get all versions for a stack via HTTP API
-pub async fn http_get_all_versions_for_stack(track: &str, stack: &str) -> Result<Vec<ModuleResp>> {
-    let path = format!("/api/v1/stacks/versions/{}/{}", track, stack);
+pub async fn http_get_all_versions_for_stack(
+    track: &str,
+    stack: &str,
+    include_deprecated: bool,
+) -> Result<Vec<ModuleResp>> {
+    let path = format!(
+        "/api/v1/stacks/versions/{}/{}?include_deprecated={}",
+        track, stack, include_deprecated
+    );
     http_get_all_pages(&path)
         .await?
         .into_iter()
@@ -1024,7 +1035,7 @@ pub async fn http_get_latest_module_version(
     module: &str,
 ) -> Result<Option<ModuleResp>> {
     // Fetch all versions for this module/track and return the highest
-    match http_get_all_versions_for_module(track, module).await {
+    match http_get_all_versions_for_module(track, module, false).await {
         Ok(mut versions) if !versions.is_empty() => {
             versions.sort_by(|a, b| {
                 let va = env_utils::semver_parse(&a.version).ok();
@@ -1046,7 +1057,7 @@ pub async fn http_get_latest_module_version(
 
 /// Get the latest version of a stack via HTTP API (returns None if not found)
 pub async fn http_get_latest_stack_version(track: &str, stack: &str) -> Result<Option<ModuleResp>> {
-    match http_get_all_versions_for_stack(track, stack).await {
+    match http_get_all_versions_for_stack(track, stack, false).await {
         Ok(mut versions) if !versions.is_empty() => {
             versions.sort_by(|a, b| {
                 let va = env_utils::semver_parse(&a.version).ok();

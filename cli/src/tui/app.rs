@@ -1887,6 +1887,7 @@ impl App {
                 http_client::http_get_all_versions_for_stack(
                     &self.modal_track,
                     &self.modal_module_name,
+                    false,
                 )
                 .await?
             } else {
@@ -1900,6 +1901,7 @@ impl App {
                 http_client::http_get_all_versions_for_module(
                     &self.modal_track,
                     &self.modal_module_name,
+                    false,
                 )
                 .await?
             } else {

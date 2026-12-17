@@ -113,9 +113,10 @@ mod cli_http_tests {
     async fn test_http_get_all_versions_for_module() {
         let _server = start_server().await;
 
-        let versions = http_client::http_get_all_versions_for_module("stable", "s3bucketsimple")
-            .await
-            .expect("http_get_all_versions_for_module failed");
+        let versions =
+            http_client::http_get_all_versions_for_module("stable", "s3bucketsimple", false)
+                .await
+                .expect("http_get_all_versions_for_module failed");
 
         assert!(!versions.is_empty(), "Expected at least one version");
         assert!(versions.iter().any(|v| v.version == "1.0.0"));
