@@ -61,7 +61,7 @@ resource "aws_lambda_function" "api" {
 resource "aws_lambda_function" "webserver-api" {
   function_name = local.webserver_api_function_name
   package_type  = "Image"
-  image_uri     = "infraweave/internal-api" # TODO: use ECR image
+  image_uri     = var.internal_api_image_uri
   architectures = ["arm64"]
 
   tracing_config {

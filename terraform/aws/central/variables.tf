@@ -92,6 +92,12 @@ variable "internal_api_telemetry_exporter" {
   }
 }
 
+variable "internal_api_image_uri" {
+  type        = string
+  default     = "infraweave/internal-api"
+  description = "Container image of the internal-api (webserver-api) Lambda."
+}
+
 variable "workload_account_ids" {
   type        = list(string)
   default     = []
