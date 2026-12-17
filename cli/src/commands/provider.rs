@@ -3,7 +3,7 @@ use comfy_table::{Cell, ColumnConstraint, Width};
 use env_common::{errors::ModuleError, publish_provider};
 use env_defs::CloudProvider;
 use http_client::{http_get_all_latest_providers, is_http_mode_enabled};
-use log::{error, info};
+use log::error;
 
 use super::exit_on_err;
 use crate::{current_region_handler, table::new_cli_table};
@@ -24,7 +24,6 @@ pub async fn handle_publish(
     revision: Option<&str>,
     comment: Option<&str>,
     version: Option<&str>,
-    no_fail_on_exist: bool,
 ) {
     match publish_provider(
         &current_region_handler().await,
@@ -43,13 +42,9 @@ pub async fn handle_publish(
         Ok(_) => {
             println!("Provider published successfully");
         }
-        Err(ModuleError::ModuleVersionExists(version, error)) => {
-            if no_fail_on_exist {
-                info!("Provider version {} already exists: {}, but continuing due to --no-fail-on-exist exits with success", version, error);
-            } else {
-                error!("Provider already exists, exiting with error: {}", error);
-                std::process::exit(1);
-            }
+        Err(ModuleError::ModuleVersionExists(_, error)) => {
+            error!("Provider already exists, exiting with error: {}", error);
+            std::process::exit(1);
         }
         Err(e) => {
             error!("Failed to publish provider: {}", e);

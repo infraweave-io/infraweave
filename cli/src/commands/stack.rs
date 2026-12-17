@@ -298,7 +298,6 @@ pub async fn handle_publish(
     revision: Option<&str>,
     comment: Option<&str>,
     version: Option<&str>,
-    no_fail_on_exist: bool,
     generate_sbom: bool,
     output_path: Option<String>,
 ) {
@@ -318,16 +317,9 @@ pub async fn handle_publish(
                 Ok(_) => {
                     println!("Published stack")
                 }
-                Err(ModuleError::ModuleVersionExists(version, error)) => {
-                    if no_fail_on_exist {
-                        println!(
-                            "Stack version {} already exists: {}, but continuing due to --no-fail-on-exist exits with success",
-                            version, error
-                        );
-                    } else {
-                        error!("Stack already exists, exiting with error: {}", error);
-                        std::process::exit(1);
-                    }
+                Err(ModuleError::ModuleVersionExists(_, error)) => {
+                    error!("Stack already exists, exiting with error: {}", error);
+                    std::process::exit(1);
                 }
                 Err(e) => {
                     error!("Failed to publish stack: {}", e);

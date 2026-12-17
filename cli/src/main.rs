@@ -324,9 +324,6 @@ struct ProviderPublishArgs {
     /// Set version instead of in the provider file, only stable version allowed e.g. "1.0.2"
     #[arg(short, long)]
     version: Option<String>,
-    /// Flag to indicate if the return code should be 0 if it already exists, otherwise 1
-    #[arg(long)]
-    no_fail_on_exist: bool,
 }
 
 #[derive(Subcommand)]
@@ -460,9 +457,6 @@ struct ModulePublishArgs {
     /// Override version instead of using version from the module file
     #[arg(short, long)]
     version: Option<String>,
-    /// Do not fail if the module version already exists
-    #[arg(long)]
-    no_fail_on_exist: bool,
     /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
     #[arg(long)]
     generate_sbom: bool,
@@ -593,9 +587,6 @@ struct StackPublishArgs {
     /// Override version instead of using version from the stack file
     #[arg(short, long)]
     version: Option<String>,
-    /// Do not fail if the stack version already exists
-    #[arg(long)]
-    no_fail_on_exist: bool,
     /// Generate a CycloneDX SBOM for the downloaded providers and save it as providers-sbom.json in the current working directory
     #[arg(long)]
     generate_sbom: bool,
@@ -865,7 +856,6 @@ async fn main() {
                     args.revision.as_deref(),
                     args.comment.as_deref(),
                     args.version.as_deref(),
-                    args.no_fail_on_exist,
                 )
                 .await;
             }
@@ -882,7 +872,6 @@ async fn main() {
                         args.revision.as_deref(),
                         args.comment.as_deref(),
                         args.version.as_deref(),
-                        args.no_fail_on_exist,
                         args.generate_sbom,
                     )
                     .await
@@ -946,7 +935,6 @@ async fn main() {
                         args.revision.as_deref(),
                         args.comment.as_deref(),
                         args.version.as_deref(),
-                        args.no_fail_on_exist,
                         args.generate_sbom,
                         args.output_path,
                     )
