@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 use cli::{
     commands::{self, stack::StackPromoteArgs},
     get_environment, resolve_environment_and_deployment, resolve_environment_id,
-    resolve_environment_id_for_new_deployment,
+    resolve_environment_id_for_new_deployment, resolve_http_project_and_region,
 };
 use env_common::interface::initialize_project_id_and_region;
 use env_defs::validate_flags;
@@ -773,88 +773,59 @@ async fn main() {
     }
 
     if http_client::is_http_mode_enabled() {
-        let require_project = |project: &Option<String>, command_name: &str| {
-            if project.is_none() && env_common::logic::PROJECT_ID.get().is_none() {
-                eprintln!(
-                    "Error: --project is required for '{}' in HTTP mode.\n\
-                     Usage: infraweave <cmd> --project <project-id>",
-                    command_name
-                );
-                std::process::exit(1);
-            }
-        };
-
-        let resolve_region = |region: &Option<String>, command_name: &str| {
-            if let Some(r) = region {
-                let _ = env_common::logic::REGION.set(r.clone());
-            } else if let Ok(r) = std::env::var("AWS_REGION") {
-                let _ = env_common::logic::REGION.set(r);
-            } else {
-                eprintln!(
-                    "Error: --region is required for '{}' in HTTP mode.\n\
-                         Usage: infraweave {} --region <region>\n\n\
-                         Alternatively, set the AWS_REGION environment variable.",
-                    command_name, command_name
-                );
-                std::process::exit(1);
-            }
-        };
-
+        // Missing --project / --region are prompted for on a terminal (fuzzy
+        // search over the caller's projects and their regions).
         match &cli.command {
             // plan/apply resolve region from each claim's spec.region, so no --region here.
             Commands::Plan { project, .. } => {
-                require_project(project, "plan");
+                resolve_http_project_and_region(project, None, "plan").await;
             }
             Commands::Apply { project, .. } => {
-                require_project(project, "apply");
+                resolve_http_project_and_region(project, None, "apply").await;
             }
             Commands::Destroy {
                 project, region, ..
             } => {
-                require_project(project, "destroy");
-                resolve_region(region, "destroy");
+                resolve_http_project_and_region(project, Some(region), "destroy").await;
             }
             Commands::Driftcheck {
                 project, region, ..
             } => {
-                require_project(project, "driftcheck");
-                resolve_region(region, "driftcheck");
+                resolve_http_project_and_region(project, Some(region), "driftcheck").await;
             }
             Commands::GetClaim {
                 project, region, ..
             } => {
-                require_project(project, "get-claim");
-                resolve_region(region, "get-claim");
+                resolve_http_project_and_region(project, Some(region), "get-claim").await;
             }
             Commands::GetLogs {
                 project, region, ..
             } => {
-                require_project(project, "get-logs");
-                resolve_region(region, "get-logs");
+                resolve_http_project_and_region(project, Some(region), "get-logs").await;
             }
             Commands::Deployment { command } => match command {
+                // No region prompt: without --region, list covers all of the project's regions.
                 DeploymentCommands::List { project, .. } => {
-                    require_project(project, "deployment list");
+                    resolve_http_project_and_region(project, None, "deployment list").await;
                 }
                 DeploymentCommands::Describe {
                     project, region, ..
                 } => {
-                    require_project(project, "deployment describe");
-                    resolve_region(region, "deployment describe");
+                    resolve_http_project_and_region(project, Some(region), "deployment describe")
+                        .await;
                 }
             },
             Commands::Admin { command } => match command {
                 AdminCommands::SetupWorkspace {
                     project, region, ..
                 } => {
-                    require_project(project, "admin setup-workspace");
-                    resolve_region(region, "admin setup-workspace");
+                    resolve_http_project_and_region(project, Some(region), "admin setup-workspace")
+                        .await;
                 }
                 AdminCommands::GetState {
                     project, region, ..
                 } => {
-                    require_project(project, "admin get-state");
-                    resolve_region(region, "admin get-state");
+                    resolve_http_project_and_region(project, Some(region), "admin get-state").await;
                 }
             },
             _ => {}
@@ -1186,6 +1157,10 @@ async fn main() {
         }
         Commands::Deployment { command } => match command {
             DeploymentCommands::List { project, region } => {
+                // The project may have been picked in the HTTP-mode prompt above.
+                let project = project
+                    .clone()
+                    .or_else(|| env_common::logic::PROJECT_ID.get().cloned());
                 commands::deployment::handle_list(project.as_deref(), region.as_deref(), json)
                     .await;
             }
