@@ -89,7 +89,6 @@ pub async fn handle_publish(
     revision: Option<&str>,
     comment: Option<&str>,
     version: Option<&str>,
-    no_fail_on_exist: bool,
     generate_sbom: bool,
 ) {
     let handler = &current_region_handler().await;
@@ -106,16 +105,9 @@ pub async fn handle_publish(
             ));
             match publish_module(handler, version, track, module, zip).await {
                 Ok(_) => println!("Published module"),
-                Err(ModuleError::ModuleVersionExists(version, error)) => {
-                    if no_fail_on_exist {
-                        println!(
-                            "Module version {} already exists: {}, but continuing due to --no-fail-on-exist exits with success",
-                            version, error
-                        );
-                    } else {
-                        error!("Module already exists, exiting with error: {}", error);
-                        std::process::exit(1);
-                    }
+                Err(ModuleError::ModuleVersionExists(_, error)) => {
+                    error!("Module already exists, exiting with error: {}", error);
+                    std::process::exit(1);
                 }
                 Err(e) => {
                     error!("Failed to publish stack: {}", e);
