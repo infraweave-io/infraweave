@@ -8,6 +8,7 @@
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|:--------:|
 | <a name="input_account_id"></a> [account\_id](#input\_account\_id) | n/a | `string` | n/a | yes |
+| <a name="input_allow_api_gateway_invoke"></a> [allow\_api\_gateway\_invoke](#input\_allow\_api\_gateway\_invoke) | Whether to let the API Gateway in api\_gateway\_execution\_arn invoke the Chat Lambda. Separate from that ARN so the count is known at plan time. | `bool` | `false` | no |
 | <a name="input_api_gateway_execution_arn"></a> [api\_gateway\_execution\_arn](#input\_api\_gateway\_execution\_arn) | The API Gateway execution ARN used to allow API Gateway to invoke the Chat Lambda | `string` | `""` | no |
 | <a name="input_api_gateway_invoke_url"></a> [api\_gateway\_invoke\_url](#input\_api\_gateway\_invoke\_url) | The InfraWeave API Gateway invoke URL, passed to the Chat Lambda as INFRAWEAVE\_API\_ENDPOINT | `string` | n/a | yes |
 | <a name="input_chat_image_uri"></a> [chat\_image\_uri](#input\_chat\_image\_uri) | The URI of the Chat Lambda image in ECR. | `string` | n/a | yes |

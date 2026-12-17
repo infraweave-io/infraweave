@@ -19,6 +19,12 @@ variable "api_gateway_invoke_url" {
   description = "The InfraWeave API Gateway invoke URL, passed to the Chat Lambda as INFRAWEAVE_API_ENDPOINT"
 }
 
+variable "allow_api_gateway_invoke" {
+  type        = bool
+  description = "Whether to let the API Gateway in api_gateway_execution_arn invoke the Chat Lambda. Separate from that ARN so the count is known at plan time."
+  default     = false
+}
+
 variable "api_gateway_execution_arn" {
   type        = string
   description = "The API Gateway execution ARN used to allow API Gateway to invoke the Chat Lambda"
