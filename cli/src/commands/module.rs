@@ -54,9 +54,13 @@ async fn fetch_module_version(
     }
 }
 
-async fn fetch_all_module_versions(track: &str, module: &str) -> Result<Vec<env_defs::ModuleResp>> {
+async fn fetch_all_module_versions(
+    track: &str,
+    module: &str,
+    include_deprecated: bool,
+) -> Result<Vec<env_defs::ModuleResp>> {
     if is_http_mode_enabled() {
-        Ok(http_get_all_versions_for_module(track, module).await?)
+        Ok(http_get_all_versions_for_module(track, module, include_deprecated).await?)
     } else {
         Ok(current_region_handler()
             .await
@@ -366,8 +370,9 @@ fn format_versions_json(versions: &[env_defs::ModuleResp]) -> String {
     }
 }
 
-pub async fn handle_versions(module: &str, track: &str, json: bool) {
-    let mut versions = exit_on_err(fetch_all_module_versions(track, module).await);
+pub async fn handle_versions(module: &str, track: &str, include_deprecated: bool, json: bool) {
+    let mut versions =
+        exit_on_err(fetch_all_module_versions(track, module, include_deprecated).await);
     if versions.is_empty() {
         if json {
             println!("[]");

@@ -406,6 +406,9 @@ v0.1.2     Active       2025-10-10 09:15:00
         module: String,
         /// Track to list from, e.g. dev, beta, stable
         track: String,
+        /// Also list deprecated versions (HTTP mode only)
+        #[arg(long)]
+        include_deprecated: bool,
     },
     /// Configure versions for a module
     Version {
@@ -538,6 +541,9 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         stack: String,
         /// Track to list from, e.g. dev, beta, stable
         track: String,
+        /// Also list deprecated versions (HTTP mode only)
+        #[arg(long)]
+        include_deprecated: bool,
     },
     /// Deprecate a specific version of a stack
     #[command(alias = "dep")]
@@ -904,8 +910,12 @@ async fn main() {
             } => {
                 commands::module::handle_get(&module, &version, &track).await;
             }
-            ModuleCommands::Versions { module, track } => {
-                commands::module::handle_versions(&module, &track, json).await;
+            ModuleCommands::Versions {
+                module,
+                track,
+                include_deprecated,
+            } => {
+                commands::module::handle_versions(&module, &track, include_deprecated, json).await;
             }
             ModuleCommands::Version { command: _ } => {
                 eprintln!("Module version promote not yet implemented");
@@ -958,8 +968,12 @@ async fn main() {
             } => {
                 commands::stack::handle_get(&stack, &version, &track).await;
             }
-            StackCommands::Versions { stack, track } => {
-                commands::stack::handle_versions(&stack, &track, json).await;
+            StackCommands::Versions {
+                stack,
+                track,
+                include_deprecated,
+            } => {
+                commands::stack::handle_versions(&stack, &track, include_deprecated, json).await;
             }
             StackCommands::Deprecate {
                 stack,
