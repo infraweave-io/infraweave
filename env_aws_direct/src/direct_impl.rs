@@ -1039,7 +1039,11 @@ async fn assume_role_uncached(
         "AssumedRole",
     );
 
-    let config = aws_config::SdkConfig::builder()
+    // Start from the caller's config so its endpoint settings carry over (the
+    // AWS_ENDPOINT_URL* overrides a local emulator relies on); only the
+    // credentials and region belong to the assumed role.
+    let config = config
+        .into_builder()
         .credentials_provider(aws_credential_types::provider::SharedCredentialsProvider::new(creds))
         .region(aws_config::Region::new(region.to_string()))
         .behavior_version(aws_config::BehaviorVersion::latest())
