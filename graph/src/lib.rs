@@ -354,7 +354,7 @@ fn create_node(
     address: String,
     resource_map: &HashMap<String, Vec<&ResourceChange>>,
     output_map: &HashMap<String, Change>,
-    state_values_map: &HashMap<String, serde_json::Value>,
+    state_values_map: &HashMap<String, Vec<&StateResource>>,
     known_modules: &mut HashSet<String>,
     nodes: &mut Vec<OutputNode>,
     include_values: bool,
@@ -434,31 +434,29 @@ fn create_node(
         (Some(action_str), is_data_mode, count_val, values_val)
     } else {
         // Fallback: Check state_values_map (for existing infrastructure view)
-        if let Some(state_val) = state_values_map.get(&address) {
+        if let Some(instances) = state_values_map.get(&address) {
             let temp_type = determine_block_type(&address, false);
+            let count_val =
+                if instances.len() > 1 || instances.iter().any(|r| r.address.ends_with(']')) {
+                    Some(instances.len())
+                } else {
+                    None
+                };
+            let mut state_vals: Vec<serde_json::Value> = if include_values {
+                instances.iter().filter_map(|r| r.values.clone()).collect()
+            } else {
+                Vec::new()
+            };
+            let values_val = match state_vals.len() {
+                0 => None,
+                1 => state_vals.pop(),
+                _ => Some(serde_json::Value::Array(state_vals)),
+            };
             if temp_type == "data" {
-                (
-                    Some("read".to_string()),
-                    true,
-                    None,
-                    if include_values {
-                        Some(state_val.clone())
-                    } else {
-                        None
-                    },
-                )
+                (Some("read".to_string()), true, count_val, values_val)
             } else {
                 // Managed resource in state -> No action (or "managed")
-                (
-                    None,
-                    false,
-                    None,
-                    if include_values {
-                        Some(state_val.clone())
-                    } else {
-                        None
-                    },
-                )
+                (None, false, count_val, values_val)
             }
         } else {
             // Check for Output changes
@@ -786,13 +784,17 @@ pub fn process_graph(
 
     // Collect all known active addresses from Plan (changes + state)
     let mut active_plan_addresses: HashSet<String> = HashSet::new();
-    let mut state_values_map: HashMap<String, serde_json::Value> = HashMap::new();
+    let mut state_values_map: HashMap<String, Vec<&StateResource>> = HashMap::new();
 
     // Check if we are in "State" mode (direct values with no changes)
     if let Some(values) = &plan.values {
         // Collect everything from root module
         collect_state_addresses(&values.root_module, &mut active_plan_addresses);
-        collect_state_values(&values.root_module, &mut state_values_map);
+        collect_state_values(
+            &values.root_module,
+            &index_strip_regex,
+            &mut state_values_map,
+        );
     }
 
     if let Some(changes) = &plan.resource_changes {
@@ -1708,6 +1710,61 @@ mod tests {
     }
 
     #[test]
+    fn test_state_mode_indexed_resources() {
+        // State addresses carry instance keys; DOT labels do not.
+        let state_json = r#"{
+            "values": {
+                "root_module": {
+                    "resources": [
+                        { "address": "aws_kms_key.key[0]", "mode": "managed", "type": "aws_kms_key", "values": { "id": "k0" } },
+                        { "address": "aws_iam_role.r[\"a\"]", "mode": "managed", "type": "aws_iam_role", "values": { "id": "a" } },
+                        { "address": "aws_iam_role.r[\"b\"]", "mode": "managed", "type": "aws_iam_role", "values": { "id": "b" } }
+                    ],
+                    "child_modules": [
+                        {
+                            "resources": [
+                                { "address": "module.s3.aws_s3_bucket.this[0]", "mode": "managed", "type": "aws_s3_bucket", "values": { "id": "bkt" } }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        let dot_content = r#"
+            digraph {
+                "[root] aws_kms_key.key (expand)" [label = "aws_kms_key.key"]
+                "[root] aws_iam_role.r (expand)" [label = "aws_iam_role.r"]
+                "[root] module.s3.aws_s3_bucket.this (expand)" [label = "module.s3.aws_s3_bucket.this"]
+                "[root] module.s3.aws_s3_bucket.this (expand)" -> "[root] aws_kms_key.key (expand)"
+            }
+        "#;
+
+        let graph = process_graph(state_json, dot_content, true, None).unwrap();
+        let find = |addr: &str| {
+            graph
+                .nodes
+                .iter()
+                .find_map(|n| match n {
+                    OutputNode::Resource { id, data, .. } if id == addr => Some(data.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{addr} should exist in state graph"))
+        };
+
+        let key = find("aws_kms_key.key");
+        assert_eq!(key.count, Some(1));
+        assert_eq!(key.values.unwrap()["id"], "k0");
+
+        let role = find("aws_iam_role.r");
+        assert_eq!(role.count, Some(2));
+        assert_eq!(role.values.unwrap().as_array().unwrap().len(), 2);
+
+        find("module.s3.aws_s3_bucket.this");
+        assert_eq!(graph.edges.len(), 1, "dependency edge should survive");
+    }
+
+    #[test]
     fn test_count_expression_attribute_extraction() {
         // Setup: A resource with a count expression depending on "var.azs"
         let resource_name = "aws_route_table.intra";
@@ -2018,17 +2075,25 @@ fn collect_state_addresses(module: &StateModule, addresses: &mut HashSet<String>
     }
 }
 
-fn collect_state_values(module: &StateModule, values_map: &mut HashMap<String, serde_json::Value>) {
+/// Index state instances by exact address and by base address (trailing
+/// `[0]` / `["key"]` stripped), since DOT labels use the base address.
+fn collect_state_values<'a>(
+    module: &'a StateModule,
+    index_strip_regex: &Regex,
+    values_map: &mut HashMap<String, Vec<&'a StateResource>>,
+) {
     if let Some(resources) = &module.resources {
         for res in resources {
-            if let Some(val) = &res.values {
-                values_map.insert(res.address.clone(), val.clone());
+            values_map.entry(res.address.clone()).or_default().push(res);
+            let base = index_strip_regex.replace(&res.address, "").to_string();
+            if base != res.address {
+                values_map.entry(base).or_default().push(res);
             }
         }
     }
     if let Some(children) = &module.child_modules {
         for child in children {
-            collect_state_values(child, values_map);
+            collect_state_values(child, index_strip_regex, values_map);
         }
     }
 }
