@@ -162,7 +162,7 @@ module "api_gw" {
 
   auth_issuer_url = local.resolved_auth_config.issuer_url
   auth_client_id  = local.resolved_auth_config.client_id
-  auth_domain     = coalesce(local.resolved_auth_config.domain, "")
+  auth_domain     = local.resolved_auth_config.domain != null ? local.resolved_auth_config.domain : ""
 
   cors_allow_origins = var.cors_allow_origins
 
