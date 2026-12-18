@@ -44,7 +44,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 #### How it works in integration tests
 
-Integration tests start several container images (floci, floci-az, the Azure Functions host, k3s, Jaeger, OpenTofu, syft, the testcontainers ryuk reaper). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
+Integration tests start several container images (floci, floci-az, Python for the Azure test API, k3s, Jaeger, OpenTofu, syft, the testcontainers ryuk reaper). To avoid Docker Hub throttling, CI can pull those images from this repo’s GHCR mirror instead.
 
 - **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. In `.github/workflows/test.yml`, the integration-test job sets it to `ghcr.io/${{ github.repository }}` so forks automatically target their own GHCR namespace. For local runs, export the same shape if you want mirrored pulls.
 - **Code:** `integration-tests/src/scaffold.rs` defines a helper `get_image_name(original_image, tag)`.
@@ -53,7 +53,7 @@ Integration tests start several container images (floci, floci-az, the Azure Fun
   - Any upstream image **not** handled in that `match` is left as the original reference even when the prefix is set, so new services need an explicit mapping in code.
 - **OpenTofu:** module/stack publishes run the OpenTofu image for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `ghcr.io/${{ github.repository }}/opentofu:<version>`, with the version read from `.tofu-version` (see **OpenTofu version** below).
 - **syft:** module/stack builds with `--generate-sbom` run `anchore/syft:v1.44.0` to produce the providers SBOM (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_SYFT_IMAGE`. The mirror holds it as `syft:v1.44.0`.
-- **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu and syft images, and the Azure Functions base image that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `test.yml` logs in to GHCR before the tests, so private GHCR packages work as long as the repository has read access to them.
+- **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu and syft images, and the Python base image of the Azure test API that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `test.yml` logs in to GHCR before the tests, so private GHCR packages work as long as the repository has read access to them.
 
 #### Populate the mirror
 
@@ -149,9 +149,9 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 ### Runners
 
-The build and test jobs default to `ubuntu-latest`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+The `test.yml` jobs default to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces `ubuntu-latest` on every job listed below, including the build-matrix targets whose runner is `ubuntu-latest`. It never replaces other runners such as `macos-latest`.
+- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
 - **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
 
   | Key | Job |
@@ -165,9 +165,11 @@ The build and test jobs default to `ubuntu-latest`. Two repository variables swi
 
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (only where the default is `ubuntu-latest`), then the default (`ubuntu-latest`, or the target's `runner` in `TARGETS`).
+Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml`, or the target's `runner` in `TARGETS`).
 
-Example: 4-vCPU runners everywhere, but keep lint on the standard runner and build linux-arm64 natively:
+`build-tests` compiles the test binaries that `unit-tests` and `integration-test` run, so these three must use runners of the same architecture. To move one of them to another architecture, move all three.
+
+Example: 4-vCPU x64 runners everywhere (the tests included), but keep lint on a standard runner and build linux-arm64 natively:
 
 ```
 RUNNER_DEFAULT = ubuntu-latest-4core
