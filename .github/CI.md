@@ -31,7 +31,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
 | **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
-| **wheels-maturin-action.yml** | Builds Python wheels. |
+| **wheels-maturin-action.yml** | Builds one abi3 Python wheel per target (Python 3.11 and newer). |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
 
 ### Image mirror: `image_mirror.yml`
