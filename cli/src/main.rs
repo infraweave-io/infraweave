@@ -825,6 +825,18 @@ async fn main() {
                     resolve_http_project_and_region(project, Some(region), "admin get-state").await;
                 }
             },
+            Commands::Policy {
+                command:
+                    PolicyCommands::List {
+                        environment_id: None,
+                    }
+                    | PolicyCommands::Get {
+                        environment_id: None,
+                        ..
+                    },
+            } => {
+                resolve_http_project_and_region(&None, Some(&None), "policy").await;
+            }
             _ => {}
         }
     }
