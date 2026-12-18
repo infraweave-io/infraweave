@@ -1,5 +1,5 @@
 """Tests for the compiled `infraweave` module against the local backend started
-by the Rust harness (integration-tests/tests/python_sdk.rs), which seeds the
+by the Rust harness (integration-tests/tests/it/python_sdk.rs), which seeds the
 aws-5 provider and the s3bucketsimple module (track stable, version 1.0.0).
 """
 
@@ -8,8 +8,8 @@ import os
 import pytest
 
 # `import infraweave` hits the backend at import time to build a dynamic class
-# per discovered module, so it must be reachable here. We only run inside the
-# harness container (backend always up), so an unreachable backend should fail
+# per discovered module, so it must be reachable here. We only run from the
+# harness (backend always up), so an unreachable backend should fail
 # loudly at import rather than silently skip the suite.
 import infraweave
 

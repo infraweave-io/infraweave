@@ -32,6 +32,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
 | **wheels-maturin-action.yml** | Builds one abi3 Python wheel per target (Python 3.11 and newer). |
+| **python-sdk-test.yml** | Runs the Python SDK integration test on every supported Python version, with the nextest archive from `test.yml` and the linux-amd64 wheel. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
 
 ### Image mirror: `image_mirror.yml`
@@ -147,6 +148,7 @@ The `integration-test` job in `test.yml` runs every shard once per provider (aws
 - **`TEST_SHARDS`**: a JSON array of `{ "name", "filter" }` that replaces the default shards. `filter` is a [nextest filterset](https://nexte.st/docs/filtersets/), and `name` shows up in the job name and the JUnit artifact name, so it must be unique.
   - Keep each test module (the old per-file binaries, e.g. `operator::`) in one shard. Each module seeds its shared fixture once per runner, so splitting a module repeats that work.
   - Together the filters must select every integration test exactly once. Make the last filter the complement of the others, so new modules land there.
+  - The `python_sdk::` test is ignored by default, so the shards skip it; `python-sdk-test.yml` runs it.
 - **`TEST_JOBS`**: overrides the nextest `-j` (default `4` per provider). Use one job per vCPU.
 
 Example with four shards, balanced on serial test time per module from a CI run (stack ~590s, infra without deprecation ~455s, module ~350s, deprecation ~290s, runner ~255s, cli_http ~230s, operator ~175s, the rest ~20s). That gives about 660s / 590s / 455s / 660s per shard:

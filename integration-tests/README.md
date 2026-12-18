@@ -26,6 +26,10 @@ You can target a specific cloud provider by running
 - AWS: `make aws-integration-tests`
 - Azure: `make azure-integration-tests`
 
+The Python SDK test is not part of either. It needs [uv](https://docs.astral.sh/uv/) and a built wheel, which this command takes care of:
+
+- Python SDK: `make python-sdk-integration-test`
+
 ## 🔋 What is included?
 
 Tests include:
