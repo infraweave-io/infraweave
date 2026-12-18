@@ -20,7 +20,7 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,7 +49,7 @@ jobs:
         run: cargo clippy --locked --workspace -q --no-deps --all-targets
 
   build-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,7 +95,7 @@ jobs:
 
   unit-tests:
     needs: build-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,7 +145,7 @@ jobs:
   integration-test:
     name: integration (${{ matrix.provider.PROVIDER }}, ${{ matrix.shard.name }})
     needs: [build-tests]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     env:
       FILTER: ${{ matrix.shard.filter }}
     strategy:
@@ -182,7 +182,7 @@ jobs:
             REGION: westus2
             TEST_MODE: true
             CONCURRENCY_LIMIT: 1
-            # Each Azure test also runs a Python Functions host
+            # Each Azure test also runs a Python test API container
             JOBS: 4
     steps:
       - name: Checkout code

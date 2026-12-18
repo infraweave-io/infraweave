@@ -24,11 +24,12 @@ pub const FLOCI_PORT: u16 = 4566;
 pub const FLOCI_AZ_IMAGE: &str = "floci/floci-az";
 pub const FLOCI_AZ_TAG: &str = "0.17.0";
 pub const FLOCI_AZ_PORT: u16 = 4577;
-/// Locally built Azure Functions image with the test function baked in.
+/// Locally built image serving the test API that stands in for the Azure Function.
 pub const AZURE_FUNCTION_IMAGE: &str = "infraweave-test-azure-function";
-/// Base of the Azure Functions image; same Python as internal-api.
-pub const AZURE_FUNCTION_BASE_IMAGE: &str = "mcr.microsoft.com/azure-functions/python";
-pub const AZURE_FUNCTION_BASE_TAG: &str = "4-python3.13";
+/// Base of that image: plain Python, published for amd64 and arm64 (the
+/// Azure Functions host images are amd64-only).
+pub const AZURE_FUNCTION_BASE_IMAGE: &str = "python";
+pub const AZURE_FUNCTION_BASE_TAG: &str = "3.13-slim";
 /// Trace backend used by the telemetry integration test: accepts OTLP and
 /// exposes a query API to assert on what actually arrived.
 pub const JAEGER_IMAGE: &str = "jaegertracing/all-in-one";
@@ -117,7 +118,7 @@ pub fn get_image_name(original_image: &str, tag: &str) -> (String, String) {
     let mirrored_name = match original_image {
         FLOCI_IMAGE => "floci",
         FLOCI_AZ_IMAGE => "floci-az",
-        AZURE_FUNCTION_BASE_IMAGE => "azure-functions-python",
+        AZURE_FUNCTION_BASE_IMAGE => "python",
         JAEGER_IMAGE => "jaeger-all-in-one",
         K3S_IMAGE => "k3s",
         _ => return (original_image.to_string(), tag.to_string()),
@@ -182,7 +183,7 @@ pub async fn start_emulators(test_id: &str) -> Emulators {
         blob_connection_string: blob_connection_string(&floci_az_container_endpoint),
         blob_host_endpoint: floci_az_host_endpoint.clone(),
     };
-    // One Functions host serves both the API and bootstrap calls; they run the
+    // One test API container serves both the API and bootstrap calls; they run the
     // same code with the same configuration.
     let (azure_function, function_endpoint) = start_azure_function(network, &azure_function).await;
 
@@ -344,10 +345,9 @@ pub struct AzureFunctionConfig {
     pub blob_host_endpoint: String,
 }
 
-/// Builds the Azure Functions image with the test function and its Python
-/// dependencies baked in, once per change to the function code. Installing
-/// them at container start costs every test a slow `pip install`, which runs
-/// under emulation on arm64 hosts.
+/// Builds the test API image with the function code and its Python
+/// dependencies baked in, once per change to the function code, so no test
+/// waits for a `pip install`. Built for the host's own platform.
 async fn azure_function_image() -> GenericImage {
     let function_dir = integration_tests_dir().join("azure-function-code");
     let (base_name, base_tag) = get_image_name(AZURE_FUNCTION_BASE_IMAGE, AZURE_FUNCTION_BASE_TAG);
@@ -383,25 +383,29 @@ async fn azure_function_image() -> GenericImage {
     let docker =
         bollard::Docker::connect_with_local_defaults().expect("Failed to connect to Docker");
     if docker.inspect_image(&base_image).await.is_err() {
-        env_utils::pull_image(&docker, &base_image, Some("linux/amd64"))
+        env_utils::pull_image(&docker, &base_image, None)
             .await
-            .expect("Failed to pull the Azure Functions base image");
+            .expect("Failed to pull the test API base image");
     }
     GenericBuildableImage::new(AZURE_FUNCTION_IMAGE, tag)
         .with_dockerfile_string(format!(
-            "FROM --platform=linux/amd64 {base_image}\n\
-             COPY app/requirements.txt /home/site/wwwroot/requirements.txt\n\
-             RUN pip install --no-cache-dir -r /home/site/wwwroot/requirements.txt\n\
-             COPY app /home/site/wwwroot\n"
+            "FROM {base_image}\n\
+             ENV PYTHONUNBUFFERED=1\n\
+             WORKDIR /app\n\
+             COPY app/requirements.txt requirements.txt\n\
+             RUN pip install --no-cache-dir -r requirements.txt\n\
+             COPY app .\n\
+             CMD [\"python\", \"server.py\"]\n"
         ))
         .with_file(function_dir, "./app")
         .build_image_with(BuildImageOptions::new().with_skip_if_exists(true))
         .await
-        .expect("Failed to build the Azure Functions image")
+        .expect("Failed to build the test API image")
 }
 
-/// Starts the Python Azure Functions host serving the test API and returns
-/// the container with its host-reachable URL.
+/// Starts the Python server standing in for the Azure Function (see
+/// azure-function-code/server.py) and returns the container with its
+/// host-reachable URL.
 pub async fn start_azure_function(
     network: &str,
     config: &AzureFunctionConfig,
@@ -411,18 +415,12 @@ pub async fn start_azure_function(
     let mut request = azure_function_image()
         .await
         .with_exposed_port(container_port.tcp())
-        // The host no longer logs a startup line. The route answers a
-        // bodyless GET with 400 once the function is indexed (404 before).
+        // A bodyless GET is answered with 400 (invalid JSON) once serving.
         .with_wait_for(WaitFor::http(
             HttpWaitStrategy::new("/api/api")
                 .with_expected_status_code(400u16)
-                .with_poll_interval(Duration::from_secs(1)),
+                .with_poll_interval(Duration::from_millis(250)),
         ))
-        // Slow under amd64 emulation on arm64 hosts.
-        .with_startup_timeout(Duration::from_secs(120))
-        .with_env_var("AzureWebJobsStorage", "UseDevelopmentStorage=true")
-        .with_env_var("AzureWebJobsScriptRoot", "/home/site/wwwroot")
-        .with_env_var("FUNCTIONS_WORKER_RUNTIME", "python")
         .with_env_var("COSMOS_DB_ENDPOINT", &config.cosmos_endpoint)
         .with_env_var("COSMOS_DB_DATABASE", "iw_database")
         .with_env_var("COSMOS_KEY", COSMOS_KEY)
