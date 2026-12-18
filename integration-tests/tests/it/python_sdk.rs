@@ -1,40 +1,34 @@
 //! Integration test for the compiled `infraweave` Python SDK. Starts the local
-//! backend (floci via testcontainers, seeded with the aws-5 provider
-//! and the s3bucketsimple module), then builds and exercises the compiled module
-//! through pytest inside Docker — no host Python/maturin needed.
+//! backend (floci via testcontainers, seeded with the aws-5 provider and the
+//! s3bucketsimple module), then runs infraweave_py/tests with pytest against an
+//! already built wheel. uv supplies Python, pytest and the installed wheel.
 //!
-//! The module runs in `aws_direct` mode and reaches the backend over its Docker
-//! bridge IP, avoiding flaky host port-forwarding. (`http` mode discovers no
-//! modules at import: NoCloudProvider::get_all_latest_module returns nothing.)
+//! The module runs in `aws_direct` mode. (`http` mode discovers no modules at
+//! import: NoCloudProvider::get_all_latest_module returns nothing.)
 //!
 //! apply()/destroy() block until the deployment is terminal. Instead of running
 //! the real terraform_runner, the loop below impersonates it (start_runner is
 //! short-circuited via TEST_MODE): it watches for the submitted deployment,
 //! checks its payload, and marks it Successful so the SDK call returns.
 //!
-//! Opt-in (requires Docker): make python-sdk-integration-test
+//! Ignored by default, since it needs a wheel. Locally:
+//! `make python-sdk-integration-test`. In CI: python-sdk-test.yml, with the wheel
+//! from the wheels job.
+//!
+//! - `INFRAWEAVE_PY_WHEEL_DIR`: directory holding the one wheel to test.
+//! - `INFRAWEAVE_PY_VERSION`: Python to test on (default 3.11).
 
 #[cfg(test)]
 mod python_sdk_tests {
-    use bollard::container::LogOutput;
-    use bollard::models::{ContainerCreateBody, HostConfig};
-    use bollard::query_parameters::{
-        CreateContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-        RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
-    };
-    use bollard::Docker;
     use env_common::interface::GenericCloudHandler;
     use env_defs::{CloudProvider, CloudProviderCommon, DeploymentStatus};
-    use futures::StreamExt;
 
-    use std::path::Path;
-    use std::process::Command;
-    use tokio::io::AsyncWriteExt;
+    use std::path::{Path, PathBuf};
+    use tokio::process::Command;
 
-    const IMAGE: &str = "infraweave-py-itest";
-    const CONTAINER_NAME: &str = "infraweave-py-itest-run";
-    const CARGO_VOLUME: &str = "infraweave-py-itest-cargo";
-    const TARGET_VOLUME: &str = "infraweave-py-itest-target";
+    /// Oldest Python the abi3 wheel supports.
+    const DEFAULT_PYTHON: &str = "3.11";
+    const PYTEST: &str = "pytest==9.2.0";
 
     // Must match what `test_local_sdk.py::test_deployment_lifecycle` submits.
     const APPLY_ENV: &str = "python/dev"; // namespace "dev" is normalized to "python/dev"
@@ -42,29 +36,28 @@ mod python_sdk_tests {
     const APPLY_VERSION: &str = "1.0.0";
     const APPLY_BUCKET_NAME: &str = "pytest-bucket-abc123";
 
-    /// Safety net for crashed runs: remove the (fixed-name) runner container.
-    /// Backend containers are left alone; they may belong to tests running in
-    /// parallel.
-    async fn cleanup_stale_containers(docker: &Docker) {
-        let opts = ListContainersOptionsBuilder::default().all(true).build();
-        let Ok(containers) = docker.list_containers(Some(opts)).await else {
-            return;
-        };
-        let rm = RemoveContainerOptionsBuilder::default()
-            .force(true)
-            .v(true)
-            .build();
-        for c in containers {
-            // The daemon prefixes container names with '/'.
-            let is_runner = c
-                .names
-                .iter()
-                .flatten()
-                .any(|n| n.trim_start_matches('/') == CONTAINER_NAME);
-            if let (true, Some(id)) = (is_runner, c.id) {
-                let _ = docker.remove_container(&id, Some(rm.clone())).await;
-            }
-        }
+    /// The one wheel in `INFRAWEAVE_PY_WHEEL_DIR`. More than one is an error, so a
+    /// stale wheel is never tested by accident.
+    fn wheel_to_test() -> PathBuf {
+        let dir = std::env::var("INFRAWEAVE_PY_WHEEL_DIR").expect(
+            "INFRAWEAVE_PY_WHEEL_DIR must name a directory holding the wheel to test; \
+             run `make python-sdk-integration-test` to build one",
+        );
+        let mut wheels: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("cannot read INFRAWEAVE_PY_WHEEL_DIR {dir}: {e}"))
+            .map(|entry| entry.expect("failed to read wheel directory entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "whl"))
+            .collect();
+        assert_eq!(
+            wheels.len(),
+            1,
+            "expected exactly one wheel in {dir}, found {wheels:?}"
+        );
+        // Absolute, since pytest runs from another directory.
+        wheels
+            .remove(0)
+            .canonicalize()
+            .expect("failed to resolve the wheel path")
     }
 
     /// Impersonates the terraform_runner: when the deployment is in-progress,
@@ -106,14 +99,12 @@ mod python_sdk_tests {
     }
 
     #[tokio::test]
+    #[ignore = "needs a built wheel: make python-sdk-integration-test"]
     async fn test_python_sdk_against_local_backend() {
-        if std::env::var("INFRAWEAVE_RUN_PY_SDK_TEST").is_err() {
-            eprintln!(
-                "Skipping Python SDK integration test. Set INFRAWEAVE_RUN_PY_SDK_TEST=1 \
-                 to enable (requires Docker)."
-            );
-            return;
-        }
+        // Before the backend starts, so a missing wheel fails at once.
+        let wheel = wheel_to_test();
+        let python =
+            std::env::var("INFRAWEAVE_PY_VERSION").unwrap_or_else(|_| DEFAULT_PYTHON.to_string());
 
         // Seeding resolves paths relative to the workspace root.
         let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -121,153 +112,48 @@ mod python_sdk_tests {
             .expect("integration-tests must be inside the workspace");
         std::env::set_current_dir(workspace_root).expect("Failed to set CWD to workspace root");
 
-        let docker = Docker::connect_with_local_defaults().expect("connect to Docker daemon");
-        cleanup_stale_containers(&docker).await;
-
         // Starts floci, bootstraps tables/buckets, seeds the provider + module,
         // and sets CLOUD_PROVIDER / AWS creds / endpoints in our env. Held until
         // the end of the test; dropping it removes the backend container.
-        let infra = internal_api_local::local_setup::start_local_infrastructure()
+        let _infra = internal_api_local::local_setup::start_local_infrastructure()
             .await
             .expect("Failed to start local infrastructure");
 
         env_common::interface::initialize_project_id_and_region().await;
 
-        // Reach the backend by its bridge IP + internal port (the test container
-        // joins the same default bridge).
-        let floci_ip = infra
-            .floci
-            .get_bridge_ip_address()
-            .await
-            .expect("floci bridge ip");
-        let floci_endpoint = format!(
-            "http://{floci_ip}:{}",
-            internal_api_local::local_setup::FLOCI_PORT
-        );
-
-        // The container doesn't inherit our env, so forward the vars
-        // start_local_infrastructure set, then add the bridge endpoints and test
-        // flags below.
-        let mut env: Vec<String> = [
-            "CLOUD_PROVIDER",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_REGION",
-            "ACCOUNT_ID",
-            "INFRAWEAVE_ENV",
-            "AWS_S3_FORCE_PATH_STYLE",
-        ]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| format!("{k}={v}")))
-        .collect();
-        env.extend([
-            format!("DYNAMODB_ENDPOINT={floci_endpoint}"),
-            format!("MINIO_ENDPOINT={floci_endpoint}"),
+        // Run outside the repo, so `import infraweave` finds the installed wheel and
+        // not the source folder. The child inherits the endpoints and dummy
+        // credentials start_local_infrastructure set in our env.
+        let cwd = tempfile::tempdir().expect("failed to create temp dir");
+        println!("Testing {} on Python {python}", wheel.display());
+        let mut pytest = Command::new("uv")
+            .args(["run", "--no-project", "--isolated", "--python", &python])
+            .arg("--with")
+            .arg(&wheel)
+            .args(["--with", PYTEST, "python", "-m", "pytest", "-v"])
+            .arg(workspace_root.join("infraweave_py/tests"))
+            .current_dir(cwd.path())
             // TEST_MODE short-circuits start_runner (no ECS); the loop below plays
             // the runner. INFRAWEAVE_TEST_APPLY enables the deployment lifecycle
             // test, which only completes because of that loop.
-            "TEST_MODE=1".into(),
-            "INFRAWEAVE_TEST_APPLY=1".into(),
-            // Keep cargo's registry/target in volumes so reruns don't recompile
-            // from scratch, and Linux artifacts off the host.
-            "CARGO_HOME=/cargo".into(),
-            "CARGO_TARGET_DIR=/target".into(),
-        ]);
+            .env("TEST_MODE", "1")
+            .env("INFRAWEAVE_TEST_APPLY", "1")
+            // Keep a developer's own AWS setup out of the test.
+            .env_remove("AWS_PROFILE")
+            .env_remove("AWS_SESSION_TOKEN")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("failed to run `uv`; install it from https://docs.astral.sh/uv/");
 
-        // Build the toolchain image (layers cache across runs).
-        let build = Command::new("docker")
-            .args([
-                "build",
-                "-f",
-                "infraweave_py/Dockerfile.itest",
-                "-t",
-                IMAGE,
-                "infraweave_py",
-            ])
-            .current_dir(workspace_root)
-            .status()
-            .expect("Failed to run `docker build`");
-        assert!(build.success(), "docker build failed");
-
-        // Build the cdylib + run pytest in the container. Mount the workspace
-        // read-only so the build/test can't write to the host tree.
-        let created = docker
-            .create_container(
-                Some(
-                    CreateContainerOptionsBuilder::default()
-                        .name(CONTAINER_NAME)
-                        .build(),
-                ),
-                ContainerCreateBody {
-                    image: Some(IMAGE.to_string()),
-                    env: Some(env),
-                    host_config: Some(HostConfig {
-                        binds: Some(vec![
-                            format!("{}:/workspace:ro", workspace_root.display()),
-                            format!("{}:/cargo", CARGO_VOLUME),
-                            format!("{}:/target", TARGET_VOLUME),
-                        ]),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("Failed to create test container");
-        let id = created.id;
-        docker
-            .start_container(&id, None::<StartContainerOptions>)
-            .await
-            .expect("Failed to start test container");
-
-        // Stream the container's maturin/pytest output to our stdout (shown under
-        // --nocapture). The follow stream ends when the container stops.
-        let logs_task = {
-            let docker = docker.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                let opts = LogsOptionsBuilder::default()
-                    .follow(true)
-                    .stdout(true)
-                    .stderr(true)
-                    .build();
-                let mut stream = docker.logs(&id, Some(opts));
-                let mut out = tokio::io::stdout();
-                while let Some(frame) = stream.next().await {
-                    match frame {
-                        Ok(LogOutput::StdOut { message })
-                        | Ok(LogOutput::StdErr { message })
-                        | Ok(LogOutput::Console { message }) => {
-                            let _ = out.write_all(&message).await;
-                            let _ = out.flush().await;
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            eprintln!("container log stream error: {}", e);
-                            break;
-                        }
-                    }
-                }
-            })
-        };
-
-        // Play the runner until the container exits: once a second, complete any
-        // in-progress deployment so the SDK's blocking calls can return, while
-        // concurrently waiting for the container to stop.
+        // Play the runner until pytest exits: once a second, complete any
+        // in-progress deployment so the SDK's blocking calls can return.
         let handler = GenericCloudHandler::default().await;
         let mut completed_jobs: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let mut wait = docker.wait_container(&id, None::<WaitContainerOptions>);
-        let exit_code: i64 = loop {
+        let status = loop {
             tokio::select! {
-                // .next() is cancel-safe, so re-polling it after the timer wins is fine.
-                waited = wait.next() => break match waited {
-                    Some(Ok(resp)) => resp.status_code,
-                    // wait_container maps a non-zero exit to this error.
-                    Some(Err(bollard::errors::Error::DockerContainerWaitError { code, .. })) => code,
-                    Some(Err(e)) => panic!("Failed to wait on test container: {}", e),
-                    None => 0, // stream ended without a response → container stopped cleanly
-                },
+                // wait() is cancel-safe, so re-polling it after the timer wins is fine.
+                status = pytest.wait() => break status.expect("failed to wait for pytest"),
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
                     if let Some(job_id) = complete_busy_deployment(&handler).await {
                         completed_jobs.insert(job_id);
@@ -276,27 +162,7 @@ mod python_sdk_tests {
             }
         };
 
-        // Container stopped, so the follow stream has ended; drain it.
-        let _ = logs_task.await;
-
-        // No auto-remove (it races the exit-code read), so clean up here.
-        let _ = docker
-            .remove_container(
-                &id,
-                Some(
-                    RemoveContainerOptionsBuilder::default()
-                        .force(true)
-                        .v(true)
-                        .build(),
-                ),
-            )
-            .await;
-
-        assert_eq!(
-            exit_code, 0,
-            "Python SDK pytest failed (exit code: {})",
-            exit_code
-        );
+        assert!(status.success(), "Python SDK pytest failed ({status})");
         // Sanity: the fake runner actually completed at least one in-progress
         // deployment (so the payload assertions above ran).
         assert!(

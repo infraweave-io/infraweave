@@ -25,6 +25,8 @@ Thank you for your interest in contributing to Infraweave! We value your contrib
      ```
      Note that the integration-tests requires docker and [cargo-nextest](https://nexte.st) (`cargo install cargo-nextest --locked`).
 
+     `make test` leaves out the Python SDK test. To run it, install [uv](https://docs.astral.sh/uv/) and use `make python-sdk-integration-test`.
+
      > If you are on a mac with apple silicon you can use `colima start --cpu 5 --memory 10 --arch aarch64 --vm-type=vz --vz-rosetta --mount-type virtiofs`
 
      The Makefile uses the active `docker context`. Containers left after a run are removed automatically about 30 seconds after the last test process exits.
