@@ -7,11 +7,14 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 const GITHUB_OIDC_REGO: &str = include_str!("github_oidc.rego");
 const JWT_USER_RAW_REGO: &str = include_str!("jwt_user_raw.rego");
 const AWS_IAM_RAW_REGO: &str = include_str!("aws_iam_raw.rego");
+const M2M_BRIDGE_RAW_REGO: &str = include_str!("m2m_bridge_raw.rego");
 
 const GITHUB_OIDC_ISS: &str = "https://token.actions.githubusercontent.com";
 const COGNITO_ISS: &str = "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_example";
 const GITLAB_ISS: &str = "https://gitlab.com";
 const OTHER_ISS: &str = "https://example.com";
+/// Placeholders pinned in m2m_bridge_raw.rego.
+const M2M_BRIDGE_CLIENT_ID: &str = "examplebridgeclientid0000";
 
 /// Serialize tests on the shared env + policy cache and start each from a
 /// clean slate. Hold the returned guard for the lifetime of the test.
@@ -28,7 +31,7 @@ fn reset_env() {
     ] {
         std::env::remove_var(var);
     }
-    *policy_cache().lock().unwrap() = None;
+    POLICY_CACHE.clear();
 }
 
 fn publish_allowed(
@@ -467,6 +470,53 @@ fn jwt_user_raw_cognito_username_can_publish() {
 }
 
 #[test]
+fn jwt_user_raw_access_token_username_can_publish() {
+    let _guard = test_setup();
+    use_jwt_user_raw_policy_with("admin_jwt_usernames", &["IdentityCenter_alice@example.com"]);
+    let claims = json!({
+        "iss": COGNITO_ISS,
+        "sub": "user-123",
+        "token_use": "access",
+        "client_id": "human-client-id",
+        "username": "IdentityCenter_alice@example.com",
+        "scope": "openid iw/read iw/publish",
+    });
+    assert!(publish_allowed(
+        &claims,
+        "module",
+        "s3bucket",
+        Some("stable")
+    ));
+
+    let other = json!({
+        "iss": COGNITO_ISS,
+        "sub": "user-456",
+        "token_use": "access",
+        "username": "IdentityCenter_bob@example.com",
+    });
+    assert!(!publish_allowed(
+        &other,
+        "module",
+        "s3bucket",
+        Some("stable")
+    ));
+
+    // `username` only counts in access tokens.
+    let id_token = json!({
+        "iss": COGNITO_ISS,
+        "sub": "user-789",
+        "token_use": "id",
+        "username": "IdentityCenter_alice@example.com",
+    });
+    assert!(!publish_allowed(
+        &id_token,
+        "module",
+        "s3bucket",
+        Some("stable")
+    ));
+}
+
+#[test]
 fn jwt_user_raw_subject_fallback_can_publish() {
     let _guard = test_setup();
     use_jwt_user_raw_policy_with("admin_jwt_subjects", &["user-123"]);
@@ -495,5 +545,162 @@ fn jwt_user_raw_other_subject_fallback_cannot_publish() {
         "module",
         "s3bucket",
         Some("stable")
+    ));
+}
+
+fn m2m_claims(reference: &str, grants: Value) -> Value {
+    json!({
+        "iss": COGNITO_ISS,
+        "sub": M2M_BRIDGE_CLIENT_ID,
+        "client_id": M2M_BRIDGE_CLIENT_ID,
+        "token_use": "access",
+        "scope": "iw/publish iw/read",
+        "infraweave:principal": "github:example-org/tf-module-aa",
+        "infraweave:grants": grants,
+        "infraweave:ref": reference,
+        "infraweave:workflow_ref": "example-org/infraweave-workflows/.github/workflows/publish.yml@refs/heads/main",
+        "custom:allowed_projects": "111111111111",
+    })
+}
+
+fn module_aa_grants() -> Value {
+    json!({ "module": ["module_aa"], "stack": ["stack_aa"] })
+}
+
+#[test]
+fn m2m_bridge_raw_main_ref_can_publish_granted_module_to_release_track() {
+    let _guard = test_setup();
+    install_policy(M2M_BRIDGE_RAW_REGO.to_string());
+    let claims = m2m_claims("refs/heads/main", module_aa_grants());
+
+    assert!(publish_allowed(
+        &claims,
+        "module",
+        "module_aa",
+        Some("stable")
+    ));
+    assert!(publish_allowed(&claims, "stack", "stack_aa", Some("rc")));
+    // Same track split as github_oidc.rego: the trusted ref gets release
+    // tracks, everything else gets `dev`.
+    assert!(!publish_allowed(
+        &claims,
+        "module",
+        "module_aa",
+        Some("dev")
+    ));
+}
+
+#[test]
+fn m2m_bridge_raw_denies_resources_not_in_grants() {
+    let _guard = test_setup();
+    install_policy(M2M_BRIDGE_RAW_REGO.to_string());
+    let claims = m2m_claims("refs/heads/main", module_aa_grants());
+
+    assert!(!publish_allowed(
+        &claims,
+        "module",
+        "module_bb",
+        Some("dev")
+    ));
+    // A stack grant does not cover a module of the same name.
+    assert!(!publish_allowed(&claims, "module", "stack_aa", Some("dev")));
+    assert!(!publish_allowed(&claims, "provider", "module_aa", None));
+}
+
+#[test]
+fn m2m_bridge_raw_non_main_ref_is_limited_to_dev() {
+    let _guard = test_setup();
+    install_policy(M2M_BRIDGE_RAW_REGO.to_string());
+    let claims = m2m_claims("refs/heads/feature", module_aa_grants());
+
+    assert!(publish_allowed(&claims, "module", "module_aa", Some("dev")));
+    assert!(!publish_allowed(
+        &claims,
+        "module",
+        "module_aa",
+        Some("stable")
+    ));
+    assert!(!publish_allowed(&claims, "module", "module_aa", None));
+}
+
+#[test]
+fn m2m_bridge_raw_exempts_provider_and_policy_from_track_gating() {
+    let _guard = test_setup();
+    install_policy(M2M_BRIDGE_RAW_REGO.to_string());
+    let claims = m2m_claims(
+        "refs/heads/feature",
+        json!({ "provider": ["aws"], "policy": ["guardrail"] }),
+    );
+
+    assert!(publish_allowed(&claims, "provider", "aws", None));
+    assert!(publish_allowed(&claims, "policy", "guardrail", None));
+    assert!(!publish_allowed(&claims, "policy", "baseline", None));
+}
+
+#[test]
+fn m2m_bridge_raw_accepts_json_encoded_grants() {
+    let _guard = test_setup();
+    install_policy(M2M_BRIDGE_RAW_REGO.to_string());
+    let claims = m2m_claims(
+        "refs/heads/main",
+        json!(serde_json::to_string(&module_aa_grants()).unwrap()),
+    );
+
+    assert!(publish_allowed(
+        &claims,
+        "module",
+        "module_aa",
+        Some("stable")
+    ));
+    assert!(!publish_allowed(
+        &claims,
+        "module",
+        "module_bb",
+        Some("stable")
+    ));
+}
+
+#[test]
+fn m2m_bridge_raw_pins_issuer_client_and_token_use() {
+    let _guard = test_setup();
+    install_policy(M2M_BRIDGE_RAW_REGO.to_string());
+
+    let mut other_issuer = m2m_claims("refs/heads/main", module_aa_grants());
+    other_issuer["iss"] = json!("https://cognito-idp.us-west-2.amazonaws.com/us-west-2_other");
+    assert!(!publish_allowed(
+        &other_issuer,
+        "module",
+        "module_aa",
+        Some("dev")
+    ));
+
+    let mut other_client = m2m_claims("refs/heads/main", module_aa_grants());
+    other_client["client_id"] = json!("someotherclient");
+    assert!(!publish_allowed(
+        &other_client,
+        "module",
+        "module_aa",
+        Some("dev")
+    ));
+
+    let mut id_token = m2m_claims("refs/heads/main", module_aa_grants());
+    id_token["token_use"] = json!("id");
+    assert!(!publish_allowed(
+        &id_token,
+        "module",
+        "module_aa",
+        Some("dev")
+    ));
+
+    let mut no_grants = m2m_claims("refs/heads/main", module_aa_grants());
+    no_grants
+        .as_object_mut()
+        .unwrap()
+        .remove("infraweave:grants");
+    assert!(!publish_allowed(
+        &no_grants,
+        "module",
+        "module_aa",
+        Some("dev")
     ));
 }

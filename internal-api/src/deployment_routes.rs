@@ -6,11 +6,18 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::{
+    access::{ensure_claim_access, ensure_deployment_access, Action},
     handlers,
-    http_authz::ensure_access,
     http_response::{bad_request, conflict, handle_result},
     runtime::AuthMode,
 };
+
+/// The access action of a deployment command. An unknown command is refused
+/// rather than mapped to a guessed scope.
+fn action_for(command: &str) -> Result<Action, anyhow::Error> {
+    Action::for_command(command)
+        .ok_or_else(|| bad_request(format!("Unknown deployment command '{}'", command)))
+}
 
 fn body_string_param(body: &Value, names: &[&str]) -> Result<String, anyhow::Error> {
     names
@@ -156,7 +163,13 @@ async fn run_claim_action_from_body(
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
 
-    if let Err(e) = ensure_access(mode, &headers, &project).await {
+    let action = match action_for(command) {
+        Ok(action) => action,
+        Err(e) => return handle_result(Err(e)).await.into_response(),
+    };
+    // The account check now; the policy decides on the prepared payload in
+    // run_claim_authorized.
+    if let Err(e) = ensure_claim_access(mode, &headers, &project).await {
         return e.into_response();
     }
 
@@ -199,6 +212,9 @@ async fn run_claim_action_from_body(
     handlers::with_workload_account(
         project,
         run_claim_authorized(
+            mode,
+            headers,
+            action,
             payload_value,
             payload_with_variables.variables,
             payload_with_variables.payload,
@@ -268,14 +284,14 @@ async fn reapply_deployment(
     environment: String,
     deployment_id: String,
 ) -> Response {
-    if let Err(e) = ensure_access(mode, &headers, &project).await {
+    if let Err(e) = ensure_claim_access(mode, &headers, &project).await {
         return e.into_response();
     }
 
     let workload = project.clone();
     handlers::with_workload_account(
         workload,
-        reapply_deployment_authorized(project, region, environment, deployment_id),
+        reapply_deployment_authorized(mode, headers, project, region, environment, deployment_id),
     )
     .await
 }
@@ -289,7 +305,11 @@ async fn deployment_action_from_existing(
     deployment_id: String,
     command: &'static str,
 ) -> Response {
-    if let Err(e) = ensure_access(mode, &headers, &project).await {
+    let action = match action_for(command) {
+        Ok(action) => action,
+        Err(e) => return handle_result(Err(e)).await.into_response(),
+    };
+    if let Err(e) = ensure_claim_access(mode, &headers, &project).await {
         return e.into_response();
     }
 
@@ -297,6 +317,9 @@ async fn deployment_action_from_existing(
     handlers::with_workload_account(
         workload,
         deployment_action_from_existing_authorized(
+            mode,
+            headers,
+            action,
             project,
             region,
             environment,
@@ -326,6 +349,9 @@ async fn load_deployment(
 }
 
 async fn deployment_action_from_existing_authorized(
+    mode: AuthMode,
+    headers: HeaderMap,
+    action: Action,
     project: String,
     region: String,
     environment: String,
@@ -384,6 +410,9 @@ async fn deployment_action_from_existing_authorized(
     };
 
     run_claim_authorized(
+        mode,
+        headers,
+        action,
         payload_value,
         payload_with_variables.variables,
         payload_with_variables.payload,
@@ -392,6 +421,8 @@ async fn deployment_action_from_existing_authorized(
 }
 
 async fn reapply_deployment_authorized(
+    mode: AuthMode,
+    headers: HeaderMap,
     project: String,
     region: String,
     environment: String,
@@ -492,6 +523,9 @@ async fn reapply_deployment_authorized(
     };
 
     run_claim_authorized(
+        mode,
+        headers,
+        Action::Reapply,
         payload_value,
         payload_with_variables.variables,
         payload_with_variables.payload,
@@ -525,7 +559,7 @@ async fn run_prepared_deployment_action(
         }
     };
 
-    let payload: env_defs::ApiInfraPayload = match serde_json::from_value(payload_value.clone()) {
+    let mut payload: env_defs::ApiInfraPayload = match serde_json::from_value(payload_value) {
         Ok(p) => p,
         Err(e) => {
             return handle_result(Err(bad_request(format!("Invalid payload: {}", e))))
@@ -543,24 +577,78 @@ async fn run_prepared_deployment_action(
         .into_response();
     }
 
-    if let Err(e) = ensure_access(mode, &headers, &payload.project_id).await {
+    let action = match action_for(expected_command) {
+        Ok(action) => action,
+        Err(e) => return handle_result(Err(e)).await.into_response(),
+    };
+    if let Err(e) = ensure_claim_access(mode, &headers, &payload.project_id).await {
         return e.into_response();
     }
 
+    sanitize_prepared_payload(&mut payload, &headers);
+    let payload_value = match serde_json::to_value(&payload) {
+        Ok(value) => value,
+        Err(e) => {
+            return handle_result(Err(anyhow::anyhow!(
+                "Failed to serialize {} payload: {}",
+                expected_command,
+                e
+            )))
+            .await
+            .into_response()
+        }
+    };
+
     handlers::with_workload_account(
         payload.project_id.clone(),
-        run_claim_authorized(payload_value, variables, payload),
+        run_claim_authorized(mode, headers, action, payload_value, variables, payload),
     )
     .await
 }
 
+/// Overwrite the fields of a caller-built payload that the caller must not
+/// choose.
+///
+/// * `initiated_by` is the authenticated caller. Left to the client, a payload
+///   could claim to be the reconciler: the runner then treats a plan as a
+///   scheduled drift check and rewrites the live deployment's `has_drifted`
+///   and `next_drift_check_epoch`, which puts it in the reconciler's queue,
+///   where a deployment with `auto_remediate` is applied.
+/// * A plan carries no drift detection settings. Plan records are keyed apart
+///   from deployments (`PLAN#…`, not `METADATA`) so the reconciler never
+///   schedules them today; clearing the settings keeps it that way if that
+///   keying ever changes, and the plan scope cannot then schedule an apply.
+fn sanitize_prepared_payload(payload: &mut env_defs::ApiInfraPayload, headers: &HeaderMap) {
+    if let Some(user) = headers.get("x-auth-user").and_then(|v| v.to_str().ok()) {
+        payload.initiated_by = env_defs::Initiator::User(user.to_string());
+    } else if matches!(payload.initiated_by, env_defs::Initiator::Reconciler(_)) {
+        // Local mode only: there is no authenticated caller to record.
+        payload.initiated_by = env_defs::Initiator::Unset;
+    }
+
+    if payload.command == "plan" {
+        payload.drift_detection = env_defs::DriftDetection::default();
+        payload.next_drift_check_epoch = -1;
+    }
+}
+
+/// Start the runner for a final payload. The access policy decides here, on
+/// exactly what will be deployed (CI deploy grants, the sign-in age for
+/// people, automatic drift remediation).
 async fn run_claim_authorized(
+    mode: AuthMode,
+    headers: HeaderMap,
+    action: Action,
     payload_value: Value,
     variables: Value,
     payload: env_defs::ApiInfraPayload,
 ) -> Response {
     use env_common::interface::GenericCloudHandler;
     use env_common::logic::is_deployment_in_progress;
+
+    if let Err(e) = ensure_deployment_access(mode, &headers, action, &payload).await {
+        return e.into_response();
+    }
 
     let handler = GenericCloudHandler::workload(&payload.project_id, &payload.region).await;
     let (in_progress, job_id, _, _) = is_deployment_in_progress(
@@ -639,4 +727,68 @@ async fn insert_deployment_record(
     };
 
     env_common::insert_request_event(handler, &payload_with_variables, job_id).await
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use env_defs::{ApiInfraPayload, DriftDetection, Initiator};
+
+    pub(crate) fn payload(command: &str) -> ApiInfraPayload {
+        ApiInfraPayload {
+            command: command.to_string(),
+            drift_detection: DriftDetection {
+                enabled: true,
+                interval: "5m".to_string(),
+                auto_remediate: true,
+                webhooks: vec![],
+            },
+            next_drift_check_epoch: 1,
+            initiated_by: Initiator::Reconciler("InfraWeave".to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn headers(user: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(user) = user {
+            headers.insert("x-auth-user", user.parse().unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn plan_payload_cannot_schedule_drift_checks_or_claim_to_be_the_reconciler() {
+        let mut p = payload("plan");
+        sanitize_prepared_payload(&mut p, &headers(Some("github:example-org/repo")));
+
+        assert_eq!(
+            p.initiated_by,
+            Initiator::User("github:example-org/repo".into())
+        );
+        assert_eq!(p.drift_detection, DriftDetection::default());
+        assert!(!p.drift_detection.enabled);
+        assert!(!p.drift_detection.auto_remediate);
+        assert_eq!(p.next_drift_check_epoch, -1);
+    }
+
+    #[test]
+    fn apply_payload_keeps_drift_settings_but_not_the_initiator() {
+        let mut p = payload("apply");
+        sanitize_prepared_payload(&mut p, &headers(Some("someone@example.com")));
+
+        assert_eq!(
+            p.initiated_by,
+            Initiator::User("someone@example.com".into())
+        );
+        assert!(p.drift_detection.enabled);
+        assert!(p.drift_detection.auto_remediate);
+    }
+
+    #[test]
+    fn reconciler_initiator_is_dropped_without_an_authenticated_caller() {
+        let mut p = payload("plan");
+        sanitize_prepared_payload(&mut p, &headers(None));
+        assert_eq!(p.initiated_by, Initiator::Unset);
+    }
 }

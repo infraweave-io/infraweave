@@ -20,13 +20,10 @@
 mod github_oidc;
 mod raw;
 
+use crate::parameter_cache::{ttl_from_env, ParameterCache};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishIdentity {
@@ -193,80 +190,24 @@ async fn check_publish_with_rego(
     }
 }
 
-#[derive(Clone)]
-struct CachedPolicy {
-    parameter_name: String,
-    policy: String,
-    expires_at: Instant,
-}
-
-static POLICY_CACHE: OnceLock<Mutex<Option<CachedPolicy>>> = OnceLock::new();
+static POLICY_CACHE: ParameterCache = ParameterCache::new("publish Rego policy");
 
 async fn publish_rego_policy() -> Result<String> {
     let parameter_name = std::env::var("AUTH_PUBLISH_REGO_POLICY_PARAMETER")
         .map_err(|_| anyhow!("AUTH_PUBLISH_REGO_POLICY_PARAMETER must be set"))?;
 
-    if let Some(policy) = cached_policy(&parameter_name)? {
-        return Ok(policy);
-    }
-
-    let policy = env_common::interface::read_config_parameter(&parameter_name)
+    POLICY_CACHE
+        .get_or_load(&parameter_name, policy_cache_ttl())
         .await
-        .map_err(|e| {
-            anyhow!(
-                "failed to read publish Rego policy parameter '{}': {}",
-                parameter_name,
-                e
-            )
-        })?;
-    if policy.trim().is_empty() {
-        return Err(anyhow!(
-            "publish Rego policy parameter '{}' is empty",
-            parameter_name
-        ));
-    }
-    cache_policy(parameter_name, policy.clone())?;
-    Ok(policy)
 }
 
-fn policy_cache() -> &'static Mutex<Option<CachedPolicy>> {
-    POLICY_CACHE.get_or_init(|| Mutex::new(None))
-}
-
-fn cached_policy(parameter_name: &str) -> Result<Option<String>> {
-    let cache = policy_cache()
-        .lock()
-        .map_err(|_| anyhow!("publish policy cache mutex poisoned"))?;
-
-    let Some(cached) = cache.as_ref() else {
-        return Ok(None);
-    };
-
-    if cached.parameter_name == parameter_name && cached.expires_at > Instant::now() {
-        return Ok(Some(cached.policy.clone()));
-    }
-
-    Ok(None)
-}
-
+#[cfg(test)]
 fn cache_policy(parameter_name: String, policy: String) -> Result<()> {
-    let mut cache = policy_cache()
-        .lock()
-        .map_err(|_| anyhow!("publish policy cache mutex poisoned"))?;
-    *cache = Some(CachedPolicy {
-        parameter_name,
-        policy,
-        expires_at: Instant::now() + policy_cache_ttl(),
-    });
-    Ok(())
+    POLICY_CACHE.insert(parameter_name, policy, policy_cache_ttl())
 }
 
 fn policy_cache_ttl() -> Duration {
-    let seconds = std::env::var("AUTH_PUBLISH_REGO_POLICY_CACHE_TTL_SECONDS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(300);
-    Duration::from_secs(seconds)
+    ttl_from_env("AUTH_PUBLISH_REGO_POLICY_CACHE_TTL_SECONDS", 300)
 }
 
 fn publish_rego_input(
@@ -300,7 +241,7 @@ fn publish_rego_input(
     })
 }
 
-fn json_to_rego_value(json: &Value) -> Result<regorus::Value> {
+pub(crate) fn json_to_rego_value(json: &Value) -> Result<regorus::Value> {
     match json {
         Value::Null => Ok(regorus::Value::Null),
         Value::Bool(b) => Ok(regorus::Value::Bool(*b)),

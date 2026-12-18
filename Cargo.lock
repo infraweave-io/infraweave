@@ -3901,6 +3901,9 @@ name = "internal-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-config",
+ "aws-lc-rs",
+ "aws-sdk-dynamodb",
  "axum",
  "azure_core",
  "azure_data_cosmos",
@@ -3916,6 +3919,7 @@ dependencies = [
  "env_utils",
  "futures",
  "graph",
+ "jsonwebtoken",
  "lambda_runtime",
  "log",
  "regorus",
@@ -3924,6 +3928,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.8",
  "subtle",
  "tokio",
  "tower 0.4.13",

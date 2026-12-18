@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Request},
+    extract::{MatchedPath, Path, Request},
     http::{HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Json, Response},
@@ -21,10 +21,16 @@ pub(crate) async fn auth_middleware(
     }
 
     if let Some(project_param) = params.get("project") {
+        // Every route behind this middleware with a {project} is a read: a
+        // plain read, or a sensitive read (graph, logs, changes, cost) that the
+        // access policy also checks.
+        let action = read_action(&request);
         for project in project_param.split(',') {
             let p = project.trim();
             if !p.is_empty() {
-                if let Err(e) = ensure_access(mode, &headers, p).await {
+                if let Err(e) =
+                    crate::access::ensure_project_access(mode, &headers, p, action).await
+                {
                     return e.into_response();
                 }
             }
@@ -32,6 +38,24 @@ pub(crate) async fn auth_middleware(
     }
 
     next.run(request).await
+}
+
+/// The read action of a matched route, from its scope in `route_scopes.rs`.
+fn read_action(request: &Request) -> crate::access::Action {
+    use crate::access::Action;
+    use crate::route_scopes::{required_scopes, RouteScopes};
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(
+            |route| match required_scopes(request.method(), route.as_str()) {
+                RouteScopes::AnyOf(scopes) => scopes.first().copied(),
+                _ => None,
+            },
+        )
+        .and_then(Action::for_scope)
+        .filter(|action| !action.is_deployment())
+        .unwrap_or(Action::Read)
 }
 
 /// Extract and decode JWT token from Authorization header without signature validation.
@@ -102,6 +126,10 @@ pub(crate) fn extract_verified_claims(headers: &HeaderMap) -> Option<Value> {
     }
 }
 
+/// Claim-based project access (`AUTH_PROJECT_ACCESS=claim`): the token's
+/// allowed-projects claim grants the project for every action. Routes call
+/// [`crate::access::ensure_project_access`], which delegates here in claim
+/// mode, for CI tokens and for requests without an authenticated user.
 pub(crate) async fn ensure_access(
     mode: AuthMode,
     headers: &HeaderMap,

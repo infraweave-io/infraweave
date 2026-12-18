@@ -44,6 +44,8 @@ use utoipa_swagger_ui::SwaggerUi;
         // Meta / auth
         get_meta_info,
         handle_auth_token,
+        handle_auth_exchange,
+        crate::access::routes::handle_access,
         // Deployments
         describe_deployment,
         describe_plan_deployment,
@@ -99,7 +101,7 @@ use utoipa_swagger_ui::SwaggerUi;
     ),
     tags(
         (name = "meta", description = "Service metadata and region discovery"),
-        (name = "auth", description = "OIDC token bridge"),
+        (name = "auth", description = "OIDC token bridge and caller info"),
         (name = "deployments", description = "Deployment lifecycle and queries"),
         (name = "jobs", description = "Job status and logs"),
         (name = "change_records", description = "Change record queries"),
@@ -217,6 +219,14 @@ pub fn create_router_with_auth(auth: AuthMode) -> Router {
         )
         // Authentication / Token bridge route (generic OIDC)
         .route("/api/v1/auth/token", post(handle_auth_token))
+        // CI workload login (token exchange). Unauthenticated at the gateway:
+        // the subject token in the body is the credential and is verified by
+        // the handler against AUTH_EXCHANGE_TRUSTED_ISSUERS.
+        .route("/api/v1/auth/exchange", post(handle_auth_exchange))
+        // Caller info (JWT route). Not behind auth_middleware: it has no
+        // {project}, and the handler identifies the caller from the verified
+        // claims.
+        .route("/api/v1/auth/access", get(crate::access::handle_access))
         // Meta endpoint for region discovery
         // MUST be unauthenticated to allow clients to discover region via Latency Based Routing
         // before they can sign requests with the correct region.
@@ -1350,10 +1360,13 @@ async fn get_modules(Query(query): Query<ModulePaginationQuery>) -> impl IntoRes
 /// path. They have to agree — the same claim read two ways is how one endpoint ends up
 /// leaking what the other hides.
 ///
+/// Listing is a read, so this is the claim in every `AUTH_PROJECT_ACCESS` mode; the
+/// access table is only read for plan and deploy.
+///
 /// Returns `Some(response)` when the request carries no user context, in which case that
 /// response is what the caller must send: an unscoped payload would answer as if the
 /// missing token granted everything.
-fn apply_project_scope(
+pub(crate) fn apply_project_scope(
     mode: AuthMode,
     headers: &HeaderMap,
     payload: &mut Value,
@@ -1368,6 +1381,9 @@ fn apply_project_scope(
 
     payload["user_id"] = json!(user_id);
 
+    // Lists are reads: scoped by the token's claim in every project access
+    // mode, without the access table.
+    //
     // Only claims the gateway verified count: this filter is the sole protection
     // for routes that read across every project, so an unverified Authorization
     // header must not be able to widen it. Without them the caller sees nothing.
@@ -1907,8 +1923,23 @@ async fn handle_auth_token(headers: HeaderMap, Json(body): Json<Value>) -> impl 
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    match auth_handler::generate_sign_in_url(redirect_uri, code_challenge, code_challenge_method)
-        .await
+    let scope = body
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let prompt = body
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    match auth_handler::generate_sign_in_url(
+        redirect_uri,
+        code_challenge,
+        code_challenge_method,
+        scope,
+        prompt,
+    )
+    .await
     {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(e) => (
@@ -1919,6 +1950,33 @@ async fn handle_auth_token(headers: HeaderMap, Json(body): Json<Value>) -> impl 
         )
             .into_response(),
     }
+}
+
+// CI workload login: exchange a CI OIDC JWT (e.g. GitHub Actions) for an
+// InfraWeave M2M access token. The body is parsed by the handler (not the Json
+// extractor) so malformed requests get an OAuth-style error body.
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/auth/exchange",
+    tag = "auth",
+    request_body(
+        content = serde_json::Value,
+        description = "RFC 8693 token exchange: `subject_token` (required CI OIDC JWT), optional \
+                       `grant_type` (`urn:ietf:params:oauth:grant-type:token-exchange`), \
+                       `subject_token_type` (`urn:ietf:params:oauth:token-type:jwt`) and \
+                       space-separated `scope`"
+    ),
+    responses(
+        (status = 200, description = "Issued access token: access_token, issued_token_type, token_type, expires_in, scope"),
+        (status = 400, description = "invalid_request"),
+        (status = 401, description = "invalid_token: untrusted issuer, bad signature, expired or wrong audience"),
+        (status = 403, description = "access_denied: policy denied or no scopes granted"),
+        (status = 502, description = "server_error: upstream (JWKS, parameter store, token endpoint) failure"),
+        (status = 503, description = "temporarily_unavailable: exchange not configured")
+    )
+))]
+async fn handle_auth_exchange(body: axum::body::Bytes) -> impl IntoResponse {
+    crate::token_exchange::handle_exchange(&body).await
 }
 
 #[cfg_attr(feature = "swagger", utoipa::path(
@@ -2431,5 +2489,81 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn bridge_request(method: Method, uri: &str, scope: &str) -> StatusCode {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let claims = URL_SAFE_NO_PAD.encode(
+            json!({
+                "token_use": "access",
+                "client_id": "bridge-client-id",
+                "scope": scope,
+                "infraweave:principal": "github:example-org/repo",
+                crate::auth_handler::allowed_projects_claim_key(): "111111111111",
+            })
+            .to_string(),
+        );
+        create_router()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("x-auth-user", "github:example-org/repo")
+                    .header("x-infraweave-verified-claims", &claims)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// The scope layer is wired on the whole router and sees the matched route.
+    // ENV_LOCK serializes the env vars the scope check reads; the test runs on
+    // a current-thread runtime, so holding it across the awaits cannot deadlock.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn bridge_tokens_are_scope_checked_on_every_route_group() {
+        let _guard = crate::auth_handler::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("M2M_CLIENT_ID", "bridge-client-id");
+        std::env::remove_var("AUTH_SCOPE_ENFORCEMENT");
+
+        let plan_only = "iw/read iw/plan";
+        for uri in ["/api/v1/apply", "/api/v1/destroy", "/api/v1/reapply"] {
+            assert_eq!(
+                bridge_request(Method::POST, uri, plan_only).await,
+                StatusCode::FORBIDDEN,
+                "{} must need deploy",
+                uri
+            );
+        }
+        assert_eq!(
+            bridge_request(Method::POST, "/api/v1/module/publish", plan_only).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            bridge_request(
+                Method::PUT,
+                "/api/v1/module/dev/s3bucket/0.1.0-dev/deprecate",
+                plan_only
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        // Past the scope check: the empty body is rejected by the handler.
+        assert_eq!(
+            bridge_request(Method::POST, "/api/v1/plan", plan_only).await,
+            StatusCode::BAD_REQUEST
+        );
+        // Open (token-scoped) routes are checked too.
+        assert_eq!(
+            bridge_request(Method::GET, "/api/v1/projects", "iw/plan").await,
+            StatusCode::FORBIDDEN
+        );
+
+        std::env::remove_var("M2M_CLIENT_ID");
     }
 }

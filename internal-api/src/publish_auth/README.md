@@ -132,6 +132,7 @@ Example alternatives:
 | [`github_oidc.rego`](github_oidc.rego) | GitHub Actions OIDC through `github_oidc` |
 | [`aws_iam_raw.rego`](aws_iam_raw.rego) | AWS IAM through `raw` |
 | [`jwt_user_raw.rego`](jwt_user_raw.rego) | Human/admin JWT users through `raw` |
+| [`m2m_bridge_raw.rego`](m2m_bridge_raw.rego) | CI workload M2M tokens from [`/api/v1/auth/exchange`](../token_exchange/README.md) through `raw`, scoped by `infraweave:grants` and `infraweave:ref` |
 
 ## Defense In Depth
 
@@ -247,7 +248,20 @@ role ARN, or the role-id prefix from API Gateway's IAM `userId`.
 
 For human/admin JWT users, [`jwt_user_raw.rego`](jwt_user_raw.rego) shows an
 email allow-list based on `identity.email`, with `identity.subject` available
-as a fallback when an issuer does not provide stable email claims.
+as a fallback when an issuer does not provide stable email claims. Its
+`admin_jwt_usernames` list matches the Cognito username from either token
+type: `cognito:username` in ID tokens, or `username` in access tokens
+(`token_use == "access"`). Access tokens carry no email, so once clients send
+access tokens (when `OIDC_SCOPES` includes infraweave scopes), list admins by
+username rather than email.
+
+For CI workloads that log in through the token exchange
+([`../token_exchange`](../token_exchange/README.md)),
+[`m2m_bridge_raw.rego`](m2m_bridge_raw.rego) pins the Cognito issuer, the
+bridge `client_id` and `token_use == "access"`, then allows a publish when
+`identity.claims["infraweave:grants"][resource_type]` lists the resource.
+Release tracks require `infraweave:ref == "refs/heads/main"`; other refs may
+publish only to `dev`.
 
 ## Adding Another Provider
 

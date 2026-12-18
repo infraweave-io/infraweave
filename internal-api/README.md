@@ -187,6 +187,8 @@ All routes return JSON. See [API_EXAMPLES.md](./API_EXAMPLES.md).
 
 Routes under `/api/v1/deployment*`, `/api/v1/deployments*`, `/api/v1/plan*`, `/api/v1/logs*`, `/api/v1/events*`, `/api/v1/change_record*`, `/api/v1/change_record_graph*`, `/api/v1/deployment_graph*`, `/api/v1/cost*`, `/api/v1/costs*`, `/api/v1/cost_resources*`, `/api/v1/cost_tags*`, `/api/v1/job_status*`, `/api/v1/provider/download`, `/api/v1/apply`, `/api/v1/destroy`, and `/api/v1/reapply` require project-level JWT authorization.
 
+Who may read, plan or deploy in a project is set by `AUTH_PROJECT_ACCESS`: `claim` (default) trusts the token's allowed-projects claim for every action; `entitlements` keeps the claim check for plain reads and additionally requires sensitive reads (graph, logs, changes, cost) and plan, apply, reapply and destroy to hold their own scope in the project, as decided by a Rego policy stored in the access table from the human's IAM Identity Center permission sets (plus a sign-in from the last 60 minutes for deployments). CI tokens go through the same policy in both modes, limited to the deployments in their deploy grants. Plain reads never touch the access table. `GET /api/v1/auth/access` reports the usable scopes per project. Policy contract, configuration and decision order are in [src/access/README.md](src/access/README.md).
+
 Publish and deprecate routes (`/api/v1/module/publish`, `/api/v1/stack/publish`, `/api/v1/provider/publish`, and `*/deprecate`) require publish-level JWT authorization. Publish rights are derived from CI/CD identity-provider claims (GitHub Actions OIDC today) and evaluated by the Rego publish policy.
 
 The full design, configuration reference, and GitHub OIDC examples for single-repo and monorepo layouts live in [src/publish_auth/README.md](src/publish_auth/README.md).
@@ -274,7 +276,9 @@ The query is always grouped by the `INFRAWEAVE_DEPLOYMENT_ID` tag first and unta
 
 **Auth & Meta:**
 - `POST /api/v1/auth/token`
-- `GET /api/v1/meta`
+- `POST /api/v1/auth/exchange` *(CI token exchange; see [src/token_exchange/README.md](src/token_exchange/README.md))*
+- `GET /api/v1/auth/access` *(caller and usable scopes per project; see [src/access/README.md](src/access/README.md))*
+- `GET /api/v1/meta` *(region discovery; `auth.scopes` for clients)*
 
 ## Native Invocation (AWS Legacy)
 
