@@ -1,4 +1,4 @@
-import azure.functions as func
+import http_func as func
 from azure.cosmos import CosmosClient, exceptions
 from azure.storage.blob import BlobServiceClient, generate_blob_sas, BlobSasPermissions
 import base64
@@ -34,10 +34,7 @@ buckets = {
     'tf_state': 'tf-state',
 }
 
-app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
-
-@app.function_name(name="generic_api")
-@app.route(route="api")
+# Served at /api/api by server.py.
 def handler(req: func.HttpRequest) -> func.HttpResponse:
     try:
         req_body = req.get_json()
