@@ -104,6 +104,13 @@ async fn get_oidc_config() -> Result<&'static OidcConfig> {
     Ok(OIDC_CONFIG.get_or_init(|| config))
 }
 
+/// The token endpoint of the configured OIDC provider (`OIDC_TOKEN_ENDPOINT`,
+/// or discovered from `OIDC_ISSUER_URL`). Shares the cached configuration
+/// with the token bridge instead of re-running discovery.
+pub(crate) async fn oidc_token_endpoint() -> Result<String> {
+    Ok(get_oidc_config().await?.token_endpoint.clone())
+}
+
 /// Discover OIDC authorization and token endpoints from the issuer's
 /// `.well-known/openid-configuration` document.
 async fn discover_oidc_endpoints(issuer_url: &str) -> Result<(String, String)> {
@@ -152,6 +159,11 @@ async fn discover_oidc_endpoints(issuer_url: &str) -> Result<(String, String)> {
 ///
 /// # Arguments
 /// * `redirect_uri` - Where the IdP should redirect after authentication
+/// * `scope` - The scopes the client asks for (space-separated). Clients
+///   choose their own scopes; `OIDC_SCOPES` is only the fallback for clients
+///   that send none.
+/// * `prompt` - `login` to make the IdP authenticate again even with a live
+///   session; nothing else is accepted.
 ///
 /// # Returns
 /// JSON with `sign_in_url` that the client should open in a browser
@@ -159,6 +171,8 @@ pub async fn generate_sign_in_url(
     redirect_uri: Option<String>,
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
+    scope: Option<String>,
+    prompt: Option<String>,
 ) -> Result<Value> {
     let config = get_oidc_config().await?;
 
@@ -180,12 +194,30 @@ pub async fn generate_sign_in_url(
     }
 
     let encoded_redirect_uri = urlencoding::encode(&redirect_uri);
-    let encoded_scopes = config.scopes.replace(' ', "+");
+    let scopes = match scope {
+        Some(scope) => valid_scope_list(&scope)?,
+        None => config.scopes.clone(),
+    };
+    let encoded_scopes = scopes
+        .split_whitespace()
+        .map(|s| urlencoding::encode(s).into_owned())
+        .collect::<Vec<_>>()
+        .join("+");
 
-    let url = format!(
+    let mut url = format!(
         "{}?client_id={}&response_type=code&scope={}&redirect_uri={}",
         config.authorization_endpoint, config.client_id, encoded_scopes, encoded_redirect_uri,
     );
+    match prompt.as_deref() {
+        None => {}
+        Some("login") => url.push_str("&prompt=login"),
+        Some(other) => {
+            return Err(anyhow!(
+                "Invalid prompt '{}'. Only 'login' is supported.",
+                other
+            ))
+        }
+    }
 
     // Append PKCE parameters if provided (RFC 7636)
     let url = match (code_challenge, code_challenge_method) {
@@ -221,6 +253,23 @@ pub async fn generate_sign_in_url(
         "message": "Please sign in through the provided URL to obtain tokens.",
         "instructions": "Visit the sign_in_url to authenticate via your identity provider."
     }))
+}
+
+/// A client's scope list: space-separated scope names made of URL-safe
+/// characters (`iw/module:publish` and the like). The IdP decides
+/// which of them it grants.
+fn valid_scope_list(scope: &str) -> Result<String> {
+    let scopes: Vec<&str> = scope.split_whitespace().collect();
+    let valid = !scopes.is_empty()
+        && scopes.iter().all(|s| {
+            s.len() <= 128
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/:._-".contains(c))
+        });
+    if !valid {
+        return Err(anyhow!("Invalid scope '{}'", scope));
+    }
+    Ok(scopes.join(" "))
 }
 
 /// Exchange an OAuth2 authorization code for tokens.
@@ -465,10 +514,14 @@ pub fn allowed_projects_claim_key() -> String {
 /// Return the ordered list of JWT claim keys to try when resolving user identity.
 ///
 /// Configurable via `AUTH_USERNAME_CLAIMS` env var (comma-separated).
-/// Defaults to `sub,cognito:username,email` for backward compatibility.
+/// Defaults to `infraweave:principal,sub,cognito:username,email`.
+/// `infraweave:principal` comes first because workload (M2M) access tokens
+/// minted by `/api/v1/auth/exchange` all share the same `sub` (the bridge
+/// client id); the principal claim is what tells CI callers apart. Human
+/// tokens never carry it, so they keep resolving to `sub` as before.
 pub fn username_claim_keys() -> Vec<String> {
     std::env::var("AUTH_USERNAME_CLAIMS")
-        .unwrap_or_else(|_| "sub,cognito:username,email".to_string())
+        .unwrap_or_else(|_| "infraweave:principal,sub,cognito:username,email".to_string())
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -476,11 +529,13 @@ pub fn username_claim_keys() -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// Serializes tests that set or depend on the auth claim env vars
+    /// (`AUTH_ALLOWED_PROJECTS_CLAIM`, `AUTH_USERNAME_CLAIMS`).
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[cfg(feature = "aws")]
     #[test]
@@ -511,6 +566,25 @@ mod tests {
     }
 
     #[test]
+    fn client_scope_lists_are_validated() {
+        assert_eq!(
+            valid_scope_list("  openid email iw/read   iw/module:publish ").unwrap(),
+            "openid email iw/read iw/module:publish"
+        );
+        for bad in [
+            "",
+            "   ",
+            "openid&prompt=none",
+            "a b%20c",
+            "iw/read\u{0}",
+            "x\"y",
+        ] {
+            assert!(valid_scope_list(bad).is_err(), "{:?}", bad);
+        }
+        assert!(valid_scope_list(&"a".repeat(129)).is_err());
+    }
+
+    #[test]
     fn test_allowed_projects_claim_key_default() {
         let _lock = ENV_LOCK.lock().unwrap();
         // When env var is not set, should return Cognito default
@@ -532,7 +606,7 @@ mod tests {
         std::env::remove_var("AUTH_USERNAME_CLAIMS");
         assert_eq!(
             username_claim_keys(),
-            vec!["sub", "cognito:username", "email"]
+            vec!["infraweave:principal", "sub", "cognito:username", "email"]
         );
     }
 

@@ -22,7 +22,10 @@ mod auth_handler_tests {
     fn test_username_claim_keys_default() {
         std::env::remove_var("AUTH_USERNAME_CLAIMS");
         let keys = auth_handler::username_claim_keys();
-        assert_eq!(keys, vec!["sub", "cognito:username", "email"]);
+        assert_eq!(
+            keys,
+            vec!["infraweave:principal", "sub", "cognito:username", "email"]
+        );
     }
 
     #[test]

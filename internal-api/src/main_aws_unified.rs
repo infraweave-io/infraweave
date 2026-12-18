@@ -105,6 +105,8 @@ async fn unified_handler(event: LambdaEvent<Value>) -> Result<Value, Error> {
         .and_then(|v| v.as_str())
         .unwrap_or("/");
     let is_token_route = path == "/api/v1/auth/token";
+    // Auth routes return bearer/refresh tokens; never write their bodies to logs.
+    let redact_response_body = path.starts_with("/api/v1/auth/");
 
     // Build full URI with query string parameters
     let uri = if let Some(query_params) = payload
@@ -340,7 +342,11 @@ async fn unified_handler(event: LambdaEvent<Value>) -> Result<Value, Error> {
             "Text response (Content-Type: {}). Length: {}. Body: {}",
             content_type,
             text.len(),
-            text
+            if redact_response_body {
+                "<redacted>"
+            } else {
+                text.as_str()
+            }
         );
         (text, false)
     };

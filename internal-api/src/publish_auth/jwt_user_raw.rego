@@ -15,6 +15,7 @@ default allow := false
 #     "claims": {
 #       "sub": "00000000-0000-0000-0000-000000000000",
 #       "email": "alice@example.com",
+#       "cognito:username": "IdentityCenter_alice@example.com",
 #       "identities": [
 #         {
 #           "providerName": "IdentityCenter",
@@ -31,6 +32,11 @@ default allow := false
 #     "track": "stable"
 #   }
 # }
+#
+# Cognito ID tokens name the user in `cognito:username`; access tokens (sent
+# once the client requests infraweave scopes) carry `username` instead, and no
+# email. Both are the same Cognito username, so `admin_jwt_usernames` matches
+# either.
 
 admin_jwt_emails := set()
 
@@ -51,6 +57,12 @@ allow if {
 allow if {
 	input.identity.provider == "raw"
 	admin_jwt_usernames[input.identity.claims["cognito:username"]]
+}
+
+allow if {
+	input.identity.provider == "raw"
+	input.identity.claims.token_use == "access"
+	admin_jwt_usernames[input.identity.claims.username]
 }
 
 allow if {
