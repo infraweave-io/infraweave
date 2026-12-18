@@ -1,8 +1,12 @@
+pub mod access;
+pub mod api_error;
+pub mod ci_auth;
 mod client;
 pub mod http_auth;
+pub mod tokens;
 
 pub use client::{
-    get_token_identity, http_check_deployment_progress, http_deprecate_module,
+    get_bearer_token, get_token_identity, http_check_deployment_progress, http_deprecate_module,
     http_deprecate_stack, http_describe_deployment, http_download_module_zip,
     http_download_provider, http_download_stack_zip, http_get_all_latest_modules,
     http_get_all_latest_providers, http_get_all_latest_stacks, http_get_all_projects,
@@ -14,3 +18,6 @@ pub use client::{
     http_post, http_publish_module, http_publish_policy, http_publish_provider, http_publish_stack,
     http_submit_claim_job, is_http_mode_enabled, is_not_found_error, LogLine, LogPage, LOCAL_TOKEN,
 };
+
+pub use access::{http_get_auth_access, CallerAccess};
+pub use api_error::ApiError;

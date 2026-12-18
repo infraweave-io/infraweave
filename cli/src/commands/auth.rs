@@ -1,12 +1,74 @@
 use anyhow::{anyhow, Context, Result};
 use colored::Colorize;
 use env_utils::config_path::get_token_path;
+use http_client::ci_auth::{self, CiEnv};
+use http_client::tokens::{
+    extract_jwt_expiration, load_tokens, store_tokens, AuthMethod, StoredTokens, IW_SCOPE_PREFIX,
+};
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+
+/// The scopes `infraweave login` asks for: the CLI's own default, read and
+/// the sensitive reads. Changing things needs `--scope` (see [`login_scopes`]).
+pub const DEFAULT_LOGIN_SCOPES: &str =
+    "openid email profile iw/read iw/graph iw/logs iw/changes iw/cost";
+/// What the login asks for when the user pool does not offer the
+/// `iw/` scopes yet (`invalid_scope`).
+const BASE_LOGIN_SCOPES: &str = "openid email profile";
+
+/// The scopes for an interactive login: the default plus `--scope`'s
+/// space- or comma-separated scopes, each sent as given (`iw/apply`, not
+/// `apply`).
+fn login_scopes(scope: Option<&str>) -> String {
+    let mut scopes: Vec<&str> = DEFAULT_LOGIN_SCOPES.split(' ').collect();
+    let requested = scope.unwrap_or_default().split([' ', ',']);
+    for s in requested.filter(|s| !s.is_empty()) {
+        if !scopes.contains(&s) {
+            scopes.push(s);
+        }
+    }
+    scopes.join(" ")
+}
+
+/// `read, graph, ... + apply, destroy`: the default's `iw/` scopes, then what
+/// `--scope` added, without the `iw/` prefix.
+fn scope_preview(scopes: &str) -> String {
+    let short = |s: &str| s.strip_prefix(IW_SCOPE_PREFIX).unwrap_or(s).to_string();
+    let defaults: Vec<&str> = DEFAULT_LOGIN_SCOPES.split(' ').collect();
+    let (base, added): (Vec<&str>, Vec<&str>) =
+        scopes.split(' ').partition(|s| defaults.contains(s));
+    let base: Vec<String> = base
+        .into_iter()
+        .filter(|s| s.starts_with(IW_SCOPE_PREFIX))
+        .map(short)
+        .collect();
+    let added: Vec<String> = added.into_iter().map(short).collect();
+    if added.is_empty() {
+        base.join(", ")
+    } else {
+        format!("{} + {}", base.join(", "), added.join(", "))
+    }
+}
+
+/// The identity provider refused the requested scopes.
+#[derive(Debug)]
+struct InvalidScope;
+
+impl std::fmt::Display for InvalidScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the identity provider refused the requested scopes (invalid_scope)"
+        )
+    }
+}
+
+impl std::error::Error for InvalidScope {}
 
 const CALLBACK_PATH: &str = "/callback";
 const DEFAULT_CALLBACK_PORT: u16 = 19847;
@@ -23,19 +85,28 @@ struct TokenResponse {
     message: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredTokens {
-    access_token: String,
-    id_token: String,
-    refresh_token: Option<String>,
-    expires_at: Option<i64>,
-    api_endpoint: String,
-    #[serde(default)]
-    region: Option<String>,
+/// Execute login flow: get sign-in URL, open browser, catch callback, exchange code for tokens
+pub async fn execute_login(api_endpoint: String, scope: Option<String>) -> Result<()> {
+    let scopes = login_scopes(scope.as_deref());
+    println!("Requesting scopes: {}", scope_preview(&scopes));
+    // `--scope` always signs in again, so the new token's auth_time starts the
+    // 60-minute window even when the browser still has a session.
+    let prompt = scope.is_some().then_some("login");
+    match login_once(&api_endpoint, &scopes, prompt).await {
+        Err(e) if e.downcast_ref::<InvalidScope>().is_some() && scope.is_none() => {
+            println!(
+                "{}",
+                "The identity provider does not offer the iw/ scopes yet; signing in without them."
+                    .yellow()
+            );
+            login_once(&api_endpoint, BASE_LOGIN_SCOPES, None).await
+        }
+        result => result,
+    }
 }
 
-/// Execute login flow: get sign-in URL, open browser, catch callback, exchange code for tokens
-pub async fn execute_login(api_endpoint: String) -> Result<()> {
+async fn login_once(api_endpoint: &str, scopes: &str, prompt: Option<&str>) -> Result<()> {
+    let api_endpoint = api_endpoint.to_string();
     println!("{}", "Starting OAuth login flow...".bright_blue());
 
     // Step 1: Get the sign-in URL from the API
@@ -134,7 +205,7 @@ pub async fn execute_login(api_endpoint: String) -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_CALLBACK_PORT);
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
     let listener = TcpListener::bind(format!("127.0.0.1:{}", callback_port)).context(format!(
         "Failed to bind to localhost:{}. Is another process using this port?",
         callback_port
@@ -155,11 +226,15 @@ pub async fn execute_login(api_endpoint: String) -> Result<()> {
     let code_challenge = generate_pkce_challenge(&code_verifier);
 
     // Make the first request to get the sign-in URL
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "redirect_uri": redirect_uri,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
+        "scope": scopes,
     });
+    if let Some(prompt) = prompt {
+        body["prompt"] = serde_json::json!(prompt);
+    }
     let (status, response_text) = http_client::http_auth::call_authenticated_http_raw(
         "POST",
         &token_url,
@@ -276,7 +351,16 @@ pub async fn execute_login(api_endpoint: String) -> Result<()> {
                 let body = "<html><body><h1>Login Successful!</h1><p>You can close this window and return to the CLI.</p></body></html>";
                 let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
                 let _ = stream.write_all(response.as_bytes());
-                let _ = tx.send(code.clone());
+                let _ = tx.send(Ok(code.clone()));
+                return;
+            }
+
+            // The IdP redirected back with an error (e.g. invalid_scope).
+            if let Some(error) = params.get("error") {
+                let body = "<html><body><h1>Sign-in failed</h1><p>Return to the CLI for details.</p></body></html>";
+                let response = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = tx.send(Err(error.clone()));
                 return;
             }
 
@@ -307,9 +391,14 @@ pub async fn execute_login(api_endpoint: String) -> Result<()> {
 
     // Step 4: Wait for callback
     println!("{}", "Waiting for authentication callback...".bright_blue());
-    let code = rx
+    let code = match rx
         .recv_timeout(std::time::Duration::from_secs(AUTH_TIMEOUT_SECS))
-        .context("Timeout waiting for authentication (5 minutes)")?;
+        .context("Timeout waiting for authentication (5 minutes)")?
+    {
+        Ok(code) => code,
+        Err(error) if error == "invalid_scope" => return Err(InvalidScope.into()),
+        Err(error) => return Err(anyhow!("Sign-in failed: {}", error)),
+    };
 
     println!("{}", "✓ Authorization code received".green());
 
@@ -369,6 +458,8 @@ pub async fn execute_login(api_endpoint: String) -> Result<()> {
         expires_at,
         api_endpoint: api_endpoint.clone(),
         region: Some(region),
+        method: Some(AuthMethod::Interactive),
+        ci_source: None,
     };
 
     store_tokens(&tokens)?;
@@ -382,27 +473,6 @@ pub async fn execute_login(api_endpoint: String) -> Result<()> {
         "{}",
         format!("API endpoint configured: {}", api_endpoint).dimmed()
     );
-
-    Ok(())
-}
-
-/// Store tokens to disk
-fn store_tokens(tokens: &StoredTokens) -> Result<()> {
-    let path = env_utils::config_path::get_token_path()?;
-    let json = serde_json::to_string_pretty(tokens)?;
-    std::fs::write(&path, &json).context("Failed to write tokens to file")?;
-
-    // Restrict file permissions to owner-only (0600) on Unix
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .context("Failed to set token file permissions")?;
-    }
-
-    // TODO: On Windows, consider restricting ACLs to the current user.
-    // The default inherited ACLs from the user profile directory are
-    // typically sufficient, but explicit restriction would be ideal.
 
     Ok(())
 }
@@ -421,19 +491,13 @@ fn store_local_tokens(api_endpoint: &str) -> Result<()> {
         expires_at: None,
         api_endpoint: api_endpoint.to_string(),
         region: None,
+        method: Some(AuthMethod::Interactive),
+        ci_source: None,
     };
     store_tokens(&tokens)?;
     println!("{}", "✓ API endpoint configured.".green());
     println!("{}", format!("API endpoint: {}", api_endpoint).dimmed());
     Ok(())
-}
-
-/// Load tokens from disk
-fn load_tokens() -> Result<StoredTokens> {
-    let path = env_utils::config_path::get_token_path()?;
-    let json = std::fs::read_to_string(&path).context("Failed to read tokens file")?;
-    let tokens: StoredTokens = serde_json::from_str(&json).context("Failed to parse tokens")?;
-    Ok(tokens)
 }
 
 /// Check if user is logged in (has non-expired tokens)
@@ -450,11 +514,10 @@ pub fn is_logged_in() -> bool {
     }
 }
 
-/// Get the current ID token (for use in API calls)
+/// Get the current bearer token (for use in API calls) without renewing it.
 pub fn get_id_token() -> Result<String> {
     let tokens = load_tokens()?;
 
-    // Check if the token has expired
     if let Some(expires_at) = tokens.expires_at {
         let now = chrono::Utc::now().timestamp();
         if now >= expires_at {
@@ -464,100 +527,54 @@ pub fn get_id_token() -> Result<String> {
         }
     }
 
-    Ok(tokens.id_token)
+    Ok(tokens.bearer_token().to_string())
 }
 
-/// Get the current ID token, attempting a refresh if the token has expired.
+/// Get the current bearer token, renewing it if it has expired (refresh token
+/// for interactive logins, a new OIDC exchange for CI logins).
 pub async fn get_id_token_or_refresh() -> Result<String> {
-    match get_id_token() {
-        Ok(token) => Ok(token),
-        Err(_) => {
-            // Attempt to refresh before giving up
-            attempt_token_refresh().await?;
-            get_id_token()
-        }
-    }
+    http_client::get_bearer_token().await
 }
 
-/// Attempt to refresh tokens using the stored refresh_token.
-async fn attempt_token_refresh() -> Result<()> {
-    let tokens = load_tokens()
-        .context("No stored tokens found. Please run `infraweave login` to authenticate.")?;
+/// Non-interactive login for CI jobs: obtain an OIDC token from the CI system
+/// and exchange it for an InfraWeave access token.
+pub async fn execute_ci_login(
+    api_endpoint: String,
+    oidc_token_file: Option<PathBuf>,
+    audience: String,
+    scope: Option<String>,
+) -> Result<()> {
+    let env = CiEnv::from_process();
+    let ci_source = ci_auth::resolve_ci_source(oidc_token_file.as_deref(), &audience, scope, &env)?;
 
-    let refresh_token = tokens.refresh_token.ok_or_else(|| {
-        anyhow!("No refresh token available. Please run `infraweave login` to re-authenticate.")
-    })?;
-
-    println!("{}", "Token expired, attempting refresh...".bright_blue());
-
-    let token_url = format!(
-        "{}/api/v1/auth/token",
-        tokens.api_endpoint.trim_end_matches('/')
+    println!(
+        "{}",
+        format!("Exchanging CI OIDC token from {}...", ci_source.describe()).bright_blue()
     );
+    let tokens = ci_auth::ci_login(&api_endpoint, &ci_source, &env).await?;
+    store_tokens(&tokens)?;
 
-    let body = serde_json::json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-    });
-
-    // Use the region stored at login time; fall back to get_auth_context if
-    // the token file predates the region field.
-    let region = match tokens.region {
-        Some(ref r) => r.clone(),
-        None => {
-            let (_has_credentials, r) = http_client::http_auth::get_auth_context()
-                .await
-                .context("Failed to get auth context for token refresh")?;
-            r
+    println!("{}", "✓ CI login successful! Token stored.".green());
+    if let Some(expires_at) = tokens.expires_at {
+        if let Some(when) = chrono::DateTime::from_timestamp(expires_at, 0) {
+            println!(
+                "{}",
+                format!(
+                    "Token expires at {} (renewed automatically on expiry)",
+                    when.to_rfc3339()
+                )
+                .dimmed()
+            );
         }
-    };
-
-    let (status, response_text) = http_client::http_auth::call_authenticated_http_raw(
-        "POST",
-        &token_url,
-        Some(body),
-        Some(&region),
-    )
-    .await
-    .context("Failed to call token refresh endpoint")?;
-
-    if !(200..300).contains(&status) {
-        return Err(anyhow!(
-            "Token refresh failed (status {}). Please run `infraweave login` to re-authenticate.",
-            status
-        ));
     }
-
-    let token_response: TokenResponse =
-        serde_json::from_str(&response_text).context("Failed to parse refresh response")?;
-
-    if !token_response.success {
-        return Err(anyhow!(
-            "Token refresh failed: {}. Please run `infraweave login` to re-authenticate.",
-            token_response.message.unwrap_or_default()
-        ));
-    }
-
-    let access_token = token_response
-        .access_token
-        .ok_or_else(|| anyhow!("No access token in refresh response"))?;
-    let id_token = token_response
-        .id_token
-        .ok_or_else(|| anyhow!("No ID token in refresh response"))?;
-
-    let expires_at = extract_jwt_expiration(&access_token).ok();
-
-    let new_tokens = StoredTokens {
-        access_token,
-        id_token,
-        refresh_token: token_response.refresh_token.or(Some(refresh_token.clone())),
-        expires_at,
-        api_endpoint: tokens.api_endpoint,
-        region: Some(region),
-    };
-
-    store_tokens(&new_tokens)?;
-    println!("{}", "✓ Token refreshed successfully.".green());
+    println!(
+        "{}",
+        format!("Token file: {}", get_token_path()?.display()).dimmed()
+    );
+    println!(
+        "{}",
+        format!("API endpoint configured: {}", api_endpoint).dimmed()
+    );
     Ok(())
 }
 
@@ -578,121 +595,69 @@ fn generate_pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// Extract expiration time from JWT token
-fn extract_jwt_expiration(token: &str) -> Result<i64> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-
-    // JWT format: header.payload.signature
-    let parts: Vec<&str> = token.split('.').collect();
-    if parts.len() != 3 {
-        return Err(anyhow!("Invalid JWT format"));
-    }
-
-    // Decode the payload (second part) - JWTs use URL-safe base64 without padding.
-    // NOTE: We intentionally skip signature verification here. This function is only
-    // used to read the `exp` claim for local expiry checks; the server validates the
-    // full token signature on every API call.
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .context("Failed to decode JWT payload")?;
-    let payload_str = String::from_utf8(payload_bytes).context("JWT payload is not valid UTF-8")?;
-    let payload: serde_json::Value =
-        serde_json::from_str(&payload_str).context("Failed to parse JWT payload JSON")?;
-
-    // Extract expiration time
-    payload
-        .get("exp")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| anyhow!("No exp field in JWT"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The example from RFC 7636 Appendix B.
     #[test]
-    fn pkce_challenge_matches_rfc_7636_example() {
+    fn default_login_scopes_are_single_space_separated() {
+        // Sent as the `scope` parameter: no newlines, tabs or empty entries.
+        assert!(DEFAULT_LOGIN_SCOPES
+            .split(' ')
+            .all(|s| !s.is_empty() && !s.contains(char::is_whitespace)));
+    }
+
+    #[test]
+    fn login_scopes_add_the_requested_scopes_to_the_default() {
+        assert_eq!(login_scopes(None), DEFAULT_LOGIN_SCOPES);
+        assert!(!DEFAULT_LOGIN_SCOPES.contains("iw/plan"));
         assert_eq!(
-            generate_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+            login_scopes(Some("iw/apply iw/destroy iw/module:publish")),
+            format!(
+                "{} iw/apply iw/destroy iw/module:publish",
+                DEFAULT_LOGIN_SCOPES
+            )
+        );
+        assert_eq!(
+            login_scopes(Some("iw/apply,iw/plan, iw/destroy")),
+            format!("{} iw/apply iw/plan iw/destroy", DEFAULT_LOGIN_SCOPES)
+        );
+        // Defaults and repeats are not added twice.
+        assert_eq!(
+            login_scopes(Some("openid iw/read iw/apply iw/apply")),
+            format!("{} iw/apply", DEFAULT_LOGIN_SCOPES)
         );
     }
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-    fn make_jwt(payload_json: &str) -> String {
-        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(payload_json);
-        let signature = URL_SAFE_NO_PAD.encode(b"fakesig");
-        format!("{}.{}.{}", header, payload, signature)
+    #[test]
+    fn login_scopes_send_scopes_as_given() {
+        // No prefix is added: a bare `apply` is not `iw/apply`.
+        assert_eq!(
+            login_scopes(Some("apply")),
+            format!("{} apply", DEFAULT_LOGIN_SCOPES)
+        );
     }
 
     #[test]
-    fn test_extract_jwt_expiration_valid() {
-        let token = make_jwt(r#"{"sub":"user","exp":1700000000}"#);
-        let exp = extract_jwt_expiration(&token).unwrap();
-        assert_eq!(exp, 1700000000);
+    fn scope_preview_lists_the_default_then_what_was_added() {
+        assert_eq!(
+            scope_preview(DEFAULT_LOGIN_SCOPES),
+            "read, graph, logs, changes, cost"
+        );
+        assert_eq!(
+            scope_preview(&login_scopes(Some("iw/apply,iw/destroy"))),
+            "read, graph, logs, changes, cost + apply, destroy"
+        );
     }
 
     #[test]
-    fn test_extract_jwt_expiration_missing_exp() {
-        let token = make_jwt(r#"{"sub":"user"}"#);
-        let result = extract_jwt_expiration(&token);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("No exp field"));
-    }
-
-    #[test]
-    fn test_extract_jwt_expiration_invalid_format() {
-        assert!(extract_jwt_expiration("not.a.valid-base64!").is_err());
-        assert!(extract_jwt_expiration("onlytwoparts.here").is_err());
-        assert!(extract_jwt_expiration("").is_err());
-    }
-
-    #[test]
-    fn test_store_and_load_tokens_round_trip() {
-        // Use a temp dir to avoid touching the real config
-        let dir = std::env::temp_dir().join(format!("infraweave_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let token_file = dir.join("tokens.json");
-
-        let tokens = StoredTokens {
-            access_token: "acc".into(),
-            id_token: "idt".into(),
-            refresh_token: Some("ref".into()),
-            expires_at: Some(9999999999),
-            api_endpoint: "http://localhost:9090".into(),
-            region: Some("us-west-2".into()),
-        };
-
-        // Write directly to the temp path
-        let json = serde_json::to_string_pretty(&tokens).unwrap();
-        std::fs::write(&token_file, &json).unwrap();
-
-        // Read back and verify
-        let read_json = std::fs::read_to_string(&token_file).unwrap();
-        let loaded: StoredTokens = serde_json::from_str(&read_json).unwrap();
-        assert_eq!(loaded.access_token, "acc");
-        assert_eq!(loaded.id_token, "idt");
-        assert_eq!(loaded.refresh_token.as_deref(), Some("ref"));
-        assert_eq!(loaded.expires_at, Some(9999999999));
-        assert_eq!(loaded.api_endpoint, "http://localhost:9090");
-        assert_eq!(loaded.region.as_deref(), Some("us-west-2"));
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_stored_tokens_missing_optional_fields() {
-        let json = r#"{
-            "access_token": "a",
-            "id_token": "i",
-            "api_endpoint": "http://localhost"
-        }"#;
-        let tokens: StoredTokens = serde_json::from_str(json).unwrap();
-        assert!(tokens.refresh_token.is_none());
-        assert!(tokens.expires_at.is_none());
-        assert!(tokens.region.is_none());
+    fn test_pkce_challenge_matches_rfc7636_example() {
+        // RFC 7636 Appendix B
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            generate_pkce_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        assert_eq!(generate_pkce_verifier().len(), 43);
     }
 }

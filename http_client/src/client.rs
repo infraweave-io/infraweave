@@ -3,8 +3,12 @@ use env_defs::{ApiInfraPayloadWithVariables, DeploymentResp, ModuleResp, Provide
 use log::info;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+use crate::api_error::ApiError;
+use crate::ci_auth::{self, CiEnv};
+use crate::tokens::{extract_jwt_expiration, load_tokens, store_tokens, AuthMethod, StoredTokens};
 
 /// Sentinel token value used for unauthenticated local mode.
 pub const LOCAL_TOKEN: &str = "local";
@@ -38,6 +42,17 @@ fn log_trace_id(response: &reqwest::Response, method: &str, url: &str) {
     let _ = append_request_log(&line);
 }
 
+/// Turn a non-2xx response into an [`ApiError`]; pass 2xx responses through.
+/// This is the one place API failures become user-facing messages.
+async fn error_for_status(response: reqwest::Response) -> Result<reqwest::Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = response.text().await.unwrap_or_default();
+    Err(ApiError::new(status.as_u16(), body).into())
+}
+
 fn append_request_log(line: &str) -> Result<()> {
     use std::io::Write;
     let path = env_utils::config_path::get_config_dir()?.join("request-log");
@@ -60,14 +75,42 @@ fn append_request_log(line: &str) -> Result<()> {
     Ok(())
 }
 
+/// Env var holding the shared secret sent as `x-infraweave-ci`, which lets CI
+/// runners outside the WAF IP allowlist (e.g. GitHub-hosted) reach the API.
+pub const CI_HEADER_ENV: &str = "INFRAWEAVE_CI_HEADER";
+const CI_HEADER_NAME: &str = "x-infraweave-ci";
+
+/// Default headers for InfraWeave API requests: `x-infraweave-ci` when `value`
+/// is a non-empty, valid header value.
+fn api_default_headers(value: Option<&str>) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(value) = value.filter(|v| !v.is_empty()) {
+        match reqwest::header::HeaderValue::from_str(value) {
+            Ok(mut value) => {
+                value.set_sensitive(true);
+                headers.insert(CI_HEADER_NAME, value);
+            }
+            Err(_) => log::warn!(
+                "{} is not a valid header value; not sending it",
+                CI_HEADER_ENV
+            ),
+        }
+    }
+    headers
+}
+
 /// Returns a shared reqwest::Client with sensible timeouts.
 /// The client is created once and reused for all requests,
 /// avoiding the cost of a new TLS connection pool per request.
-fn shared_client() -> &'static reqwest::Client {
+/// Only for InfraWeave API requests: it sends `x-infraweave-ci` when set.
+pub(crate) fn shared_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(env_utils::http_user_agent())
+            .default_headers(api_default_headers(
+                std::env::var(CI_HEADER_ENV).ok().as_deref(),
+            ))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
@@ -104,19 +147,6 @@ fn get_api_endpoint() -> Result<String> {
         .ok_or_else(|| anyhow!("No API endpoint in config. Run 'infraweave login' to configure."))
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct StoredTokens {
-    access_token: String,
-    id_token: String,
-    #[serde(default)]
-    refresh_token: Option<String>,
-    #[serde(default)]
-    expires_at: Option<i64>,
-    api_endpoint: String,
-    #[serde(default)]
-    region: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct RefreshResponse {
     access_token: Option<String>,
@@ -125,37 +155,6 @@ struct RefreshResponse {
     #[serde(default)]
     success: bool,
     message: Option<String>,
-}
-
-fn load_tokens() -> Result<StoredTokens> {
-    let path = env_utils::config_path::get_token_path()?;
-
-    if !path.exists() {
-        return Err(anyhow!(
-            "Tokens file not found at {}. Please run 'infraweave login' first.",
-            path.display()
-        ));
-    }
-
-    let json = std::fs::read_to_string(&path)
-        .context("Failed to read tokens file. Please run 'infraweave login' to re-authenticate.")?;
-    serde_json::from_str(&json)
-        .context("Failed to parse tokens file. Please run 'infraweave login' to re-authenticate.")
-}
-
-fn store_tokens(tokens: &StoredTokens) -> Result<()> {
-    let path = env_utils::config_path::get_token_path()?;
-    let json = serde_json::to_string_pretty(tokens)?;
-    std::fs::write(&path, &json).context("Failed to write tokens to file")?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .context("Failed to set token file permissions")?;
-    }
-
-    Ok(())
 }
 
 /// POST refresh_token to /api/v1/auth/token to obtain fresh tokens, persist, return them.
@@ -229,6 +228,8 @@ async fn try_refresh_tokens() -> Result<StoredTokens> {
         expires_at,
         api_endpoint: tokens.api_endpoint,
         region: Some(region),
+        method: Some(AuthMethod::Interactive),
+        ci_source: None,
     };
 
     store_tokens(&new_tokens)?;
@@ -236,50 +237,124 @@ async fn try_refresh_tokens() -> Result<StoredTokens> {
     Ok(new_tokens)
 }
 
-fn extract_jwt_expiration(token: &str) -> Result<i64> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-
-    let parts: Vec<&str> = token.split('.').collect();
-    if parts.len() != 3 {
-        return Err(anyhow!("Invalid JWT format"));
-    }
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .context("Failed to decode JWT payload")?;
-    let payload: Value = serde_json::from_str(
-        &String::from_utf8(payload_bytes).context("JWT payload is not valid UTF-8")?,
-    )
-    .context("Failed to parse JWT payload JSON")?;
-    payload
-        .get("exp")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| anyhow!("No exp field in JWT"))
+/// Re-run the recorded CI token source and exchange again, then persist.
+async fn reexchange_ci_tokens(tokens: &StoredTokens) -> Result<StoredTokens> {
+    let ci_source = tokens.ci_source.as_ref().ok_or_else(|| {
+        anyhow!("No CI token source recorded. Please run 'infraweave login --ci' again.")
+    })?;
+    eprintln!(
+        "CI access token expired; exchanging a new OIDC token from {}",
+        ci_source.describe()
+    );
+    let new_tokens =
+        ci_auth::ci_login(&tokens.api_endpoint, ci_source, &CiEnv::from_process()).await?;
+    store_tokens(&new_tokens)?;
+    Ok(new_tokens)
 }
 
-/// Get the stored JWT id_token, refreshing automatically if it has expired.
-async fn get_id_token() -> Result<String> {
+/// In-memory CI token for jobs that never ran `infraweave login --ci`
+/// (see [`auto_ci_bearer_token`]).
+static AUTO_CI_TOKENS: Mutex<Option<StoredTokens>> = Mutex::new(None);
+
+/// Without a tokens file, a CI job that sets `INFRAWEAVE_API_ENDPOINT` and has
+/// an OIDC token available (`INFRAWEAVE_OIDC_TOKEN` or GitHub Actions OIDC)
+/// is logged in automatically. The token is kept in memory only, so nothing
+/// is left behind on shared runners.
+async fn auto_ci_bearer_token() -> Result<Option<String>> {
+    let Ok(api_endpoint) = std::env::var("INFRAWEAVE_API_ENDPOINT") else {
+        return Ok(None);
+    };
+    let env = CiEnv::from_process();
+    let Some(ci_source) = ci_auth::auto_ci_source(&env) else {
+        return Ok(None);
+    };
+
+    let now = chrono::Utc::now().timestamp();
+    if let Some(cached) = AUTO_CI_TOKENS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        if cached.api_endpoint == api_endpoint && !ci_auth::ci_token_needs_renewal(cached, now) {
+            return Ok(Some(cached.access_token.clone()));
+        }
+    }
+
+    log::info!(
+        "No tokens file; logging in automatically via CI token exchange ({})",
+        ci_source.describe()
+    );
+    let tokens = ci_auth::ci_login(&api_endpoint, &ci_source, &env)
+        .await
+        .map_err(|e| anyhow!("Automatic CI login failed: {:#}", e))?;
+    let bearer = tokens.access_token.clone();
+    *AUTO_CI_TOKENS.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokens);
+    Ok(Some(bearer))
+}
+
+/// The bearer token for API calls and the token to read identity claims
+/// (email, name) from, renewing them if they have expired: interactive logins
+/// use the refresh token, CI logins re-exchange a fresh OIDC token.
+///
+/// The two differ only for interactive logins whose access token carries
+/// `iw/` scopes: the access token is the bearer, but display and
+/// "initiated by" identity still come from the ID token.
+async fn current_tokens() -> Result<(String, String)> {
+    let path = env_utils::config_path::get_token_path()?;
+    if !path.exists() {
+        if let Some(token) = auto_ci_bearer_token().await? {
+            return Ok((token.clone(), token));
+        }
+    }
     let tokens = load_tokens()?;
 
     if tokens.id_token == LOCAL_TOKEN {
-        return Ok(tokens.id_token);
+        return Ok((tokens.id_token.clone(), tokens.id_token));
     }
 
-    if check_token_expiry(&tokens.id_token).is_ok() {
-        return Ok(tokens.id_token);
+    match tokens.auth_method() {
+        AuthMethod::Ci => {
+            let tokens = if ci_auth::ci_token_needs_renewal(&tokens, chrono::Utc::now().timestamp())
+            {
+                reexchange_ci_tokens(&tokens).await.map_err(|e| {
+                    anyhow!(
+                        "CI access token has expired and re-exchange failed: {:#}",
+                        e
+                    )
+                })?
+            } else {
+                tokens
+            };
+            Ok((tokens.access_token.clone(), tokens.access_token))
+        }
+        AuthMethod::Interactive => {
+            let tokens = if check_token_expiry(tokens.bearer_token()).is_ok() {
+                tokens
+            } else {
+                // Expired: refresh, then use the freshly issued tokens.
+                try_refresh_tokens().await.map_err(|e| {
+                    anyhow!(
+                        "Authentication token has expired and refresh failed: {:#}",
+                        e
+                    )
+                })?
+            };
+            Ok((tokens.bearer_token().to_string(), tokens.id_token))
+        }
     }
-
-    // Expired — try refresh, then return the freshly issued id_token.
-    let refreshed = try_refresh_tokens()
-        .await
-        .map_err(|e| anyhow!("Authentication token has expired and refresh failed: {}", e))?;
-    Ok(refreshed.id_token)
 }
 
-/// Extract user identity (email or sub) from the stored JWT token.
+/// Get the bearer token for API calls, renewing it if it has expired.
+/// See [`StoredTokens::bearer_token`] for which token is sent.
+pub async fn get_bearer_token() -> Result<String> {
+    Ok(current_tokens().await?.0)
+}
+
+/// Extract user identity (email or sub) from the stored ID token.
 pub async fn get_token_identity() -> Result<String> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-    let token = get_id_token().await?;
+    let (_, token) = current_tokens().await?;
     if token == LOCAL_TOKEN {
         return Ok(LOCAL_TOKEN.into());
     }
@@ -340,7 +415,7 @@ fn check_token_expiry(token: &str) -> Result<()> {
 }
 
 /// Make an authenticated HTTP GET request using JWT token
-async fn http_get(path: &str) -> Result<Value> {
+pub(crate) async fn http_get(path: &str) -> Result<Value> {
     http_get_with_next_token(path, &[])
         .await
         .map(|(body, _)| body)
@@ -407,7 +482,7 @@ async fn http_get_with_next_token(
     query: &[(&str, &str)],
 ) -> Result<(Value, Option<String>)> {
     let endpoint = get_api_endpoint()?;
-    let token = get_id_token().await?;
+    let token = get_bearer_token().await?;
     let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
 
     let client = shared_client();
@@ -426,24 +501,7 @@ async fn http_get_with_next_token(
 
     log_trace_id(&response, "GET", &url);
 
-    let status = response.status();
-    if !status.is_success() {
-        let error_body = response.text().await.unwrap_or_default();
-
-        // Provide helpful message for 401 Unauthorized
-        if status == 401 {
-            return Err(anyhow!(
-                "Authentication failed (401 Unauthorized). Your token may have expired. Please run 'infraweave login' to re-authenticate.\nServer response: {}",
-                error_body
-            ));
-        }
-
-        return Err(anyhow!(
-            "API request failed with status {}: {}",
-            status,
-            error_body
-        ));
-    }
+    let response = error_for_status(response).await?;
 
     let next_token = response
         .headers()
@@ -464,7 +522,7 @@ async fn http_get_with_next_token(
 /// file directly rather than wrapping it in JSON.
 async fn http_get_bytes(path: &str) -> Result<Vec<u8>> {
     let endpoint = get_api_endpoint()?;
-    let token = get_id_token().await?;
+    let token = get_bearer_token().await?;
     let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
 
     let client = shared_client();
@@ -479,23 +537,7 @@ async fn http_get_bytes(path: &str) -> Result<Vec<u8>> {
 
     log_trace_id(&response, "GET", &url);
 
-    let status = response.status();
-    if !status.is_success() {
-        let error_body = response.text().await.unwrap_or_default();
-
-        if status == 401 {
-            return Err(anyhow!(
-                "Authentication failed (401 Unauthorized). Your token may have expired. Please run 'infraweave login' to re-authenticate.\nServer response: {}",
-                error_body
-            ));
-        }
-
-        return Err(anyhow!(
-            "API request failed with status {}: {}",
-            status,
-            error_body
-        ));
-    }
+    let response = error_for_status(response).await?;
 
     response
         .bytes()
@@ -512,7 +554,7 @@ pub fn is_not_found_error(err: &anyhow::Error) -> bool {
 /// Make an authenticated HTTP POST request using JWT token
 pub async fn http_post(path: &str, body: &Value) -> Result<Value> {
     let endpoint = get_api_endpoint()?;
-    let token = get_id_token().await?;
+    let token = get_bearer_token().await?;
     let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
 
     log::debug!("HTTP POST {}", url);
@@ -531,24 +573,7 @@ pub async fn http_post(path: &str, body: &Value) -> Result<Value> {
 
     log_trace_id(&response, "POST", &url);
 
-    let status = response.status();
-    if !status.is_success() {
-        let error_body = response.text().await.unwrap_or_default();
-
-        // Provide helpful message for 401 Unauthorized
-        if status == 401 {
-            return Err(anyhow!(
-                "Authentication failed (401 Unauthorized). Your token may have expired. Please run 'infraweave login' to re-authenticate.\nServer response: {}",
-                error_body
-            ));
-        }
-
-        return Err(anyhow!(
-            "API request failed with status {}: {}",
-            status,
-            error_body
-        ));
-    }
+    let response = error_for_status(response).await?;
 
     response
         .json()
@@ -908,7 +933,7 @@ pub async fn http_deprecate_module(
     message: Option<String>,
 ) -> Result<Value> {
     let endpoint = get_api_endpoint()?;
-    let token = get_id_token().await?;
+    let token = get_bearer_token().await?;
     let url = format!(
         "{}/api/v1/module/{}/{}/{}/deprecate",
         endpoint.trim_end_matches('/'),
@@ -934,15 +959,7 @@ pub async fn http_deprecate_module(
 
     log_trace_id(&response, "PUT", &url);
 
-    let status = response.status();
-    if !status.is_success() {
-        let error_body = response.text().await.unwrap_or_default();
-        return Err(anyhow!(
-            "API request failed with status {}: {}",
-            status,
-            error_body
-        ));
-    }
+    let response = error_for_status(response).await?;
 
     response
         .json()
@@ -987,7 +1004,7 @@ pub async fn http_deprecate_stack(
     message: Option<String>,
 ) -> Result<Value> {
     let endpoint = get_api_endpoint()?;
-    let token = get_id_token().await?;
+    let token = get_bearer_token().await?;
     let url = format!(
         "{}/api/v1/stack/{}/{}/{}/deprecate",
         endpoint.trim_end_matches('/'),
@@ -1013,15 +1030,7 @@ pub async fn http_deprecate_stack(
 
     log_trace_id(&response, "PUT", &url);
 
-    let status = response.status();
-    if !status.is_success() {
-        let error_body = response.text().await.unwrap_or_default();
-        return Err(anyhow!(
-            "API request failed with status {}: {}",
-            status,
-            error_body
-        ));
-    }
+    let response = error_for_status(response).await?;
 
     response
         .json()
@@ -1470,5 +1479,20 @@ mod tests {
     #[test]
     fn parse_log_page_rejects_an_unknown_shape() {
         assert!(parse_log_page(&json!({ "unexpected": true })).is_err());
+    }
+
+    #[test]
+    fn api_default_headers_adds_ci_header_when_set() {
+        let headers = api_default_headers(Some("s3cret_value-123"));
+        let value = headers.get(CI_HEADER_NAME).expect("header set");
+        assert_eq!(value, "s3cret_value-123");
+        assert!(value.is_sensitive());
+    }
+
+    #[test]
+    fn api_default_headers_empty_when_unset_empty_or_invalid() {
+        assert!(api_default_headers(None).is_empty());
+        assert!(api_default_headers(Some("")).is_empty());
+        assert!(api_default_headers(Some("bad\nvalue")).is_empty());
     }
 }

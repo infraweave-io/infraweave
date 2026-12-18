@@ -272,12 +272,39 @@ enum Commands {
     },
     /// Launch interactive TUI for exploring modules and deployments
     Ui,
-    /// Authenticate with InfraWeave API using AWS IAM credentials
+    /// Authenticate with InfraWeave API using AWS IAM credentials, or with a CI OIDC token (--ci)
     Login {
         /// API endpoint URL (e.g., https://api.example.com/v1) or use INFRAWEAVE_API_ENDPOINT env var
         #[arg(short, long)]
         api_endpoint: Option<String>,
+        /// Log in from a CI job without a browser or AWS credentials: exchange the
+        /// CI system's OIDC token (from --oidc-token-file, INFRAWEAVE_OIDC_TOKEN, or
+        /// GitHub Actions) for an InfraWeave access token. The token is renewed
+        /// automatically when it expires.
+        #[arg(long)]
+        ci: bool,
+        /// File containing the CI OIDC token (re-read on renewal)
+        #[arg(long, value_name = "PATH", requires = "ci")]
+        oidc_token_file: Option<std::path::PathBuf>,
+        /// Audience to request when fetching the OIDC token from GitHub Actions
+        #[arg(
+            long,
+            value_name = "AUD",
+            requires = "ci",
+            default_value = http_client::ci_auth::DEFAULT_CI_AUDIENCE
+        )]
+        audience: String,
+        /// Space- or comma-separated scopes to request on top of the default
+        /// (read and the sensitive reads), sent as given, e.g.
+        /// "iw/apply,iw/destroy" or "iw/module:publish". This always signs in
+        /// again; deployment scopes work for 60 minutes after that sign-in.
+        /// With --ci: the exact scopes to request (default: whatever the
+        /// exchange policy grants).
+        #[arg(long, value_name = "SCOPES")]
+        scope: Option<String>,
     },
+    /// Show your identity and the scopes you can use in each project
+    Access,
     /// Start MCP (Model Context Protocol) server for AI tool integration
     #[command(
         about = "MCP server commands for AI tools like Claude Desktop, VSCode Copilot, etc."
@@ -1211,7 +1238,13 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Login { api_endpoint } => {
+        Commands::Login {
+            api_endpoint,
+            ci,
+            oidc_token_file,
+            audience,
+            scope,
+        } => {
             // Get endpoint from argument, environment variable, or previously saved config
             let endpoint =
                 match api_endpoint.or_else(|| std::env::var("INFRAWEAVE_API_ENDPOINT").ok()) {
@@ -1237,10 +1270,18 @@ async fn main() {
                     std::process::exit(1);
                 });
 
-            if let Err(e) = commands::auth::execute_login(endpoint).await {
-                eprintln!("Login failed: {}", e);
+            let result = if ci {
+                commands::auth::execute_ci_login(endpoint, oidc_token_file, audience, scope).await
+            } else {
+                commands::auth::execute_login(endpoint, scope).await
+            };
+            if let Err(e) = result {
+                eprintln!("Login failed: {:#}", e);
                 std::process::exit(1);
             }
+        }
+        Commands::Access => {
+            commands::access::handle_show(json).await;
         }
         Commands::Mcp { command } => {
             match command {
