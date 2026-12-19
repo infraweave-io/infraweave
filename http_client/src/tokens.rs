@@ -2,6 +2,7 @@
 //! login commands and the HTTP client.
 
 use crate::ci_auth::CiSource;
+use crate::oidc::PublicClient;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -37,6 +38,11 @@ pub struct StoredTokens {
     /// Where the CI OIDC token came from, so it can be fetched again on expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_source: Option<CiSource>,
+    /// The IdP client an interactive login signed in with directly; refreshes
+    /// go to its token endpoint. Missing for logins through the IAM-protected
+    /// token bridge, which refresh through the bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_client: Option<PublicClient>,
 }
 
 impl StoredTokens {
@@ -85,9 +91,20 @@ pub fn store_tokens(tokens: &StoredTokens) -> Result<()> {
 }
 
 pub fn store_tokens_at(path: &Path, tokens: &StoredTokens) -> Result<()> {
-    use std::io::Write;
+    write_owner_only(path, &serde_json::to_string_pretty(tokens)?)
+}
 
-    let json = serde_json::to_string_pretty(tokens)?;
+/// Drop the stored tokens but keep the API endpoint, so the CLI stays in HTTP
+/// mode (and asks for a login) instead of falling back to direct cloud access.
+pub fn clear_tokens_at(path: &Path, api_endpoint: &str) -> Result<()> {
+    write_owner_only(
+        path,
+        &serde_json::to_string_pretty(&serde_json::json!({ "api_endpoint": api_endpoint }))?,
+    )
+}
+
+fn write_owner_only(path: &Path, json: &str) -> Result<()> {
+    use std::io::Write;
 
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -213,6 +230,7 @@ pub(crate) mod tests {
                 },
                 scope: Some("publish".into()),
             }),
+            oidc_client: None,
         };
         let json = serde_json::to_value(&tokens).unwrap();
         assert_eq!(json["method"], "ci");
@@ -239,6 +257,7 @@ pub(crate) mod tests {
             region: Some("us-west-2".into()),
             method: Some(AuthMethod::Interactive),
             ci_source: None,
+            oidc_client: None,
         };
         store_tokens_at(&path, &tokens).unwrap();
         // Overwrite to exercise the truncate path.
@@ -268,6 +287,7 @@ pub(crate) mod tests {
             region: None,
             method: Some(AuthMethod::Interactive),
             ci_source: None,
+            oidc_client: None,
         }
     }
 

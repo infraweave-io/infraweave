@@ -11,6 +11,8 @@ static OIDC_CONFIG: OnceLock<OidcConfig> = OnceLock::new();
 struct OidcDiscovery {
     authorization_endpoint: String,
     token_endpoint: String,
+    #[serde(default)]
+    revocation_endpoint: Option<String>,
 }
 
 /// Resolved OIDC configuration for the token bridge
@@ -18,6 +20,8 @@ struct OidcDiscovery {
 struct OidcConfig {
     authorization_endpoint: String,
     token_endpoint: String,
+    /// RFC 7009 revocation endpoint, when discovery advertises one.
+    revocation_endpoint: Option<String>,
     client_id: String,
     client_secret: Option<String>,
     scopes: String,
@@ -66,13 +70,13 @@ async fn get_oidc_config() -> Result<&'static OidcConfig> {
         .collect();
 
     // Try explicit endpoints first, then OIDC discovery
-    let (authorization_endpoint, token_endpoint) = match (
+    let (authorization_endpoint, token_endpoint, revocation_endpoint) = match (
         std::env::var("OIDC_AUTHORIZATION_ENDPOINT").ok(),
         std::env::var("OIDC_TOKEN_ENDPOINT").ok(),
     ) {
         (Some(auth), Some(token)) => {
             log::info!("Using explicit OIDC endpoints");
-            (auth, token)
+            (auth, token, None)
         }
         _ => {
             let issuer_url = std::env::var("OIDC_ISSUER_URL").map_err(|_| {
@@ -89,6 +93,7 @@ async fn get_oidc_config() -> Result<&'static OidcConfig> {
     let config = OidcConfig {
         authorization_endpoint,
         token_endpoint,
+        revocation_endpoint,
         client_id,
         client_secret,
         scopes,
@@ -104,6 +109,31 @@ async fn get_oidc_config() -> Result<&'static OidcConfig> {
     Ok(OIDC_CONFIG.get_or_init(|| config))
 }
 
+/// What a native client (the CLI) needs to sign in at the identity provider
+/// directly, without the IAM-protected token bridge: the client id and the
+/// IdP's endpoints. All of it is public; the frontend ships the same values.
+///
+/// `None` when no OIDC provider is configured, or when the client has a
+/// secret: a confidential client can only be used through the bridge.
+pub async fn public_client_info() -> Option<Value> {
+    public_client_json(get_oidc_config().await.ok()?)
+}
+
+fn public_client_json(config: &OidcConfig) -> Option<Value> {
+    if config.client_secret.is_some() {
+        return None;
+    }
+    let mut info = json!({
+        "client_id": config.client_id,
+        "authorization_endpoint": config.authorization_endpoint,
+        "token_endpoint": config.token_endpoint,
+    });
+    if let Some(revocation_endpoint) = &config.revocation_endpoint {
+        info["revocation_endpoint"] = json!(revocation_endpoint);
+    }
+    Some(info)
+}
+
 /// The token endpoint of the configured OIDC provider (`OIDC_TOKEN_ENDPOINT`,
 /// or discovered from `OIDC_ISSUER_URL`). Shares the cached configuration
 /// with the token bridge instead of re-running discovery.
@@ -111,9 +141,9 @@ pub(crate) async fn oidc_token_endpoint() -> Result<String> {
     Ok(get_oidc_config().await?.token_endpoint.clone())
 }
 
-/// Discover OIDC authorization and token endpoints from the issuer's
-/// `.well-known/openid-configuration` document.
-async fn discover_oidc_endpoints(issuer_url: &str) -> Result<(String, String)> {
+/// Discover the OIDC authorization, token and (optional) revocation endpoints
+/// from the issuer's `.well-known/openid-configuration` document.
+async fn discover_oidc_endpoints(issuer_url: &str) -> Result<(String, String, Option<String>)> {
     let discovery_url = format!(
         "{}/.well-known/openid-configuration",
         issuer_url.trim_end_matches('/')
@@ -121,7 +151,11 @@ async fn discover_oidc_endpoints(issuer_url: &str) -> Result<(String, String)> {
 
     log::info!("Discovering OIDC endpoints from {}", discovery_url);
 
-    let client = reqwest::Client::new();
+    // Bounded: the unauthenticated /api/v1/meta waits on this, and a failed
+    // discovery is not cached, so a hanging IdP would hang every call.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
     let response = client.get(&discovery_url).send().await.map_err(|e| {
         anyhow!(
             "Failed to fetch OIDC discovery document from {}: {}",
@@ -149,7 +183,11 @@ async fn discover_oidc_endpoints(issuer_url: &str) -> Result<(String, String)> {
         discovery.token_endpoint,
     );
 
-    Ok((discovery.authorization_endpoint, discovery.token_endpoint))
+    Ok((
+        discovery.authorization_endpoint,
+        discovery.token_endpoint,
+        discovery.revocation_endpoint,
+    ))
 }
 
 /// Generate an OIDC sign-in URL for the configured identity provider.
@@ -582,6 +620,34 @@ pub(crate) mod tests {
             assert!(valid_scope_list(bad).is_err(), "{:?}", bad);
         }
         assert!(valid_scope_list(&"a".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn public_client_info_is_withheld_for_confidential_clients() {
+        let mut config = OidcConfig {
+            authorization_endpoint: "https://idp.example/oauth2/authorize".into(),
+            token_endpoint: "https://idp.example/oauth2/token".into(),
+            revocation_endpoint: None,
+            client_id: "abc123".into(),
+            client_secret: None,
+            scopes: "openid".into(),
+            allowed_redirect_uris: vec![],
+        };
+        assert_eq!(
+            public_client_json(&config),
+            Some(json!({
+                "client_id": "abc123",
+                "authorization_endpoint": "https://idp.example/oauth2/authorize",
+                "token_endpoint": "https://idp.example/oauth2/token",
+            }))
+        );
+        config.revocation_endpoint = Some("https://idp.example/oauth2/revoke".into());
+        assert_eq!(
+            public_client_json(&config).unwrap()["revocation_endpoint"],
+            "https://idp.example/oauth2/revoke"
+        );
+        config.client_secret = Some("s3cret".into());
+        assert_eq!(public_client_json(&config), None);
     }
 
     #[test]

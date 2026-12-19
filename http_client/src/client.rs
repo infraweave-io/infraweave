@@ -157,12 +157,48 @@ struct RefreshResponse {
     message: Option<String>,
 }
 
-/// POST refresh_token to /api/v1/auth/token to obtain fresh tokens, persist, return them.
+/// Refresh the interactive login's tokens, persist and return them: at the
+/// IdP when the login signed in there directly, else through the API's
+/// /api/v1/auth/token bridge.
 async fn try_refresh_tokens() -> Result<StoredTokens> {
     let tokens = load_tokens()?;
     let refresh_token = tokens.refresh_token.clone().ok_or_else(|| {
         anyhow!("No refresh token available. Please run 'infraweave login' to re-authenticate.")
     })?;
+
+    if let Some(oidc_client) = tokens.oidc_client.clone() {
+        eprintln!("Access token expired; attempting refresh at the identity provider");
+        let resp = crate::oidc::token_request(
+            &oidc_client,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh_token),
+            ],
+        )
+        .await
+        .map_err(|e| {
+            anyhow!(
+                "Token refresh failed: {:#}. Please run 'infraweave login' to re-authenticate.",
+                e
+            )
+        })?;
+        let access_token = resp
+            .access_token
+            .ok_or_else(|| anyhow!("No access token in refresh response"))?;
+        let id_token = resp
+            .id_token
+            .ok_or_else(|| anyhow!("No ID token in refresh response"))?;
+        let new_tokens = StoredTokens {
+            expires_at: extract_jwt_expiration(&access_token).ok(),
+            access_token,
+            id_token,
+            refresh_token: resp.refresh_token.or(Some(refresh_token)),
+            ..tokens
+        };
+        store_tokens(&new_tokens)?;
+        eprintln!("Token refreshed successfully");
+        return Ok(new_tokens);
+    }
 
     eprintln!("Access token expired; attempting refresh via /api/v1/auth/token");
 
@@ -230,6 +266,7 @@ async fn try_refresh_tokens() -> Result<StoredTokens> {
         region: Some(region),
         method: Some(AuthMethod::Interactive),
         ci_source: None,
+        oidc_client: None,
     };
 
     store_tokens(&new_tokens)?;

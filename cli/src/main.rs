@@ -272,7 +272,7 @@ enum Commands {
     },
     /// Launch interactive TUI for exploring modules and deployments
     Ui,
-    /// Authenticate with InfraWeave API using AWS IAM credentials, or with a CI OIDC token (--ci)
+    /// Sign in to the InfraWeave API in the browser, or with a CI OIDC token (--ci)
     Login {
         /// API endpoint URL (e.g., https://api.example.com/v1) or use INFRAWEAVE_API_ENDPOINT env var
         #[arg(short, long)]
@@ -303,6 +303,8 @@ enum Commands {
         #[arg(long, value_name = "SCOPES")]
         scope: Option<String>,
     },
+    /// Sign out: revoke the refresh token and remove the stored tokens
+    Logout,
     /// Show your identity and the scopes you can use in each project
     Access,
     /// Start MCP (Model Context Protocol) server for AI tool integration
@@ -873,6 +875,7 @@ async fn main() {
     let skip_init = matches!(cli.command, Commands::GenerateDocs)
         || matches!(cli.command, Commands::Upgrade { .. })
         || matches!(cli.command, Commands::Login { .. })
+        || matches!(cli.command, Commands::Logout)
         || matches!(cli.command, Commands::Mcp { command: None })
         || matches!(
             cli.command,
@@ -1281,6 +1284,7 @@ async fn main() {
                     eprintln!("Error: API endpoint must be provided via --api-endpoint");
                     std::process::exit(1);
                 });
+            let endpoint = commands::auth::normalize_api_endpoint(&endpoint);
 
             let result = if ci {
                 commands::auth::execute_ci_login(endpoint, oidc_token_file, audience, scope).await
@@ -1289,6 +1293,12 @@ async fn main() {
             };
             if let Err(e) = result {
                 eprintln!("Login failed: {:#}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Logout => {
+            if let Err(e) = commands::auth::execute_logout().await {
+                eprintln!("Logout failed: {:#}", e);
                 std::process::exit(1);
             }
         }

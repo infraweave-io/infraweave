@@ -17,7 +17,7 @@
 //! | stack publish / deprecate                          | `iw/stack:publish` |
 //! | `POST /api/v1/provider/publish`                    | `iw/provider:publish` |
 //! | `POST /api/v1/policy/publish`                      | `iw/policy:publish` |
-//! | `/api/v1/auth/token`, `/api/v1/auth/exchange`, `/api/v1/meta`, Lambda invoke | nothing (not JWT routes) |
+//! | `/api/v1/auth/token`, `/api/v1/auth/exchange`, `/api/v1/meta` | nothing (not JWT routes) |
 //!
 //! `GET /api/v1/auth/access` is a `GET`, so it needs `iw/read`. API
 //! Gateway's `authorization_scopes` carry the same table.
@@ -80,7 +80,7 @@ pub(crate) const PROJECT_SCOPES: [&str; 9] = [
 /// Scopes a route accepts; holding any one of them is enough.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RouteScopes {
-    /// Not a JWT route (token bridge, region discovery, legacy invoke).
+    /// Not a JWT route (token bridge, token exchange, region discovery).
     Exempt,
     AnyOf(&'static [&'static str]),
     /// A route with no mapping. Denied to everyone the check applies to.
@@ -94,7 +94,6 @@ pub(crate) fn required_scopes(method: &Method, route: &str) -> RouteScopes {
         "/api/v1/auth/token" | "/api/v1/auth/exchange" | "/api/v1/meta" => {
             return RouteScopes::Exempt
         }
-        r if r.starts_with("/2015-03-31/functions/") => return RouteScopes::Exempt,
         _ => {}
     }
 
@@ -419,11 +418,6 @@ mod tests {
             (Method::POST, "/api/v1/auth/exchange", Exempt),
             (Method::POST, "/api/v1/auth/token", Exempt),
             (Method::GET, "/api/v1/meta", Exempt),
-            (
-                Method::POST,
-                "/2015-03-31/functions/{function_name}/invocations",
-                Exempt,
-            ),
             (Method::GET, "/api/v1/auth/access", AnyOf(&[SCOPE_READ])),
             (Method::POST, "/api/v1/something/new", Unmapped),
             (Method::DELETE, "/api/v1/modules", Unmapped),
