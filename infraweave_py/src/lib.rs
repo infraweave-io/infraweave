@@ -1,3 +1,4 @@
+mod backend;
 mod deployment;
 mod module;
 mod stack;

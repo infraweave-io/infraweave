@@ -3822,6 +3822,7 @@ dependencies = [
  "env_common",
  "env_defs",
  "env_utils",
+ "http_client",
  "log",
  "openssl",
  "pretty_assertions",

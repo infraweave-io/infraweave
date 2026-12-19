@@ -1,5 +1,4 @@
-use env_common::interface::{initialize_project_id_and_region, GenericCloudHandler};
-use env_defs::CloudProvider;
+use env_common::interface::initialize_project_id_and_region;
 use env_defs::ModuleResp;
 use pyo3::prelude::*;
 use pyo3::types::PyType;
@@ -164,17 +163,14 @@ impl Module {
     /// Internal async initializer that does the actual cloud lookup.
     ///
     /// - Initializes the project ID and region from environment.
-    /// - Creates a `GenericCloudHandler` to query the module version.
+    /// - Looks up the module version through `backend` (HTTP API when logged in).
     /// - Returns an error if the requested version is not found or on API errors.
     async fn async_initialize(name: &str, version: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
-        let handler = GenericCloudHandler::default().await;
         // Fetch the module version from the cloud provider
-        let module = match handler
-            .get_module_version(&name.to_lowercase(), track, version)
-            .await
-        {
+        let lookup = crate::backend::get_module_version(&name.to_lowercase(), track, version).await;
+        let module = match lookup {
             Ok(resp) => match resp {
                 Some(module) => module,
                 None => {
@@ -203,18 +199,14 @@ impl Module {
     /// Internal async method to fetch the latest version of a module.
     ///
     /// - Initializes the project ID and region from environment.
-    /// - Creates a `GenericCloudHandler` to query the latest module version.
+    /// - Looks up the latest module version through `backend` (HTTP API when logged in).
     /// - Returns an error if the module is not found or on API errors.
     async fn async_get_latest(name: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
-        let handler = GenericCloudHandler::default().await;
-
         // Fetch the latest module version from the cloud provider
-        let module = match handler
-            .get_latest_module_version(&name.to_lowercase(), track)
-            .await
-        {
+        let lookup = crate::backend::get_latest_module_version(&name.to_lowercase(), track).await;
+        let module = match lookup {
             Ok(resp) => match resp {
                 Some(module) => module,
                 None => {

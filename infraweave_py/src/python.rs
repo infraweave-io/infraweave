@@ -1,8 +1,7 @@
 use crate::deployment::{CommandResult, Deployment};
 pub use crate::module::Module;
 pub use crate::stack::Stack;
-use env_common::interface::{initialize_project_id_and_region, GenericCloudHandler};
-use env_defs::CloudProvider;
+use env_common::interface::initialize_project_id_and_region;
 use env_utils::setup_logging;
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict};
@@ -119,30 +118,33 @@ fn create_dynamic_wrapper(
     Ok(dynamic_class.unbind())
 }
 
-// async fn _get_available_modules() -> Vec<ModuleResp> {
-//     handler().get_all_latest_module("").await.unwrap_or(vec![])
-// }
-
-// async fn _get_available_stacks() -> Vec<ModuleResp> {
-//     handler().get_all_latest_stack("").await.unwrap_or(vec![])
-// }
-
-#[allow(dead_code)]
 async fn get_available_modules_stacks() -> (Vec<String>, Vec<String>) {
+    crate::backend::pin_project().await;
     initialize_project_id_and_region().await;
-    let handler = GenericCloudHandler::default().await;
     let (modules, stacks) = tokio::join!(
-        handler.get_all_latest_module(""),
-        handler.get_all_latest_stack("")
+        crate::backend::get_all_latest_modules(),
+        crate::backend::get_all_latest_stacks()
     );
 
     let unique_module_names: HashSet<_> = modules
-        .unwrap_or(vec![])
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "infraweave: could not list modules, none are importable: {:#}",
+                e
+            );
+            vec![]
+        })
         .into_iter()
         .map(|module| module.module_name)
         .collect();
     let unique_stack_names: HashSet<_> = stacks
-        .unwrap_or(vec![])
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "infraweave: could not list stacks, none are importable: {:#}",
+                e
+            );
+            vec![]
+        })
         .into_iter()
         .map(|stack| stack.module_name)
         .collect();
