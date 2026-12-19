@@ -37,9 +37,10 @@ warnings = "deny"
 anyhow = "1.0"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }
-azure_core = "0.30"
-azure_identity = "0.30"
-azure_storage_blob = "0.7"
+# The Azure defaults turn on reqwest's native-tls (OpenSSL), so list the rest.
+azure_core = { version = "0.30", default-features = false, features = ["reqwest", "reqwest_deflate", "reqwest_gzip"] }
+azure_identity = { version = "0.30", default-features = false }
+azure_storage_blob = { version = "0.7", default-features = false }
 base64 = "0.22"
 # aws-lc-rs instead of the default ring: one crypto provider in every binary.
 testcontainers = { version = "0.27.3", default-features = false, features = ["aws-lc-rs"] }
@@ -58,12 +59,14 @@ kube = { version = "5.2.0", default-features = false, features = ["client", "rus
 lambda_runtime = "0.13.0"
 log = "0.4"
 mockall = "0.13"
-openssl = { version = "0.10", features = ["vendored"] }
 pretty_assertions = "1.4.1"
 rand = "0.10"
 jsonschema = "0.29"
 regex = "1.11"
-reqwest = { version = "0.12", features = ["json"] }
+# rustls instead of the default native-tls (OpenSSL), trusting the system's root
+# certificates. "no-provider" keeps ring out: the process must install the
+# aws-lc-rs provider before it builds a client, or reqwest panics.
+reqwest = { version = "0.12", default-features = false, features = ["charset", "http2", "json", "rustls-tls-native-roots-no-provider", "system-proxy"] }
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

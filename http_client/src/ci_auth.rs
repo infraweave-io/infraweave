@@ -544,6 +544,9 @@ mod tests {
         status: u16,
         body: &'static str,
     ) -> (String, std::thread::JoinHandle<String>) {
+        // reqwest panics when it builds a client without a crypto provider.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

@@ -1,9 +1,10 @@
+use crate::support::api_client;
 use async_trait::async_trait;
 use infraweave_chat::agent::{self, AgentEvent, AgentRequest};
 use infraweave_chat::llm::{
     LlmClient, LlmContent, LlmMessage, LlmResponse, LlmUsage, Role, StopReason, ToolDef,
 };
-use infraweave_tools::{ApiClient, Tool, ToolContext, ToolDef as InfraToolDef};
+use infraweave_tools::{Tool, ToolContext, ToolDef as InfraToolDef};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -81,7 +82,7 @@ async fn executes_tools_in_one_turn_concurrently() {
             },
         ]),
     };
-    let ctx = ToolContext::new(ApiClient::new("http://127.0.0.1:1", "t").expect("client"));
+    let ctx = ToolContext::new(api_client("http://127.0.0.1:1"));
     let tools: Vec<Box<dyn Tool>> = vec![Box::new(SlowTool)];
     let (tx, mut rx) = mpsc::channel(64);
 
@@ -133,7 +134,7 @@ async fn returns_all_tool_results_in_a_single_user_message() {
             },
         ]),
     };
-    let ctx = ToolContext::new(ApiClient::new("http://127.0.0.1:1", "t").expect("client"));
+    let ctx = ToolContext::new(api_client("http://127.0.0.1:1"));
     let tools: Vec<Box<dyn Tool>> = vec![Box::new(SlowTool)];
     let (tx, mut rx) = mpsc::channel(64);
 

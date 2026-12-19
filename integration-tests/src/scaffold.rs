@@ -197,8 +197,16 @@ pub async fn start_emulators(test_id: &str) -> Emulators {
     }
 }
 
+/// Chooses the rustls crypto provider, as every binary does first in `main`.
+/// reqwest panics when it builds a client without one.
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Points this process (SDK clients, Terraform) at the given emulators.
 pub fn configure_env(endpoints: &Endpoints) {
+    install_crypto_provider();
+
     env::set_var("AWS_ENDPOINT_URL", &endpoints.aws_endpoint);
     env::set_var("AWS_ACCESS_KEY_ID", "test");
     env::set_var("AWS_SECRET_ACCESS_KEY", "test");
@@ -466,6 +474,7 @@ pub async fn bootstrap_buckets(context: &TestContext) {
 /// Returns the container (keep it alive for the duration of the test), the OTLP
 /// endpoint to point `OTEL_EXPORTER_OTLP_ENDPOINT` at, and the query base URL.
 pub async fn start_jaeger() -> (ContainerAsync<GenericImage>, String, String) {
+    install_crypto_provider();
     ensure_reaper().await;
     let (image_name, image_tag) = get_image_name(JAEGER_IMAGE, JAEGER_TAG);
     let jaeger = GenericImage::new(&image_name, &image_tag)

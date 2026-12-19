@@ -158,6 +158,10 @@ async fn get_available_modules_stacks() -> (Vec<String>, Vec<String>) {
 ///
 #[pymodule]
 fn infraweave(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Choose the crypto provider before anything sets up TLS, as every binary
+    // does. reqwest has no provider of its own and panics without one.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     setup_logging(false).unwrap();
     env_utils::set_http_user_agent_package("infraweave-py");
 

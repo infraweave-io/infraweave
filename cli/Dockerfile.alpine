@@ -3,7 +3,7 @@ ARG TARGETOS
 ARG TARGETARCH
 
 RUN apk --no-cache update && \
-    apk --no-cache add git ca-certificates libcrypto3 libssl3 jq
+    apk --no-cache add git ca-certificates jq
 
 WORKDIR /app
 
