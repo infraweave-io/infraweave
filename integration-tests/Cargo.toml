@@ -34,7 +34,7 @@ terraform_runner = { path = "../terraform_runner" }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
 reqwest = { workspace = true }
-tracing = "0.1"
+tracing = { workspace = true }
 http_client = { path = "../http_client" }
 internal-api-local = { path = "../internal-api-local" }
 kube = { workspace = true }

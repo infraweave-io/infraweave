@@ -22,7 +22,7 @@ num_cpus = "1.16"
 env_common = { path = "../env_common", features = ["otel"] }
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils", features = ["otel"] }
-tracing = "0.1"
+tracing = { workspace = true }
 
 [lib]
 name = "terraform_runner"

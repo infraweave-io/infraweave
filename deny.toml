@@ -42,7 +42,8 @@ targets = [
 # If true, metadata will be collected with `--all-features`. Note that this can't
 # be toggled off if true, if you want to conditionally enable `--all-features` it
 # is recommended to pass `--all-features` on the cmd line instead
-all-features = false
+# Optional features such as `swagger` are checked too.
+all-features = true
 # If true, metadata will be collected with `--no-default-features`. The same
 # caveat with `all-features` applies
 no-default-features = false
@@ -229,6 +230,17 @@ skip-tree = [
     #"ansi_term@0.11.0", # will be skipped along with _all_ of its direct and transitive dependencies
     #{ crate = "ansi_term@0.11.0", depth = 20 },
 ]
+
+# Crates used by several members get their version from [workspace.dependencies].
+# This only catches declarations that resolve to the same version. A member that
+# asks for a different version is reported by `multiple-versions` above.
+[bans.workspace-dependencies]
+# A crate declared by several members without `workspace = true`
+duplicates = "deny"
+# Our own path crates have no version to keep in step
+include-path-dependencies = false
+# A [workspace.dependencies] entry that no member uses
+unused = "deny"
 
 # This section is considered when running `cargo deny check sources`.
 # More documentation about the 'sources' section can be found here:

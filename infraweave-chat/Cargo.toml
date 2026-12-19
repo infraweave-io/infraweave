@@ -26,8 +26,8 @@ base64 = { workspace = true }
 
 # Bedrock backend (default)
 aws-config = { workspace = true, optional = true }
-aws-sdk-bedrockruntime = { version = "1.158.0", default-features = false, features = ["rt-tokio", "default-https-client"], optional = true }
-aws-smithy-types = { version = "1", optional = true }
+aws-sdk-bedrockruntime = { workspace = true, optional = true }
+aws-smithy-types = { workspace = true, optional = true }
 
 [[bin]]
 name = "infraweave-chat"
