@@ -67,14 +67,22 @@ azure-integration-tests:
 	TF_PLUGIN_CACHE_DIR=$(TF_PLUGIN_CACHE) \
 	cargo nextest run -p integration-tests -j $(JOBS) $(test) $(if $(test),--no-capture,)
 
-# Self-contained: starts a local backend (floci via testcontainers,
-# seeded with a provider + module) and runs pytest against the real compiled
-# infraweave Python module, building and testing entirely inside Docker.
-# Requires only Docker on the host (no host Python/maturin).
+# Python the SDK test runs on. The abi3 wheel supports 3.11 and newer.
+PY ?= 3.11
+PY_WHEELS := $(CURDIR)/target/py-wheels
+
+# Builds the infraweave wheel for this machine, then runs pytest with it against
+# a local backend (floci via testcontainers, seeded with a provider + module).
+# Requires Docker and uv (https://docs.astral.sh/uv/), which downloads Python.
+# maturin: the version wheels-maturin-action.yml uses.
+# For another Python: make python-sdk-integration-test PY=3.14
 python-sdk-integration-test:
-	@echo "Running Python SDK integration test (compiled module against local backend)..."
-	INFRAWEAVE_RUN_PY_SDK_TEST=1 \
-	cargo test -p integration-tests --test it -- python_sdk:: --nocapture --test-threads=1
+	@echo "Running Python SDK integration test (wheel against local backend, Python $(PY))..."
+	rm -rf $(PY_WHEELS)
+	uvx --python 3.11 maturin@1.11.5 build --locked --manifest-path infraweave_py/Cargo.toml --out $(PY_WHEELS)
+	INFRAWEAVE_PY_WHEEL_DIR=$(PY_WHEELS) \
+	INFRAWEAVE_PY_VERSION=$(PY) \
+	cargo test -p integration-tests --test it -- python_sdk:: --ignored --nocapture --test-threads=1
 
 # Self-contained: starts Jaeger via testcontainers, exports spans through the
 # real env_common::telemetry path, and asserts they arrive on the trace context

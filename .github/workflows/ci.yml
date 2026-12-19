@@ -93,3 +93,10 @@ jobs:
     uses: ./.github/workflows/wheels-maturin-action.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
+
+  python-sdk-test:
+    needs: [test, wheels]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/python-sdk-test.yml
