@@ -21,10 +21,9 @@ fern = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 rustls = { workspace = true }
-rustls-pemfile = "2.0"
 kube-leader-election = { workspace = true }
 axum = { workspace = true }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 openssl = { workspace = true }
 
 crd_templator = { path = "../crd-templator" }
@@ -33,4 +32,6 @@ env_utils = { path = "../utils" }
 env_defs = { path = "../defs" }
 
 [dev-dependencies]
+base64 = { workspace = true }
 pretty_assertions = { workspace = true }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
