@@ -8,22 +8,25 @@ Read the [docs here](https://infraweave-io.github.io/infraweave/infraweave.html)
 
 ## Integration testing against a local backend
 
-There's an integration test that builds the compiled module with maturin and
-runs it against a local backend (DynamoDB + MinIO via testcontainers, seeded
-with a sample provider and module, `aws_direct` mode). Everything runs in
-Docker, so the host only needs Docker — no Python or maturin. From the
-workspace root:
+There's an integration test that builds the wheel and runs it against a local
+backend (DynamoDB + S3 in a container, seeded with a sample provider and module,
+`aws_direct` mode). It needs Docker, Rust and [uv](https://docs.astral.sh/uv/),
+which downloads Python and pytest. From the workspace root:
 
 ```bash
 make python-sdk-integration-test
 ```
 
-The Rust harness ([../integration-tests/tests/python_sdk.rs](../integration-tests/tests/python_sdk.rs))
-starts and seeds the backend, then runs a toolchain image
-([Dockerfile.itest](Dockerfile.itest)) that builds the module and runs
-[tests/](tests/) via pytest. The test container reaches the backend over the
-Docker bridge IP, and cargo's registry/`target` dirs are cached in named
-volumes across runs.
+It runs on Python 3.11, the oldest supported version. To use another:
+
+```bash
+make python-sdk-integration-test PY=3.14
+```
+
+The Rust harness ([../integration-tests/tests/it/python_sdk.rs](../integration-tests/tests/it/python_sdk.rs))
+starts and seeds the backend, then runs [tests/](tests/) via pytest with the
+wheel installed. CI runs the same test on every supported Python version, with
+the Linux wheel it built for release.
 
 ## Module Testing
 

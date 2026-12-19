@@ -18,7 +18,9 @@ on:
 
 env:
   VERSION: ${{ inputs.version }}
-  PY_VERSIONS: python3.11 python3.12 python3.13
+  # One abi3 wheel covers this Python and newer. Keep in step with the abi3-py3XX
+  # feature in infraweave_py/Cargo.toml and requires-python in pyproject.toml.
+  PY_VERSION: python3.11
   CARGO_TERM_VERBOSE: true
   # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
   CARGO_INCREMENTAL: 0
@@ -149,7 +151,7 @@ jobs:
         with:
           rust-toolchain: ${{ steps.rust.outputs.toolchain }}
           target: ${{ matrix.rust_target }}
-          args: --release --out dist -i ${{ env.PY_VERSIONS }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
+          args: --release --out dist -i ${{ env.PY_VERSION }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
           manylinux: ${{ endsWith(matrix.rust_target, 'musl') && 'musllinux_1_2' || '2_28' }}
           before-script-linux: which yum &> /dev/null && yum install -y perl-core
       
@@ -158,14 +160,14 @@ jobs:
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           target: ${{ matrix.rust_target }}
-          args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
+          args: --release --out dist -i ${{ env.PY_VERSION }} --manifest-path infraweave_py/Cargo.toml
       
       - name: Build wheels (macos)
         if: matrix.runner == 'macos-latest'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           target: ${{ matrix.rust_target }}
-          args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
+          args: --release --out dist -i ${{ env.PY_VERSION }} --manifest-path infraweave_py/Cargo.toml
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
