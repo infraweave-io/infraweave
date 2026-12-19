@@ -3790,7 +3790,8 @@ name = "infraweave-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "env_utils",
+ "async-trait",
+ "http_client",
  "infraweave-tools",
  "rmcp",
  "rustls",
