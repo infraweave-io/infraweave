@@ -2,13 +2,13 @@ use crate::{module::Module, stack::Stack, utils::get_variable_mapping};
 use anyhow::Result;
 use env_common::{
     interface::GenericCloudHandler,
-    logic::{destroy_infra, is_deployment_in_progress, is_deployment_plan_in_progress, run_claim},
+    logic::{destroy_infra, run_claim},
 };
-use env_defs::{CloudProvider, InfraChangeRecord, ResourceAction};
 use env_defs::{
     DeploymentManifest, DeploymentMetadata, DeploymentResp, DeploymentSpec, DeploymentStatus,
     ExtraData, ModuleResp,
 };
+use env_defs::{InfraChangeRecord, ResourceAction};
 use log::info;
 use pyo3::Bound;
 use pyo3::{create_exception, exceptions::PyException, prelude::*, types::PyDict};
@@ -167,9 +167,8 @@ impl CommandResult {
             return Ok(infra_record.clone());
         }
         let rt = Runtime::new().unwrap();
-        let handler = rt.block_on(GenericCloudHandler::region(&self.region));
-
-        let change_record = rt.block_on(handler.get_change_record(
+        let change_record = rt.block_on(crate::backend::get_change_record(
+            &self.region,
             &self.environment_id,
             &self.deployment_id,
             &self.job_id,
@@ -500,9 +499,11 @@ impl Deployment {
             self.region
         );
         let rt = Runtime::new().unwrap();
-        let handler = rt.block_on(GenericCloudHandler::region(&self.region));
-
-        match rt.block_on(handler.get_deployment(&self.deployment_id, &self.namespace, false)) {
+        match rt.block_on(crate::backend::get_deployment(
+            &self.region,
+            &self.deployment_id,
+            &self.namespace,
+        )) {
             Ok(Some(deployment)) => {
                 self.last_deployment = Some(deployment);
                 self.has_error = false;
@@ -825,12 +826,16 @@ pub fn get_namespace(namespace_arg: &str) -> String {
 
 /// Internal helper to drive a deployment job to completion.
 ///
-/// Repeatedly polls `is_deployment_in_progress` every 10 seconds until done.
-/// Returns (job_id, status, deployment_resp, changes_output)
+/// Polls `backend::job_progress` every 10 seconds until done.
+/// Returns (job_id, status, deployment_resp)
 async fn run_job(
     command: &str,
     deployment: &Deployment,
 ) -> Result<(String, String, Option<DeploymentResp>), anyhow::Error> {
+    // Fail before submitting anything rather than claim against the placeholder project.
+    if http_client::is_http_mode_enabled() {
+        crate::backend::project_id()?;
+    }
     let handler = &GenericCloudHandler::region(&deployment.region).await;
     let result = match command {
         "destroy" => {
@@ -859,26 +864,14 @@ async fn run_job(
     let deployment_result: Option<DeploymentResp>;
 
     loop {
-        let (in_progress, deployment_job_result) = if command == "plan" {
-            let (in_progress, _job_id, deployment) = is_deployment_plan_in_progress(
-                handler,
-                &deployment.deployment_id,
-                &deployment.namespace,
-                &job_id,
-            )
-            .await;
-            (in_progress, deployment)
-        } else {
-            let (in_progress, _, _status, deployment) = is_deployment_in_progress(
-                handler,
-                &deployment.deployment_id,
-                &deployment.namespace,
-                false,
-                true,
-            )
-            .await;
-            (in_progress, deployment)
-        };
+        let (in_progress, deployment_job_result) = crate::backend::job_progress(
+            command,
+            &deployment.region,
+            &deployment.deployment_id,
+            &deployment.namespace,
+            &job_id,
+        )
+        .await?;
 
         if !in_progress {
             let status = match &deployment_job_result {
@@ -999,10 +992,9 @@ async fn verify_version_exists(
     track: &str,
     version: &str,
 ) -> PyResult<bool> {
-    let handler = GenericCloudHandler::default().await;
     let result = match module_type {
-        "module" => handler.get_module_version(name, track, version).await,
-        "stack" => handler.get_stack_version(name, track, version).await,
+        "module" => crate::backend::get_module_version(name, track, version).await,
+        "stack" => crate::backend::get_stack_version(name, track, version).await,
         _ => {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "Invalid module type: {}",

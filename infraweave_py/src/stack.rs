@@ -1,5 +1,4 @@
-use env_common::interface::{initialize_project_id_and_region, GenericCloudHandler};
-use env_defs::CloudProvider;
+use env_common::interface::initialize_project_id_and_region;
 use env_defs::ModuleResp;
 use pyo3::prelude::*;
 use pyo3::types::PyType;
@@ -163,17 +162,14 @@ impl Stack {
     /// Internal async initializer that does the actual cloud lookup.
     ///
     /// - Initializes the project ID and region from environment.
-    /// - Creates a `GenericCloudHandler` to query the stack version.
+    /// - Looks up the stack version through `backend` (HTTP API when logged in).
     /// - Returns an error if the requested version is not found or on API errors.
     async fn async_initialize(name: &str, version: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
-        let handler = GenericCloudHandler::default().await;
         // Fetch the stack version from the cloud provider
-        let stack = match handler
-            .get_stack_version(&name.to_lowercase(), track, version)
-            .await
-        {
+        let lookup = crate::backend::get_stack_version(&name.to_lowercase(), track, version).await;
+        let stack = match lookup {
             Ok(resp) => match resp {
                 Some(stack) => stack,
                 None => {
@@ -202,18 +198,14 @@ impl Stack {
     /// Internal async method to fetch the latest version of a stack.
     ///
     /// - Initializes the project ID and region from environment.
-    /// - Creates a `GenericCloudHandler` to query the latest stack version.
+    /// - Looks up the latest stack version through `backend` (HTTP API when logged in).
     /// - Returns an error if the stack is not found or on API errors.
     async fn async_get_latest(name: &str, track: &str) -> PyResult<Self> {
         // Ensure environment is set up for API calls
         initialize_project_id_and_region().await;
-        let handler = GenericCloudHandler::default().await;
-
         // Fetch the latest stack version from the cloud provider
-        let stack = match handler
-            .get_latest_stack_version(&name.to_lowercase(), track)
-            .await
-        {
+        let lookup = crate::backend::get_latest_stack_version(&name.to_lowercase(), track).await;
+        let stack = match lookup {
             Ok(resp) => match resp {
                 Some(stack) => stack,
                 None => {
