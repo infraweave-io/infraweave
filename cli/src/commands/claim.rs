@@ -1,12 +1,9 @@
 use colored::Colorize;
-use env_common::interface::GenericCloudHandler;
 use env_common::logic::{destroy_infra, driftcheck_infra};
-use env_defs::{pretty_print_resource_changes, CloudProvider, DeploymentManifest, ExtraData};
+use env_defs::{pretty_print_resource_changes, CloudProvider, ExtraData};
 
 use crate::utils::get_extra_data_from_env;
 use log::{error, info};
-use serde::Deserialize;
-use std::path::Path;
 
 use crate::run::run_claim_file;
 use crate::utils::current_region_handler;
@@ -143,14 +140,14 @@ pub async fn handle_apply(
 }
 
 pub async fn handle_destroy(
-    deployment_id_or_path: &str,
+    deployment_id: &str,
     environment: &str,
     version: Option<&str>,
     store_files: bool,
     follow: bool,
     extra_flags: Vec<String>,
 ) {
-    let region_handler = current_region_handler().await;
+    let handler = current_region_handler().await;
 
     // Warn if user wants to store files but opted out of following
     if store_files && !follow {
@@ -159,92 +156,39 @@ pub async fn handle_destroy(
         );
     }
 
-    // Check if input is a file and extract deployment IDs if so
-    struct DeploymentTarget {
-        id: String,
-        region: String,
-    }
-    let mut targets = Vec::new();
-
-    let path = Path::new(deployment_id_or_path);
-    if path.exists() && path.is_file() {
-        if let Ok(content) = tokio::fs::read_to_string(path).await {
-            let docs: Vec<serde_yaml::Value> = serde_yaml::Deserializer::from_str(&content)
-                .filter_map(|doc| match serde_yaml::Value::deserialize(doc) {
-                    Ok(v) => Some(v),
-                    Err(e) => {
-                        log::warn!("Skipping malformed YAML document: {}", e);
-                        None
-                    }
-                })
-                .collect();
-
-            for doc in docs {
-                if let Ok(manifest) = serde_yaml::from_value::<DeploymentManifest>(doc) {
-                    targets.push(DeploymentTarget {
-                        id: format!(
-                            "{}/{}",
-                            manifest.kind.to_lowercase(),
-                            manifest.metadata.name
-                        ),
-                        region: manifest.spec.region,
-                    });
-                }
-            }
+    let job_id = match destroy_infra(
+        &handler,
+        deployment_id,
+        environment,
+        get_extra_data_from_env(),
+        version,
+        extra_flags,
+    )
+    .await
+    {
+        Ok(job_id) => {
+            info!(
+                "Successfully requested destroying deployment: {}",
+                deployment_id
+            );
+            job_id
         }
-    }
-
-    if targets.is_empty() {
-        targets.push(DeploymentTarget {
-            id: deployment_id_or_path.to_string(),
-            region: region_handler.get_region().to_string(),
-        });
-    }
-
-    let mut job_ids = Vec::new();
-
-    for target in &targets {
-        let handler = GenericCloudHandler::region(&target.region).await;
-
-        let job_id = match destroy_infra(
-            &handler,
-            &target.id,
-            environment,
-            get_extra_data_from_env(),
-            version,
-            extra_flags.clone(),
-        )
-        .await
-        {
-            Ok(job_id) => {
-                info!(
-                    "Successfully requested destroying deployment: {}",
-                    target.id
-                );
-                job_id
-            }
-            Err(e) => {
-                error!(
-                    "Failed to request destroying deployment {}: {}",
-                    target.id, e
-                );
-                std::process::exit(1);
-            }
-        };
-        job_ids.push(job_id);
-    }
+        Err(e) => {
+            error!(
+                "Failed to request destroying deployment {}: {}",
+                deployment_id, e
+            );
+            std::process::exit(1);
+        }
+    };
 
     if follow {
-        let job_structs: Vec<ClaimJobStruct> = targets
-            .iter()
-            .zip(job_ids.iter())
-            .map(|(target, job_id)| ClaimJobStruct {
-                job_id: job_id.clone(),
-                deployment_id: target.id.clone(),
-                environment: environment.to_string(),
-                region: target.region.clone(),
-            })
-            .collect();
+        let job_structs = vec![ClaimJobStruct {
+            job_id,
+            deployment_id: deployment_id.to_string(),
+            environment: environment.to_string(),
+            region: handler.get_region().to_string(),
+        }];
 
         match follow_execution(&job_structs, "destroy").await {
             Ok(tables) => {
