@@ -3,6 +3,7 @@ pub mod api_error;
 pub mod ci_auth;
 mod client;
 pub mod http_auth;
+pub mod oidc;
 pub mod tokens;
 
 pub use client::{

@@ -359,6 +359,7 @@ pub async fn ci_login(
         region: None,
         method: Some(AuthMethod::Ci),
         ci_source: Some(ci_source.clone()),
+        oidc_client: None,
     })
 }
 
@@ -375,7 +376,7 @@ pub fn ci_token_needs_renewal(tokens: &StoredTokens, now: i64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tokens::tests::make_jwt;
 
@@ -540,7 +541,7 @@ mod tests {
 
     /// Serve one HTTP request on a random local port with a canned response.
     /// Returns the base URL and a handle yielding the raw request text.
-    fn one_shot_server(
+    pub(crate) fn one_shot_server(
         status: u16,
         body: &'static str,
     ) -> (String, std::thread::JoinHandle<String>) {
@@ -658,6 +659,7 @@ mod tests {
                 source: CiTokenSource::Env,
                 scope: None,
             }),
+            oidc_client: None,
         }
     }
 

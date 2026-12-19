@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use colored::Colorize;
 use env_utils::config_path::get_token_path;
 use http_client::ci_auth::{self, CiEnv};
+use http_client::oidc::PublicClient;
 use http_client::tokens::{
     extract_jwt_expiration, load_tokens, store_tokens, AuthMethod, StoredTokens, IW_SCOPE_PREFIX,
 };
@@ -109,94 +110,55 @@ async fn login_once(api_endpoint: &str, scopes: &str, prompt: Option<&str>) -> R
     let api_endpoint = api_endpoint.to_string();
     println!("{}", "Starting OAuth login flow...".bright_blue());
 
-    // Step 1: Get the sign-in URL from the API
-    println!("Requesting sign-in URL...");
     let client = reqwest::Client::builder()
         .user_agent(env_utils::http_user_agent())
         .build()?;
 
-    let token_url = format!("{}/api/v1/auth/token", api_endpoint.trim_end_matches('/'));
-
     let is_local_endpoint =
         api_endpoint.contains("127.0.0.1") || api_endpoint.contains("localhost");
 
-    // Check cloud provider credentials availability
-    let (has_credentials, mut region) = match http_client::http_auth::get_auth_context().await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            if is_local_endpoint {
-                return store_local_tokens(&api_endpoint);
+    // Step 1: Discover the API's region and identity provider client.
+    let meta = fetch_meta(&client, &api_endpoint).await;
+    let meta_region = meta
+        .as_ref()
+        .and_then(|m| m.get("region"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    // An API that advertises its public IdP client is signed in to directly,
+    // the way the web frontend does, with no cloud credentials. Older APIs only
+    // offer the token bridge, which is behind cloud (AWS_IAM) auth.
+    let oidc_client: Option<PublicClient> = meta
+        .as_ref()
+        .and_then(|m| m.get("oidc"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    let source = match oidc_client {
+        Some(oidc_client) => TokenSource::Idp(oidc_client),
+        None => {
+            let (has_credentials, region) = match http_client::http_auth::get_auth_context().await {
+                Ok(ctx) => ctx,
+                Err(e) => {
+                    if is_local_endpoint {
+                        return store_local_tokens(&api_endpoint);
+                    }
+                    return Err(e).context("Failed to check cloud credentials");
+                }
+            };
+            if !has_credentials {
+                if is_local_endpoint {
+                    return store_local_tokens(&api_endpoint);
+                }
+                return Err(anyhow!(
+                    "No cloud credentials found, and the API does not advertise an identity provider client for direct sign-in. Configure credentials or use a local endpoint."
+                ));
             }
-            return Err(e).context("Failed to check cloud credentials");
+            TokenSource::Bridge {
+                token_url: format!("{}/api/v1/auth/token", api_endpoint.trim_end_matches('/')),
+                region: meta_region.clone().unwrap_or(region),
+            }
         }
     };
-
-    if !has_credentials {
-        if is_local_endpoint {
-            return store_local_tokens(&api_endpoint);
-        }
-        return Err(anyhow!(
-            "No cloud credentials found. Configure credentials or use a local endpoint."
-        ));
-    }
-
-    // Always attempt to discover region from the API metadata
-    // This supports both standard regional endpoints and multi-region custom domains
-    println!(
-        "{}",
-        "Discovering API region from metadata endpoint...".dimmed()
-    );
-    let meta_url = format!("{}/api/v1/meta", api_endpoint.trim_end_matches('/'));
-
-    // NOTE: The /meta endpoint MUST be unauthenticated because we cannot sign the request
-    // until we know which region we are talking to (bootstrap problem).
-    match client
-        .get(&meta_url)
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(r) = json.get("region").and_then(|v| v.as_str()) {
-                        if r != region {
-                            println!(
-                                "{}",
-                                format!("✓ Discovered region '{}' from metadata", r).green()
-                            );
-                            region = r.to_string();
-                        } else {
-                            println!(
-                                "{}",
-                                format!("✓ Confirmed region '{}' from metadata", r).green()
-                            );
-                        }
-                    }
-                }
-            } else {
-                println!(
-                    "{}",
-                    format!(
-                        "Warning: Metadata endpoint returned status {}. Proceeding with configured region: {}",
-                        resp.status(),
-                        region
-                    )
-                    .yellow()
-                );
-            }
-        }
-        Err(e) => {
-            println!(
-                "{}",
-                format!(
-                    "Warning: Failed to discover region metadata ({}). Proceeding with configured region: {}",
-                    e, region
-                )
-                .yellow()
-            );
-        }
-    }
 
     // Step 2: Bind the callback server on a fixed port (must match the IdP's registered
     // redirect URI). Override with INFRAWEAVE_CALLBACK_PORT if needed.
@@ -225,49 +187,27 @@ async fn login_once(api_endpoint: &str, scopes: &str, prompt: Option<&str>) -> R
     let code_verifier = generate_pkce_verifier();
     let code_challenge = generate_pkce_challenge(&code_verifier);
 
-    // Make the first request to get the sign-in URL
-    let mut body = serde_json::json!({
-        "redirect_uri": redirect_uri,
-        "code_challenge": code_challenge,
-        "code_challenge_method": "S256",
-        "scope": scopes,
-    });
-    if let Some(prompt) = prompt {
-        body["prompt"] = serde_json::json!(prompt);
-    }
-    let (status, response_text) = http_client::http_auth::call_authenticated_http_raw(
-        "POST",
-        &token_url,
-        Some(body),
-        Some(&region),
-    )
-    .await
-    .context("Failed to request sign-in URL")?;
-
-    if !(200..300).contains(&status) {
-        return Err(anyhow!(
-            "API request failed with status {} (region: {}): {}",
-            status,
-            region,
-            response_text
-        ));
-    }
-
-    let token_response: TokenResponse = serde_json::from_str(&response_text).context(format!(
-        "Failed to parse sign-in URL response. Response body: {}",
-        response_text
-    ))?;
-
-    if !token_response.success {
-        return Err(anyhow!(
-            "Failed to get sign-in URL: {}",
-            token_response.message.unwrap_or_default()
-        ));
-    }
-
-    let sign_in_url = token_response
-        .sign_in_url
-        .ok_or_else(|| anyhow!("No sign-in URL in response"))?;
+    let sign_in_url = match &source {
+        TokenSource::Idp(oidc_client) => {
+            authorize_url(oidc_client, &redirect_uri, scopes, &code_challenge, prompt)?
+        }
+        TokenSource::Bridge { token_url, region } => {
+            let mut body = serde_json::json!({
+                "redirect_uri": redirect_uri,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+                "scope": scopes,
+            });
+            if let Some(prompt) = prompt {
+                body["prompt"] = serde_json::json!(prompt);
+            }
+            bridge_post(token_url, region, body)
+                .await
+                .context("Failed to request sign-in URL")?
+                .sign_in_url
+                .ok_or_else(|| anyhow!("No sign-in URL in response"))?
+        }
+    };
 
     println!("{} {}", "Sign-in URL:".green(), sign_in_url);
 
@@ -405,61 +345,55 @@ async fn login_once(api_endpoint: &str, scopes: &str, prompt: Option<&str>) -> R
     // Step 5: Exchange code for tokens
     println!("Exchanging code for tokens...");
 
-    let exchange_body = serde_json::json!({
-        "code": code,
-        "redirect_uri": redirect_uri,
-        "code_verifier": code_verifier,
-    });
+    let (access_token, id_token, refresh_token) = match &source {
+        TokenSource::Idp(oidc_client) => {
+            let resp = http_client::oidc::token_request(
+                oidc_client,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("redirect_uri", &redirect_uri),
+                    ("code_verifier", &code_verifier),
+                ],
+            )
+            .await
+            .context("Failed to exchange code for tokens")?;
+            (resp.access_token, resp.id_token, resp.refresh_token)
+        }
+        TokenSource::Bridge { token_url, region } => {
+            let exchange_body = serde_json::json!({
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "code_verifier": code_verifier,
+            });
+            let resp = bridge_post(token_url, region, exchange_body)
+                .await
+                .context("Failed to exchange code for tokens")?;
+            (resp.access_token, resp.id_token, resp.refresh_token)
+        }
+    };
 
-    let (status, response_text) = http_client::http_auth::call_authenticated_http_raw(
-        "POST",
-        &token_url,
-        Some(exchange_body),
-        Some(&region),
-    )
-    .await
-    .context("Failed to exchange code for tokens")?;
-
-    if !(200..300).contains(&status) {
-        return Err(anyhow!(
-            "Token exchange failed with status {}: {}",
-            status,
-            response_text
-        ));
-    }
-
-    let token_response: TokenResponse = serde_json::from_str(&response_text).context(format!(
-        "Failed to parse token response. Response body: {}",
-        response_text
-    ))?;
-
-    if !token_response.success {
-        return Err(anyhow!(
-            "Failed to exchange code for tokens: {}",
-            token_response.message.unwrap_or_default()
-        ));
-    }
-
-    let access_token = token_response
-        .access_token
-        .ok_or_else(|| anyhow!("No access token in response"))?;
-    let id_token = token_response
-        .id_token
-        .ok_or_else(|| anyhow!("No ID token in response"))?;
+    let access_token = access_token.ok_or_else(|| anyhow!("No access token in response"))?;
+    let id_token = id_token.ok_or_else(|| anyhow!("No ID token in response"))?;
 
     // Parse JWT to get expiration time
     let expires_at = extract_jwt_expiration(&access_token).ok();
 
     // Step 6: Store tokens
+    let (region, oidc_client) = match source {
+        TokenSource::Idp(oidc_client) => (meta_region, Some(oidc_client)),
+        TokenSource::Bridge { region, .. } => (Some(region), None),
+    };
     let tokens = StoredTokens {
-        access_token: access_token.clone(),
-        id_token: id_token.clone(),
-        refresh_token: token_response.refresh_token,
+        access_token,
+        id_token,
+        refresh_token,
         expires_at,
         api_endpoint: api_endpoint.clone(),
-        region: Some(region),
+        region,
         method: Some(AuthMethod::Interactive),
         ci_source: None,
+        oidc_client,
     };
 
     store_tokens(&tokens)?;
@@ -474,6 +408,174 @@ async fn login_once(api_endpoint: &str, scopes: &str, prompt: Option<&str>) -> R
         format!("API endpoint configured: {}", api_endpoint).dimmed()
     );
 
+    Ok(())
+}
+
+/// Where an interactive login gets its tokens.
+enum TokenSource {
+    /// The IdP's public client, directly (code + PKCE, like the web frontend).
+    Idp(PublicClient),
+    /// The API's `/api/v1/auth/token` bridge, behind cloud (AWS_IAM) auth.
+    Bridge { token_url: String, region: String },
+}
+
+/// The API's `/api/v1/meta`, or `None` (with a warning) when it cannot be read.
+///
+/// NOTE: The /meta endpoint MUST be unauthenticated: it is read before the
+/// CLI knows the region to sign requests for, or how to sign in at all.
+async fn fetch_meta(client: &reqwest::Client, api_endpoint: &str) -> Option<serde_json::Value> {
+    println!("{}", "Discovering API metadata...".dimmed());
+    let meta_url = format!("{}/api/v1/meta", api_endpoint.trim_end_matches('/'));
+    let resp = match client
+        .get(&meta_url)
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            println!(
+                "{}",
+                format!("Warning: Failed to read API metadata ({}).", e).yellow()
+            );
+            return None;
+        }
+    };
+    if !resp.status().is_success() {
+        println!(
+            "{}",
+            format!(
+                "Warning: Metadata endpoint returned status {}.",
+                resp.status()
+            )
+            .yellow()
+        );
+        return None;
+    }
+    let meta: serde_json::Value = resp.json().await.ok()?;
+    if let Some(region) = meta.get("region").and_then(|v| v.as_str()) {
+        println!(
+            "{}",
+            format!("✓ Discovered region '{}' from metadata", region).green()
+        );
+    }
+    Some(meta)
+}
+
+/// The IdP authorization URL for the code + PKCE flow (`state` is appended by
+/// the caller).
+fn authorize_url(
+    client: &PublicClient,
+    redirect_uri: &str,
+    scopes: &str,
+    code_challenge: &str,
+    prompt: Option<&str>,
+) -> Result<String> {
+    let mut url = url::Url::parse(&client.authorization_endpoint)
+        .context("Invalid authorization endpoint in API metadata")?;
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("client_id", &client.client_id)
+            .append_pair("response_type", "code")
+            .append_pair("scope", scopes)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("code_challenge", code_challenge)
+            .append_pair("code_challenge_method", "S256");
+        if let Some(prompt) = prompt {
+            query.append_pair("prompt", prompt);
+        }
+    }
+    Ok(url.into())
+}
+
+/// A signed (AWS_IAM) POST to the API's token bridge.
+async fn bridge_post(
+    token_url: &str,
+    region: &str,
+    body: serde_json::Value,
+) -> Result<TokenResponse> {
+    let (status, response_text) = http_client::http_auth::call_authenticated_http_raw(
+        "POST",
+        token_url,
+        Some(body),
+        Some(region),
+    )
+    .await?;
+
+    if !(200..300).contains(&status) {
+        return Err(anyhow!(
+            "API request failed with status {} (region: {}): {}",
+            status,
+            region,
+            response_text
+        ));
+    }
+
+    let token_response: TokenResponse = serde_json::from_str(&response_text).context(format!(
+        "Failed to parse response. Response body: {}",
+        response_text
+    ))?;
+
+    if !token_response.success {
+        return Err(anyhow!("{}", token_response.message.unwrap_or_default()));
+    }
+    Ok(token_response)
+}
+
+/// The API endpoint with a scheme: `https://` unless given, `http://` for
+/// localhost.
+pub fn normalize_api_endpoint(endpoint: &str) -> String {
+    if endpoint.contains("://") {
+        return endpoint.to_string();
+    }
+    let local = endpoint.starts_with("localhost") || endpoint.starts_with("127.0.0.1");
+    format!("{}://{}", if local { "http" } else { "https" }, endpoint)
+}
+
+/// Log out: revoke the refresh token at the identity provider when the login
+/// signed in there directly, and drop the stored tokens (keeping the API
+/// endpoint, so the CLI stays in HTTP mode and asks for a new login).
+pub async fn execute_logout() -> Result<()> {
+    let path = get_token_path()?;
+    let tokens = match load_tokens() {
+        Ok(tokens) => tokens,
+        Err(_) if !path.exists() => {
+            println!("Not logged in.");
+            return Ok(());
+        }
+        // An unreadable tokens file holds nothing to revoke; remove it.
+        Err(_) => {
+            std::fs::remove_file(&path).context("Failed to remove tokens file")?;
+            println!("{}", "✓ Logged out.".green());
+            return Ok(());
+        }
+    };
+
+    if let Some(refresh_token) = &tokens.refresh_token {
+        let revoked = match &tokens.oidc_client {
+            Some(oidc_client) if oidc_client.revocation_endpoint.is_some() => {
+                http_client::oidc::revoke_refresh_token(oidc_client, refresh_token)
+                    .await
+                    .map_err(|e| format!("{:#}", e))
+            }
+            _ => Err("this login has no revocation endpoint".to_string()),
+        };
+        match revoked {
+            Ok(()) => println!("{}", "✓ Refresh token revoked".green()),
+            Err(reason) => println!(
+                "{}",
+                format!(
+                    "Warning: the refresh token was not revoked ({}); it stays valid until it expires.",
+                    reason
+                )
+                .yellow()
+            ),
+        }
+    }
+
+    http_client::tokens::clear_tokens_at(&path, &tokens.api_endpoint)?;
+    println!("{}", "✓ Logged out. Tokens removed.".green());
     Ok(())
 }
 
@@ -493,6 +595,7 @@ fn store_local_tokens(api_endpoint: &str) -> Result<()> {
         region: None,
         method: Some(AuthMethod::Interactive),
         ci_source: None,
+        oidc_client: None,
     };
     store_tokens(&tokens)?;
     println!("{}", "✓ API endpoint configured.".green());
@@ -647,6 +750,50 @@ mod tests {
         assert_eq!(
             scope_preview(&login_scopes(Some("iw/apply,iw/destroy"))),
             "read, graph, logs, changes, cost + apply, destroy"
+        );
+    }
+
+    #[test]
+    fn authorize_url_carries_client_pkce_and_prompt() {
+        let client = PublicClient {
+            client_id: "abc123".into(),
+            authorization_endpoint: "https://idp.example/oauth2/authorize".into(),
+            token_endpoint: "https://idp.example/oauth2/token".into(),
+            revocation_endpoint: None,
+        };
+        let url = authorize_url(
+            &client,
+            "http://localhost:19847/callback",
+            "openid iw/read",
+            "chal",
+            Some("login"),
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://idp.example/oauth2/authorize?client_id=abc123&response_type=code\
+             &scope=openid+iw%2Fread\
+             &redirect_uri=http%3A%2F%2Flocalhost%3A19847%2Fcallback\
+             &code_challenge=chal&code_challenge_method=S256&prompt=login"
+        );
+        assert!(!authorize_url(&client, "r", "openid", "c", None)
+            .unwrap()
+            .contains("prompt"));
+    }
+
+    #[test]
+    fn api_endpoint_gets_a_scheme_when_missing() {
+        assert_eq!(
+            normalize_api_endpoint("infraweave-staging.example.com"),
+            "https://infraweave-staging.example.com"
+        );
+        assert_eq!(
+            normalize_api_endpoint("localhost:9090"),
+            "http://localhost:9090"
+        );
+        assert_eq!(
+            normalize_api_endpoint("http://127.0.0.1:9090"),
+            "http://127.0.0.1:9090"
         );
     }
 

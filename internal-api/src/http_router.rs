@@ -213,10 +213,6 @@ pub fn create_router_with_auth(auth: AuthMode) -> Router {
 
     // Open routes / Global lookups
     let open_routes = Router::new()
-        .route(
-            "/2015-03-31/functions/{function_name}/invocations",
-            post(handlers::handle_lambda_invocation),
-        )
         // Authentication / Token bridge route (generic OIDC)
         .route("/api/v1/auth/token", post(handle_auth_token))
         // CI workload login (token exchange). Unauthenticated at the gateway:
@@ -1990,11 +1986,16 @@ async fn get_meta_info() -> impl IntoResponse {
     let region = std::env::var("REGION")
         .or_else(|_| std::env::var("AWS_REGION"))
         .unwrap_or_else(|_| "unknown".to_string());
-    Json(json!({
+    let mut meta = json!({
         "region": region,
         "service": "infraweave-internal-api",
         "version": env!("CARGO_PKG_VERSION")
-    }))
+    });
+    // Lets `infraweave login` sign in at the IdP directly, without AWS credentials.
+    if let Some(oidc) = crate::auth_handler::public_client_info().await {
+        meta["oidc"] = oidc;
+    }
+    Json(meta)
 }
 
 #[cfg(test)]
