@@ -16,7 +16,8 @@ path = "src/main.rs"
 rustls = { workspace = true }
 rmcp = { version = "3.4.0", features = ["transport-io"] }
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 serde_json = { workspace = true }
 infraweave-tools = { path = "../infraweave-tools" }
-env_utils = { path = "../utils" }
+http_client = { path = "../http_client" }

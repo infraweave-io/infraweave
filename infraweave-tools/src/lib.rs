@@ -13,7 +13,7 @@ mod context;
 mod tool;
 mod tools;
 
-pub use client::ApiClient;
+pub use client::{ApiClient, TokenProvider};
 pub use context::ToolContext;
 pub use tool::{Tool, ToolDef};
 pub use tools::registry;

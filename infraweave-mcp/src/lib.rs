@@ -10,7 +10,7 @@
 //! ```
 
 use anyhow::{anyhow, Context, Result};
-use infraweave_tools::{registry, ApiClient, Tool, ToolContext};
+use infraweave_tools::{registry, ApiClient, TokenProvider, Tool, ToolContext};
 use rmcp::{
     handler::server::ServerHandler,
     model::{
@@ -22,15 +22,13 @@ use rmcp::{
     ErrorData as McpError, ServiceExt,
 };
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Run the MCP server on stdio. Blocks until the client disconnects.
 pub async fn run() -> Result<()> {
     eprintln!("=== InfraWeave MCP Server ===");
 
-    let (endpoint, token) = load_endpoint_and_token()?;
-    eprintln!("[MCP] api endpoint: {endpoint}");
-
-    let api = ApiClient::new(endpoint, token).context("could not build API client")?;
+    let api = build_api_client()?;
 
     let mut tool_ctx = ToolContext::new(api);
     if let Ok(p) = std::env::var("INFRAWEAVE_DEFAULT_PROJECT") {
@@ -65,48 +63,56 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
-/// Read the InfraWeave API endpoint + JWT from the same locations the CLI uses.
+/// Build the API client from the same auth the CLI uses.
 ///
 /// Order:
 ///   1. `INFRAWEAVE_API_ENDPOINT` + `INFRAWEAVE_TOKEN` env vars (for ad-hoc / CI use).
-///   2. `~/.infraweave/tokens.json` (written by `infraweave login`).
+///      Sent as-is; never renewed.
+///   2. `~/.infraweave/tokens.json` (written by `infraweave login`). The token
+///      is read per request through `http_client`, which refreshes it when it
+///      expires, so a long-running server outlives the token's lifetime.
 ///
 /// The token is sent as a bearer to internal-api; project-level authorization
 /// there is the single source of truth, so MCP doesn't validate it.
-fn load_endpoint_and_token() -> Result<(String, String)> {
+fn build_api_client() -> Result<ApiClient> {
     if let (Ok(endpoint), Ok(token)) = (
         std::env::var("INFRAWEAVE_API_ENDPOINT"),
         std::env::var("INFRAWEAVE_TOKEN"),
     ) {
-        return Ok((endpoint, token));
+        eprintln!("[MCP] api endpoint: {endpoint}");
+        return ApiClient::new(endpoint, token).context("could not build API client");
     }
 
-    let path = env_utils::config_path::get_token_path()
-        .context("could not resolve infraweave config path")?;
-    if !path.exists() {
-        return Err(anyhow!(
-            "no auth configured: run `infraweave login --api-endpoint <url>`, or set \
-             INFRAWEAVE_API_ENDPOINT + INFRAWEAVE_TOKEN env vars"
-        ));
-    }
-    let json = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let v: Value = serde_json::from_str(&json).context("tokens.json is not valid JSON")?;
+    let endpoint = match std::env::var("INFRAWEAVE_API_ENDPOINT") {
+        Ok(e) => e,
+        Err(_) => {
+            http_client::tokens::load_tokens()
+                .context(
+                    "no auth configured: run `infraweave login --api-endpoint <url>`, or set \
+                     INFRAWEAVE_API_ENDPOINT + INFRAWEAVE_TOKEN env vars",
+                )?
+                .api_endpoint
+        }
+    };
+    eprintln!("[MCP] api endpoint: {endpoint}");
 
-    let endpoint = std::env::var("INFRAWEAVE_API_ENDPOINT")
-        .ok()
-        .or_else(|| {
-            v.get("api_endpoint")
-                .and_then(|s| s.as_str())
-                .map(String::from)
-        })
-        .ok_or_else(|| anyhow!("no api_endpoint in tokens.json"))?;
-    let token = v
-        .get("id_token")
-        .and_then(|s| s.as_str())
-        .map(String::from)
-        .ok_or_else(|| anyhow!("no id_token in tokens.json - re-run `infraweave login`"))?;
-    Ok((endpoint, token))
+    ApiClient::with_token_provider(endpoint, Arc::new(StoredLogin::default()))
+        .context("could not build API client")
+}
+
+/// The CLI's stored login, renewed on expiry by `http_client`.
+#[derive(Default)]
+struct StoredLogin {
+    /// Parallel tool calls would otherwise each refresh an expired token.
+    lock: tokio::sync::Mutex<()>,
+}
+
+#[async_trait::async_trait]
+impl TokenProvider for StoredLogin {
+    async fn bearer_token(&self) -> Result<String> {
+        let _guard = self.lock.lock().await;
+        http_client::get_bearer_token().await
+    }
 }
 
 struct InfraWeaveServer {

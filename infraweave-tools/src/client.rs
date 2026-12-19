@@ -1,6 +1,20 @@
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// Supplies the bearer token for each request, so a long-lived client (the MCP
+/// server) can renew it instead of sending one that expired.
+#[async_trait::async_trait]
+pub trait TokenProvider: Send + Sync {
+    async fn bearer_token(&self) -> Result<String>;
+}
+
+#[derive(Clone)]
+enum Token {
+    Static(String),
+    Provider(Arc<dyn TokenProvider>),
+}
 
 /// Thin authenticated HTTP client for the InfraWeave internal-api.
 ///
@@ -11,12 +25,24 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct ApiClient {
     endpoint: String,
-    token: String,
+    token: Token,
     http: reqwest::Client,
 }
 
 impl ApiClient {
     pub fn new(endpoint: impl Into<String>, token: impl Into<String>) -> Result<Self> {
+        Self::build(endpoint.into(), Token::Static(token.into()))
+    }
+
+    /// A client that asks `provider` for the bearer token on every request.
+    pub fn with_token_provider(
+        endpoint: impl Into<String>,
+        provider: Arc<dyn TokenProvider>,
+    ) -> Result<Self> {
+        Self::build(endpoint.into(), Token::Provider(provider))
+    }
+
+    fn build(endpoint: String, token: Token) -> Result<Self> {
         // Set on the Chat Lambda, whose calls go to the API directly rather than
         // through the frontend CloudFront proxy, which adds this header itself.
         let mut headers = reqwest::header::HeaderMap::new();
@@ -43,18 +69,26 @@ impl ApiClient {
             .build()
             .context("failed to build reqwest client")?;
         Ok(Self {
-            endpoint: endpoint.into().trim_end_matches('/').to_string(),
-            token: token.into(),
+            endpoint: endpoint.trim_end_matches('/').to_string(),
+            token,
             http,
         })
     }
 
+    async fn token(&self) -> Result<String> {
+        match &self.token {
+            Token::Static(t) => Ok(t.clone()),
+            Token::Provider(p) => p.bearer_token().await,
+        }
+    }
+
     pub async fn get_json(&self, path: &str) -> Result<Value> {
         let url = format!("{}{}", self.endpoint, path);
+        let token = self.token().await?;
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.token)
+            .bearer_auth(&token)
             .header("Accept", "application/json")
             .send()
             .await
@@ -73,10 +107,11 @@ impl ApiClient {
     /// caller that drops it presents a single page as the whole answer.
     pub async fn get_json_page(&self, path: &str) -> Result<(Value, Option<String>)> {
         let url = format!("{}{}", self.endpoint, path);
+        let token = self.token().await?;
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.token)
+            .bearer_auth(&token)
             .header("Accept", "application/json")
             .send()
             .await
@@ -98,10 +133,11 @@ impl ApiClient {
 
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         let url = format!("{}{}", self.endpoint, path);
+        let token = self.token().await?;
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.token)
+            .bearer_auth(&token)
             .header("Accept", "application/octet-stream")
             .send()
             .await
@@ -123,10 +159,11 @@ impl ApiClient {
     /// "describe this thing if it exists" tools.
     pub async fn get_optional(&self, path: &str) -> Result<Option<Value>> {
         let url = format!("{}{}", self.endpoint, path);
+        let token = self.token().await?;
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.token)
+            .bearer_auth(&token)
             .header("Accept", "application/json")
             .send()
             .await
