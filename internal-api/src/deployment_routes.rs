@@ -609,7 +609,8 @@ async fn run_prepared_deployment_action(
 /// Overwrite the fields of a caller-built payload that the caller must not
 /// choose.
 ///
-/// * `initiated_by` is the authenticated caller. Left to the client, a payload
+/// * `initiated_by` is the authenticated caller, as `username (sub)` when the
+///   verified token carries a username. Left to the client, a payload
 ///   could claim to be the reconciler: the runner then treats a plan as a
 ///   scheduled drift check and rewrites the live deployment's `has_drifted`
 ///   and `next_drift_check_epoch`, which puts it in the reconciler's queue,
@@ -620,7 +621,13 @@ async fn run_prepared_deployment_action(
 ///   keying ever changes, and the plan scope cannot then schedule an apply.
 fn sanitize_prepared_payload(payload: &mut env_defs::ApiInfraPayload, headers: &HeaderMap) {
     if let Some(user) = headers.get("x-auth-user").and_then(|v| v.to_str().ok()) {
-        payload.initiated_by = env_defs::Initiator::User(user.to_string());
+        let username = crate::http_authz::extract_verified_claims(headers)
+            .as_ref()
+            .and_then(crate::access::human_username);
+        payload.initiated_by = env_defs::Initiator::User(match username {
+            Some(username) if username != user => format!("{username} ({user})"),
+            _ => user.to_string(),
+        });
     } else if matches!(payload.initiated_by, env_defs::Initiator::Reconciler(_)) {
         // Local mode only: there is no authenticated caller to record.
         payload.initiated_by = env_defs::Initiator::Unset;
@@ -783,6 +790,41 @@ pub(crate) mod tests {
         );
         assert!(p.drift_detection.enabled);
         assert!(p.drift_detection.auto_remediate);
+    }
+
+    fn with_claims(mut headers: HeaderMap, claims: serde_json::Value) -> HeaderMap {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let encoded = URL_SAFE_NO_PAD.encode(claims.to_string());
+        headers.insert("x-infraweave-verified-claims", encoded.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn human_initiator_is_recorded_as_username_and_sub() {
+        let mut p = payload("apply");
+        let headers = with_claims(
+            headers(Some("086133f0-8011")),
+            serde_json::json!({ "sub": "086133f0-8011", "username": "Provider_someone@example.com" }),
+        );
+        sanitize_prepared_payload(&mut p, &headers);
+        assert_eq!(
+            p.initiated_by,
+            Initiator::User("Provider_someone@example.com (086133f0-8011)".into())
+        );
+    }
+
+    #[test]
+    fn ci_initiator_without_a_username_stays_the_principal() {
+        let mut p = payload("apply");
+        let headers = with_claims(
+            headers(Some("github:example-org/repo")),
+            serde_json::json!({ "sub": "bridge-client", "infraweave:principal": "github:example-org/repo" }),
+        );
+        sanitize_prepared_payload(&mut p, &headers);
+        assert_eq!(
+            p.initiated_by,
+            Initiator::User("github:example-org/repo".into())
+        );
     }
 
     #[test]
