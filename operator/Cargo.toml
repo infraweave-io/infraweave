@@ -34,4 +34,3 @@ env_defs = { path = "../defs" }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
-tower = { workspace = true }

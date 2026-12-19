@@ -48,6 +48,3 @@ opentelemetry-otlp = { workspace = true, features = ["http-proto", "trace"], opt
 
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils" }
-
-[dev-dependencies]
-pretty_assertions = { workspace = true }

@@ -1,4 +1,4 @@
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 
-pub static PROJECT_ID: OnceCell<String> = OnceCell::new();
-pub static REGION: OnceCell<String> = OnceCell::new();
+pub static PROJECT_ID: OnceLock<String> = OnceLock::new();
+pub static REGION: OnceLock<String> = OnceLock::new();

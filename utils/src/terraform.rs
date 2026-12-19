@@ -103,7 +103,7 @@ pub async fn get_provider_url_key(
 }
 
 use bollard::Docker;
-use futures_util::stream::StreamExt;
+use futures::stream::StreamExt;
 
 /// Runs terraform init + validate, extracts the lockfile, and optionally generates
 /// a CycloneDX JSON SBOM of the downloaded providers using the official `anchore/syft`

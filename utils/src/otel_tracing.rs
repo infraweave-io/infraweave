@@ -1,4 +1,4 @@
-use futures_util::future::BoxFuture;
+use futures::future::BoxFuture;
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::{SpanId, TraceContextExt, TraceId, TracerProvider as _};
 use opentelemetry::{global, KeyValue};
