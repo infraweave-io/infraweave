@@ -40,7 +40,7 @@ internal-api-local = { path = "../internal-api-local" }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 rustls = { workspace = true }
-dirs = "4.0"
+dirs = { workspace = true }
 operator = { path = "../operator" }
 axum = { workspace = true }
 tower = { workspace = true }

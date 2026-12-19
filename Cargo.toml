@@ -59,7 +59,7 @@ k8s-openapi = { version = "0.29.0", features = ["v1_33"] }
 # aws-lc-rs instead of the default ring: one crypto provider in every binary.
 kube = { version = "5.2.0", default-features = false, features = ["client", "rustls-tls", "aws-lc-rs", "runtime", "derive"] }
 kube-leader-election = "0.45.1"
-aws_lambda_events = "0.16"
+aws_lambda_events = { version = "0.16", default-features = false }
 lambda_runtime = "0.13.0"
 log = "0.4"
 mockall = "0.13"
@@ -70,7 +70,9 @@ opentelemetry-otlp = "0.32"
 opentelemetry_sdk = "0.32"
 pretty_assertions = "1.4.1"
 rand = "0.10"
-jsonschema = "0.29"
+# No default features: they let a schema, including one in a user's policy, read
+# files and URLs through `$ref`.
+jsonschema = { version = "0.29", default-features = false }
 # One crypto backend for every user, so the workspace builds a single provider.
 jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
 regex = "1.11"
@@ -84,7 +86,7 @@ serial_test = "3"
 sha2 = "0.10"
 subtle = "2.4"
 tempfile = "3"
-thiserror = "1.0.68"
+thiserror = "2.0"
 tokio = "1"
 tower = "0.5"
 tower-http = "0.6"
