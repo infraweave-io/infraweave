@@ -1,0 +1,25 @@
+# Builds the static Linux binaries for build_image.sh, with the same musl-gcc
+# that .github/workflows/binaries.yml uses. It copies nothing: the workspace is
+# mounted at run time, and the target dir and cargo home live under target/.
+ARG RUST_VERSION
+FROM rust:${RUST_VERSION}-slim-bookworm
+ARG RUST_VERSION
+
+# git: the build script of regorus calls it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git musl-tools \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add "$(uname -m)-unknown-linux-musl"
+
+# Use the toolchain of the image, so rustup does not install the developer
+# components from rust-toolchain.toml.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
+# Name the compiler: on arm64 the cc crate looks for aarch64-linux-musl-gcc,
+# which musl-tools does not ship.
+ENV CC_x86_64_unknown_linux_musl=musl-gcc
+ENV CC_aarch64_unknown_linux_musl=musl-gcc
+
+WORKDIR /workspace
+
+# build_image.sh runs it as the calling user instead, who owns the workspace.
+USER nobody

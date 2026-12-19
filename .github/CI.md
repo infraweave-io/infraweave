@@ -128,6 +128,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
 - **Default JSON configs** under `.github/vars/`:
   - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
+    Every target is built natively with `cargo`, so `runner` must have the architecture of `rust_target`: the arm64 Linux targets need an arm64 runner such as `ubuntu-24.04-arm`. The `*-linux-musl` targets use `musl-gcc` from `musl-tools`. The former `cross` key is ignored; a `TARGETS` variable that pairs an arm64 target with `ubuntu-latest` must be updated.
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
 Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).

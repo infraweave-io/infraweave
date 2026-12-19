@@ -71,27 +71,6 @@ if ! command -v jq &> /dev/null; then
     exit 1
 fi
 
-# Check if rustup is installed
-if ! command -v rustup &> /dev/null; then
-    echo "Error: rustup is not installed. Please install Rust toolchain first." >&2
-    echo "  Visit: https://rustup.rs/" >&2
-    exit 1
-fi
-
-# Check if cargo is installed
-if ! command -v cargo &> /dev/null; then
-    echo "Error: cargo is not installed. Please install Rust toolchain first." >&2
-    echo "  Visit: https://rustup.rs/" >&2
-    exit 1
-fi
-
-# Check if cross is installed (required for building Linux targets)
-if ! command -v cross &> /dev/null; then
-    echo "Error: cross is not installed but is required for building Linux targets." >&2
-    echo "  Install it with: cargo install cross --git https://github.com/cross-rs/cross" >&2
-    exit 1
-fi
-
 # Check if docker buildx bake is available
 if ! docker buildx bake --help &> /dev/null; then
     echo "Error: docker buildx bake is not available." >&2
@@ -232,13 +211,45 @@ select_combination() {
 # Target is always musl for Linux Docker images
 TARGET_DEFAULT=musl
 
-# Build binary function (always uses cross for Linux musl targets)
+# Runs cargo in the musl builder container, for the platform of the image.
+cargo_musl() {
+    local platform=$1
+    local target_dir=$2
+    shift 2
+
+    local rust_version
+    rust_version=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "${SCRIPT_DIR}/rust-toolchain.toml")
+    if [[ -z "$rust_version" ]]; then
+        echo "Error: no channel found in rust-toolchain.toml" >&2
+        return 1
+    fi
+
+    local image
+    image="infraweave-musl-builder:${rust_version}-$(extract_platform_arch "$platform")"
+    # The Dockerfile copies nothing, so send it without a build context.
+    docker buildx build --load --platform "$platform" \
+        --build-arg "RUST_VERSION=${rust_version}" \
+        --tag "$image" - < "${SCRIPT_DIR}/Dockerfile.musl-builder" || return 1
+
+    docker run --rm --platform "$platform" \
+        --user "$(id -u):$(id -g)" \
+        --env HOME=/tmp \
+        --env "CARGO_HOME=/workspace/${target_dir}/cargo-home" \
+        --env "CARGO_TARGET_DIR=/workspace/${target_dir}" \
+        --volume "${SCRIPT_DIR}:/workspace" \
+        "$image" cargo "$@"
+}
+
+# Build binary function (static musl binary, built in a container)
 build_binary() {
     local bin=$1
     local rust_target=$2
-    local platform_arch=$3
+    local platform=$3
+    local platform_arch=$4
 
-    local binary_path="target/${rust_target}/release/${bin}"
+    # Apart from the host's own target dir, which holds other build scripts.
+    local target_dir="target/musl-${platform_arch}"
+    local binary_path="${target_dir}/${rust_target}/release/${bin}"
     local binary_dest="binaries/${bin}-linux-${platform_arch}-musl"
 
     # Check if binary already exists and is up-to-date
@@ -255,20 +266,17 @@ build_binary() {
     echo "Building binary..."
     echo "  bin: $bin"
     echo "  rust_target: $rust_target"
-    echo "  using: cross"
+    echo "  using: cargo in a ${platform} container"
+    if [[ "$(docker version --format '{{.Server.Arch}}')" != "$platform_arch" ]]; then
+        echo "  note: ${platform} is emulated on this machine, so this build is slow"
+    fi
     echo ""
 
-    # Ensure Rust target is installed
-    if ! rustup target list --installed | grep -q "^${rust_target}$"; then
-        echo "Installing Rust target: $rust_target"
-        rustup target add "$rust_target"
-    fi
-
-    # Build the binary using cross
-    if ! cross build --release --locked --target "$rust_target" --bin "$bin"; then
+    if ! cargo_musl "$platform" "$target_dir" \
+        build --release --locked --target "$rust_target" --bin "$bin"; then
         echo "" >&2
-        echo "Error: Cross compilation failed for target: $rust_target" >&2
-        echo "  Suggestion: Try running 'cargo clean' and then retry the build" >&2
+        echo "Error: Build failed for target: $rust_target" >&2
+        echo "  Suggestion: Try removing ${target_dir} and then retry the build" >&2
         exit 1
     fi
 
@@ -375,7 +383,7 @@ TOFU_VERSION="$(tr -d '[:space:]' < "${SCRIPT_DIR}/.tofu-version")"
 export TOFU_VERSION
 
 # Validate the output mode before the (slow) binary build, so a missing REGISTRY
-# fails immediately rather than after a full cross-compile.
+# fails immediately rather than after a full compile.
 #
 # Pushing to the default local-only prefix would otherwise fail inside buildx
 # with a less obvious error.
@@ -396,13 +404,11 @@ else
     BAKE_OUTPUT_FLAG="--load"
 fi
 
-echo "Building Linux binary with cross"
-
 cd "$SCRIPT_DIR"
 
 # Build the binary (unless skipped)
 if [[ "$SKIP_BINARY" = "false" ]]; then
-    build_binary "$BIN" "$RUST_TARGET" "$PLATFORM_ARCH"
+    build_binary "$BIN" "$RUST_TARGET" "$PLATFORM" "$PLATFORM_ARCH"
 else
     echo "Skipping binary build (--skip-binary flag set)"
     echo ""
