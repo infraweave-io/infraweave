@@ -561,6 +561,53 @@ fn missing_audience_is_rejected() {
 }
 
 #[test]
+fn claims_of_the_wrong_type_are_rejected() {
+    for claim in ["aud", "iss", "exp", "nbf"] {
+        let backend = FakeBackend::github();
+        let mut claims = github_claims();
+        claims[claim] = json!({ "unexpected": true });
+
+        assert_error(
+            run(&backend, &request_body(&sign(&claims), None)),
+            401,
+            "invalid_token",
+        );
+        assert!(backend.token_requests().is_empty(), "{claim}");
+    }
+}
+
+#[test]
+fn unknown_critical_header_is_rejected() {
+    let backend = FakeBackend::github();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(KID.to_string());
+    header.crit = Some(vec!["unknown-extension".to_string()]);
+    let token = jsonwebtoken::encode(&header, &github_claims(), &keys().signing).unwrap();
+
+    assert_error(
+        run(&backend, &request_body(&token, None)),
+        401,
+        "invalid_token",
+    );
+}
+
+#[test]
+fn unusable_jwk_does_not_shadow_key_with_same_kid() {
+    let _env = env_guard();
+    let mut backend = FakeBackend::github();
+    backend.documents.insert(
+        JWKS_URI.to_string(),
+        json!({ "keys": [
+            { "kty": "AKP", "alg": "ML-DSA-44", "kid": KID, "pub": "AA" },
+            { "kty": "RSA", "alg": "RS256", "kid": KID },
+            keys().jwk.clone(),
+        ] }),
+    );
+
+    run(&backend, &request_body(&sign(&github_claims()), None)).unwrap();
+}
+
+#[test]
 fn expired_token_is_rejected() {
     let backend = FakeBackend::github();
     let now = unix_now();
@@ -636,7 +683,7 @@ fn algorithm_not_configured_for_issuer_is_rejected() {
     let token = sign_with(
         &github_claims(),
         Algorithm::HS256,
-        &EncodingKey::from_secret(n.as_bytes()),
+        &EncodingKey::from_secret(n.as_bytes()).unwrap(),
         Some(KID),
     );
     assert_error(

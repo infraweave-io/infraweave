@@ -19,7 +19,7 @@ use axum::{
     Json,
 };
 use jsonwebtoken::{
-    jwk::{Jwk, JwkSet, PublicKeyUse},
+    jwk::{AlgorithmParameters, Jwk, JwkSet, PublicKeyUse},
     Algorithm, DecodingKey, Validation,
 };
 use serde::{Deserialize, Serialize};
@@ -527,11 +527,13 @@ async fn fetch_jwks<B: ExchangeBackend>(
         .get("keys")
         .and_then(Value::as_array)
         .ok_or_else(|| ExchangeError::Upstream("JWKS document has no keys array".into()))?;
-    // Parse keys one by one so a single unsupported key type does not take
-    // the whole set down.
+    // Parse keys one by one so a single unsupported key does not take the whole
+    // set down. Unknown key types and malformed keys parse as `Other`; drop them
+    // so they cannot shadow a usable key with the same `kid`.
     let keys = raw_keys
         .iter()
         .filter_map(|key| serde_json::from_value::<Jwk>(key.clone()).ok())
+        .filter(|key| !matches!(key.algorithm, AlgorithmParameters::Other(_)))
         .collect();
     Ok(JwkSet { keys })
 }
