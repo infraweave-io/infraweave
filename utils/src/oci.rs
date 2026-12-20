@@ -5,7 +5,7 @@ use env_defs::{
     OciManifest,
 };
 use flate2::{write::GzEncoder, Compression};
-use oci_distribution::Reference;
+use oci_client::Reference;
 use regorus::Engine as RegoEngine;
 use reqwest::{header, Client};
 use sha2::Digest;
