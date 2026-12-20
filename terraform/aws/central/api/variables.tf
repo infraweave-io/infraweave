@@ -81,14 +81,9 @@ variable "workload_runner_launch_role_arns" {
   description = "Allowed workload runner-launch role ARNs the web API may assume."
 }
 
-variable "publish_auth_rego_policy" {
-  description = "Rego policy used by the web API to authorize publish requests."
+variable "access_table_name" {
+  description = "Table holding the web API's authorization policies (AUTHZ#publish, AUTHZ#access, AUTHZ#exchange)."
   type        = string
-  default     = <<-EOT
-    package infraweave.authz
-
-    default allow := false
-  EOT
 }
 
 variable "is_primary_region" {

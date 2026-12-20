@@ -1,8 +1,6 @@
 locals {
-  function_name                    = "infraweave-api-${var.environment}"
-  webserver_api_function_name      = "infraweave-central-api-${var.environment}"
-  publish_auth_rego_parameter_name = "/infraweave/${var.environment}/publish_auth.rego"
-  publish_auth_rego_policy         = var.publish_auth_rego_policy
+  function_name               = "infraweave-api-${var.environment}"
+  webserver_api_function_name = "infraweave-central-api-${var.environment}"
 }
 
 resource "aws_lambda_function" "api" {
@@ -81,8 +79,8 @@ resource "aws_lambda_function" "webserver-api" {
       NOTIFICATION_TOPIC_ARN              = var.notification_topic_arn
       AWS_XRAY_CONTEXT_MISSING            = "LOG_ERROR"
       RUST_LOG                            = "info"
-      AUTH_PUBLISH_IDENTITY_PROVIDER      = "github_oidc"
-      AUTH_PUBLISH_REGO_POLICY_PARAMETER  = local.publish_auth_rego_parameter_name
+      AUTH_ACCESS_TABLE_NAME              = var.access_table_name
+      AUTH_ACCESS_TABLE_REGION            = var.region
 
       LOG_FORMAT            = "plain"
       ECS_CLUSTER           = "terraform-ecs-cluster-${var.environment}"
@@ -93,16 +91,6 @@ resource "aws_lambda_function" "webserver-api" {
       TELEMETRY_ENVIRONMENT = var.telemetry_environment
     }
   }
-
-  region = var.region
-}
-
-resource "aws_ssm_parameter" "publish_auth_rego_policy" {
-  name        = local.publish_auth_rego_parameter_name
-  description = "InfraWeave publish authorization Rego policy"
-  type        = "String"
-  value       = local.publish_auth_rego_policy
-  overwrite   = true
 
   region = var.region
 }
@@ -307,12 +295,12 @@ data "aws_iam_policy_document" "webserver_lambda_policy_document" {
   }
 
   statement {
-    sid = "ReadPublishAuthRegoPolicy"
+    sid = "ReadAccessAuthz"
     actions = [
-      "ssm:GetParameter",
+      "dynamodb:GetItem",
     ]
     resources = [
-      aws_ssm_parameter.publish_auth_rego_policy.arn,
+      "arn:aws:dynamodb:*:${var.account_id}:table/${var.access_table_name}",
     ]
   }
 

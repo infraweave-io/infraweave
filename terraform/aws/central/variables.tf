@@ -138,13 +138,25 @@ variable "auth_config" {
 }
 
 variable "publish_auth_rego_policy" {
-  description = "Rego policy used by the web API to authorize publish requests."
+  description = "Rego policy (package infraweave.publish) the web API asks whether a caller may publish; see internal-api/src/publish_auth/README.md. The default denies every publish."
   type        = string
   default     = <<-EOT
-    package infraweave.authz
+    package infraweave.publish
 
     default allow := false
   EOT
+}
+
+variable "api_access_rego_policy" {
+  description = "Rego policy (package infraweave.access) the web API asks what a caller may do in a project; see internal-api/src/access/README.md. Null uses the example policy shipped with this module (access.rego)."
+  type        = string
+  default     = null
+}
+
+variable "api_exchange_rego_policy" {
+  description = "Rego policy (package infraweave.exchange) for exchanging CI OIDC tokens; see internal-api/src/token_exchange/README.md. Null leaves token exchange unconfigured, so it is refused."
+  type        = string
+  default     = null
 }
 
 variable "chat_api_endpoint" {
