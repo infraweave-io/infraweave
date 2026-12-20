@@ -583,6 +583,68 @@ async fn http_get_bytes(path: &str) -> Result<Vec<u8>> {
         .context("Failed to read response body bytes")
 }
 
+/// A response from [`http_forward`], passed on as received.
+pub struct ForwardedResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub next_token: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// An authenticated request to the logged-in API whose response comes back as
+/// is, error statuses included, for proxying it (`infraweave local up
+/// --registry-proxy`). `path_and_query` starts with `/api/`.
+pub async fn http_forward(
+    method: &str,
+    path_and_query: &str,
+    json_body: Option<Vec<u8>>,
+) -> Result<ForwardedResponse> {
+    let endpoint = get_api_endpoint()?;
+    let token = get_bearer_token().await?;
+    let url = format!("{}{}", endpoint.trim_end_matches('/'), path_and_query);
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .with_context(|| format!("Invalid HTTP method {}", method))?;
+
+    let mut request = shared_client()
+        .request(method.clone(), &url)
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Accept-Encoding", "gzip, deflate, br, zstd");
+    if let Some(body) = json_body {
+        request = request
+            .header("Content-Type", "application/json")
+            .body(body);
+    }
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("Failed to make request to {}", url))?;
+    log_trace_id(&response, method.as_str(), &url);
+
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let (status, content_type, next_token) = (
+        response.status().as_u16(),
+        header("content-type"),
+        header(NEXT_TOKEN_HEADER),
+    );
+    let body = response
+        .bytes()
+        .await
+        .context("Failed to read response body")?
+        .to_vec();
+    Ok(ForwardedResponse {
+        status,
+        content_type,
+        next_token,
+        body,
+    })
+}
+
 pub fn is_not_found_error(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     msg.contains("status 404") || msg.contains("404 Not Found")
