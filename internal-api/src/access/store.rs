@@ -40,6 +40,7 @@ pub(crate) trait AccessStore: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<Entitlements>>>;
     fn get_authz(&self) -> BoxFuture<'_, Result<Option<AuthzItem>>>;
     fn get_exchange_authz(&self) -> BoxFuture<'_, Result<Option<AuthzItem>>>;
+    fn get_publish_authz(&self) -> BoxFuture<'_, Result<Option<AuthzItem>>>;
 }
 
 #[cfg(feature = "aws")]
@@ -58,6 +59,7 @@ mod dynamo {
     const ENTITLEMENTS_SK: &str = "ENTITLEMENTS";
     const AUTHZ_PK: &str = "AUTHZ#access";
     const EXCHANGE_AUTHZ_PK: &str = "AUTHZ#exchange";
+    const PUBLISH_AUTHZ_PK: &str = "AUTHZ#publish";
     const AUTHZ_SK: &str = "CURRENT";
 
     type Item = HashMap<String, AttributeValue>;
@@ -100,14 +102,14 @@ mod dynamo {
             Ok(output.item)
         }
 
-        async fn get_authz_item(&self, pk: &str, what: &str) -> Result<Option<AuthzItem>> {
+        async fn get_authz_item(&self, pk: &str, label: &str) -> Result<Option<AuthzItem>> {
             self.get_item(pk.to_string(), AUTHZ_SK)
                 .await
-                .with_context(|| format!("reading {}", what))?
+                .with_context(|| format!("reading {}", label))?
                 .as_ref()
                 .map(parse_authz)
                 .transpose()
-                .with_context(|| format!("parsing {} item", what))
+                .with_context(|| format!("parsing {} item", label))
         }
     }
 
@@ -186,6 +188,10 @@ mod dynamo {
 
         fn get_exchange_authz(&self) -> BoxFuture<'_, Result<Option<AuthzItem>>> {
             Box::pin(self.get_authz_item(EXCHANGE_AUTHZ_PK, "exchange authz"))
+        }
+
+        fn get_publish_authz(&self) -> BoxFuture<'_, Result<Option<AuthzItem>>> {
+            Box::pin(self.get_authz_item(PUBLISH_AUTHZ_PK, "publish authz"))
         }
     }
 
@@ -288,6 +294,7 @@ pub(crate) mod memory {
         entitlements: Mutex<HashMap<String, Entitlements>>,
         authz: Mutex<Option<AuthzItem>>,
         exchange_authz: Mutex<Option<AuthzItem>>,
+        publish_authz: Mutex<Option<AuthzItem>>,
         /// Every call fails, as a table outage would.
         pub fail: AtomicBool,
         pub entitlement_reads: AtomicUsize,
@@ -308,6 +315,10 @@ pub(crate) mod memory {
 
         pub(crate) fn set_exchange_authz(&self, authz: Option<AuthzItem>) {
             *self.exchange_authz.lock().unwrap() = authz;
+        }
+
+        pub(crate) fn set_publish_authz(&self, authz: Option<AuthzItem>) {
+            *self.publish_authz.lock().unwrap() = authz;
         }
 
         fn check(&self) -> Result<()> {
@@ -343,6 +354,13 @@ pub(crate) mod memory {
             Box::pin(async move {
                 self.check()?;
                 Ok(self.exchange_authz.lock().unwrap().clone())
+            })
+        }
+
+        fn get_publish_authz(&self) -> BoxFuture<'_, Result<Option<AuthzItem>>> {
+            Box::pin(async move {
+                self.check()?;
+                Ok(self.publish_authz.lock().unwrap().clone())
             })
         }
     }

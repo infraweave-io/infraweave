@@ -60,18 +60,12 @@ Source: [`mod.rs`](mod.rs).
 
 ## Configuration
 
-Enable by pointing at the cloud parameter that holds the Rego policy. Without
-this the rule is off and all publishes are denied. The provider is detected
+The Rego policy is the access table item `PK = AUTHZ#publish`, `SK = CURRENT`
+(attribute `rego`), next to the access and exchange authz; see
+[../access/README.md](../access/README.md). The table is
+`AUTH_ACCESS_TABLE_NAME`, and the text is cached for 60 seconds. Without the
+item (or without the table) all publishes are denied. The provider is detected
 automatically from the JWT `iss` claim - no provider env var.
-
-| Variable | Description | Default |
-|---|---|---|
-| `AUTH_PUBLISH_REGO_POLICY_PARAMETER` | Cloud parameter name containing the raw Rego policy source (AWS SSM Parameter Store, Azure App Configuration, ...) | *(disabled when unset)* |
-| `AUTH_PUBLISH_REGO_POLICY_CACHE_TTL_SECONDS` | Warm-process policy cache TTL | `300` |
-
-The actual read is delegated to `env_common::interface::read_config_parameter`,
-which dispatches to the active cloud backend - internal-api itself has no
-cloud SDK dependency.
 
 All authorization policy choices live in Rego. Do not configure tenant,
 actor prefixes, track sets, track exemptions, repository pins, or monorepo
@@ -102,12 +96,26 @@ The API passes Rego an input with two top-level fields:
 }
 ```
 
+`request.action` is what the caller asks for:
+
+| Action | Route | `track` | `from_track` |
+|---|---|---|---|
+| `publish` | `POST /api/v1/{module,stack,provider,policy}/publish` | the published track (none for providers and policies) | - |
+| `promote` | `POST /api/v1/{module,stack}/promote` | the target track | the source track |
+| `deprecate` | `PUT /api/v1/{module,stack}/{track}/{name}/{version}/deprecate` | the deprecated version's track | - |
+
+Promote and deprecate also need their own scope (`iw/module:promote`
+and `module:deprecate`, or `stack:promote` and `stack:deprecate`), so a token that may publish to dev cannot release unless
+it was granted that scope too. A policy that ignores `action` treats them like
+a publish to `track`; check `action` to require more for releases, e.g. only
+`dev` for `publish` and a trusted ref for `promote`.
+
 Default policies should use only `identity` and `request`.
 
 ## Policy Examples
 
 The API does not install a bundled default publish policy. It reads the active
-policy from `AUTH_PUBLISH_REGO_POLICY_PARAMETER`; without that setting,
+policy from the `AUTHZ#publish` access table item; without that item,
 publishes are denied.
 
 A common GitHub OIDC policy is intentionally small and covers one convention:
@@ -121,7 +129,7 @@ one repo per publishable resource.
 | `policy` | `tf-policy-` |
 
 Provider-specific examples live as separate policy files so each one mirrors
-a single raw policy you could store in SSM. They are bundled into the Rust
+a single raw policy you could store as the `AUTHZ#publish` item. They are bundled into the Rust
 test suite via `include_str!`, so renaming an identity fact in Rust without
 updating the example will fail `cargo test`.
 
@@ -166,11 +174,7 @@ Maps GitHub Actions OIDC claims onto identity facts:
 
 ### One Repo Per Resource
 
-Setup:
-
-```bash
-AUTH_PUBLISH_REGO_POLICY_PARAMETER=/infraweave/prod/publish-auth-rego
-```
+Setup: store the policy as the `AUTHZ#publish` item.
 
 The default Rego policy uses `identity.repository_name` as the actor. A repo
 named `infraweave-io/tf-module-s3bucket` can publish `module/s3bucket`; it
@@ -184,11 +188,7 @@ before deploying.
 
 ### Monorepo
 
-Same configuration - the provider is still auto-detected as `github_oidc`:
-
-```bash
-AUTH_PUBLISH_REGO_POLICY_PARAMETER=/infraweave/prod/publish-auth-rego
-```
+Same configuration - the provider is still auto-detected as `github_oidc`.
 
 In Rego, use `identity.workflow_name` or `identity.environment` as the actor.
 For example, a workflow file named `publish-module-s3bucket.yml` can map to
@@ -207,11 +207,7 @@ input.identity.repository == "infraweave-io/modules"
 Use `raw` when the caller comes from AWS IAM, a human/admin JWT issuer, or
 anything else that is not worth hard-coding in Rust.
 
-Setup:
-
-```bash
-AUTH_PUBLISH_REGO_POLICY_PARAMETER=/infraweave/prod/publish-auth-rego
-```
+Setup: store the policy as the `AUTHZ#publish` item.
 
 The provider is auto-detected as `raw` whenever the JWT `iss` claim is
 anything other than the GitHub Actions issuer. AWS IAM publish checks also

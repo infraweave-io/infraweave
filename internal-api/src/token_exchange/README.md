@@ -126,7 +126,9 @@ The output is checked before anything is sent to the token endpoint:
 | `iw/read` | Every other `GET` route, `POST /api/v1/provider/download` |
 | `iw/graph`, `logs`, `changes`, `cost` | The sensitive reads (graphs, job logs, change records and plan details, cost) |
 | `iw/plan`, `apply`, `reapply`, `destroy` | `POST /api/v1/plan`, `/apply`, `/reapply`, `/destroy` |
-| `iw/module:publish`, `stack:publish` | Publish and deprecate modules / stacks |
+| `iw/module:publish`, `stack:publish` | Publish modules / stacks |
+| `iw/module:promote`, `stack:promote` | Promote modules / stacks to another track |
+| `iw/module:deprecate`, `stack:deprecate` | Deprecate module / stack versions |
 | `iw/provider:publish`, `policy:publish` | Publish providers / policies |
 
 Each route needs exactly its own scope; none implies another. The shipped

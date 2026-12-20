@@ -188,33 +188,40 @@ fn ensure_authenticated_user(
     mode.authenticated_route()
 }
 
-/// Ensure the authenticated user has permission to publish a specific resource.
+/// Ensure the authenticated user may publish, promote or deprecate a specific
+/// resource, as the Rego publish policy decides.
 pub(crate) async fn ensure_publish_access(
     mode: AuthMode,
     headers: &HeaderMap,
-    resource_type: &str,
-    resource_name: &str,
-    track: Option<&str>,
+    request: &crate::publish_auth::PublishRequest<'_>,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let resource_desc = match track {
-        Some(track) => format!("{}/{}/{}", resource_type, resource_name, track),
-        None => format!("{}/{}", resource_type, resource_name),
-    };
+    let resource_desc = request.describe();
 
     if let Some(claims) = extract_verified_claims(headers) {
-        if crate::publish_auth::check_publish(&claims, resource_type, resource_name, track).await {
+        if crate::publish_auth::check_publish(&claims, request).await {
             log::info!(
-                "User authorized to publish {} via Rego policy",
+                "User authorized to {} {} via Rego policy",
+                request.action,
                 resource_desc
             );
             return Ok(());
         }
 
-        log::warn!("User has no matching publish grant for {}", resource_desc);
+        log::warn!(
+            "User has no matching {} grant for {}",
+            request.action,
+            resource_desc
+        );
+        // The policy's location and contents are for operators (see the log
+        // line above); the caller learns only what was refused.
         Err((
             StatusCode::FORBIDDEN,
             Json(json!({
-                "error": format!("You do not have permission to publish {}. Configure AUTH_PUBLISH_REGO_POLICY_PARAMETER with the Rego publish policy.", resource_desc)
+                "error": "insufficient_access",
+                "error_description": format!(
+                    "You may not {} {}: the publish policy has no grant for it. Ask an InfraWeave admin to add one.",
+                    request.action, resource_desc
+                )
             })),
         ))
     } else {

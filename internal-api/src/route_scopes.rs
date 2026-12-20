@@ -13,8 +13,12 @@
 //! | `POST /api/v1/apply`                               | `iw/apply`     |
 //! | `POST /api/v1/reapply`                             | `iw/reapply`   |
 //! | `POST /api/v1/destroy`                             | `iw/destroy`   |
-//! | module publish / deprecate                         | `iw/module:publish` |
-//! | stack publish / deprecate                          | `iw/stack:publish` |
+//! | `POST /api/v1/module/publish`                      | `iw/module:publish` |
+//! | `POST /api/v1/stack/publish`                       | `iw/stack:publish` |
+//! | `POST /api/v1/module/promote`                      | `iw/module:promote` |
+//! | module deprecate                                   | `iw/module:deprecate` |
+//! | `POST /api/v1/stack/promote`                       | `iw/stack:promote` |
+//! | stack deprecate                                    | `iw/stack:deprecate` |
 //! | `POST /api/v1/provider/publish`                    | `iw/provider:publish` |
 //! | `POST /api/v1/policy/publish`                      | `iw/policy:publish` |
 //! | `/api/v1/auth/token`, `/api/v1/auth/exchange`, `/api/v1/meta` | nothing (not JWT routes) |
@@ -62,9 +66,15 @@ pub(crate) const SCOPE_PUBLISH_MODULE: &str = "iw/module:publish";
 pub(crate) const SCOPE_PUBLISH_STACK: &str = "iw/stack:publish";
 pub(crate) const SCOPE_PUBLISH_PROVIDER: &str = "iw/provider:publish";
 pub(crate) const SCOPE_PUBLISH_POLICY: &str = "iw/policy:publish";
+/// Promote and deprecate change what release tracks serve, so they need their
+/// own scope: a token that may publish to dev may not release.
+pub(crate) const SCOPE_PROMOTE_MODULE: &str = "iw/module:promote";
+pub(crate) const SCOPE_PROMOTE_STACK: &str = "iw/stack:promote";
+pub(crate) const SCOPE_DEPRECATE_MODULE: &str = "iw/module:deprecate";
+pub(crate) const SCOPE_DEPRECATE_STACK: &str = "iw/stack:deprecate";
 
 /// The scopes held per project (AWS account); the access policy hands these
-/// out. Publishing is per module or stack, not per account.
+/// out. Publishing and promoting are per module or stack, not per account.
 pub(crate) const PROJECT_SCOPES: [&str; 9] = [
     SCOPE_READ,
     SCOPE_GRAPH,
@@ -120,13 +130,15 @@ pub(crate) fn required_scopes(method: &Method, route: &str) -> RouteScopes {
         ("POST", "/api/v1/apply") => RouteScopes::AnyOf(&[SCOPE_APPLY]),
         ("POST", "/api/v1/reapply") => RouteScopes::AnyOf(&[SCOPE_REAPPLY]),
         ("POST", "/api/v1/destroy") => RouteScopes::AnyOf(&[SCOPE_DESTROY]),
-        ("POST", "/api/v1/module/publish")
-        | ("PUT", "/api/v1/module/{track}/{module}/{version}/deprecate") => {
-            RouteScopes::AnyOf(&[SCOPE_PUBLISH_MODULE])
+        ("POST", "/api/v1/module/publish") => RouteScopes::AnyOf(&[SCOPE_PUBLISH_MODULE]),
+        ("POST", "/api/v1/stack/publish") => RouteScopes::AnyOf(&[SCOPE_PUBLISH_STACK]),
+        ("POST", "/api/v1/module/promote") => RouteScopes::AnyOf(&[SCOPE_PROMOTE_MODULE]),
+        ("PUT", "/api/v1/module/{track}/{module}/{version}/deprecate") => {
+            RouteScopes::AnyOf(&[SCOPE_DEPRECATE_MODULE])
         }
-        ("POST", "/api/v1/stack/publish")
-        | ("PUT", "/api/v1/stack/{track}/{stack}/{version}/deprecate") => {
-            RouteScopes::AnyOf(&[SCOPE_PUBLISH_STACK])
+        ("POST", "/api/v1/stack/promote") => RouteScopes::AnyOf(&[SCOPE_PROMOTE_STACK]),
+        ("PUT", "/api/v1/stack/{track}/{stack}/{version}/deprecate") => {
+            RouteScopes::AnyOf(&[SCOPE_DEPRECATE_STACK])
         }
         ("POST", "/api/v1/provider/publish") => RouteScopes::AnyOf(&[SCOPE_PUBLISH_PROVIDER]),
         ("POST", "/api/v1/policy/publish") => RouteScopes::AnyOf(&[SCOPE_PUBLISH_POLICY]),
@@ -406,14 +418,24 @@ mod tests {
                 AnyOf(&[SCOPE_PUBLISH_POLICY]),
             ),
             (
+                Method::POST,
+                "/api/v1/module/promote",
+                AnyOf(&[SCOPE_PROMOTE_MODULE]),
+            ),
+            (
+                Method::POST,
+                "/api/v1/stack/promote",
+                AnyOf(&[SCOPE_PROMOTE_STACK]),
+            ),
+            (
                 Method::PUT,
                 "/api/v1/module/{track}/{module}/{version}/deprecate",
-                AnyOf(&[SCOPE_PUBLISH_MODULE]),
+                AnyOf(&[SCOPE_DEPRECATE_MODULE]),
             ),
             (
                 Method::PUT,
                 "/api/v1/stack/{track}/{stack}/{version}/deprecate",
-                AnyOf(&[SCOPE_PUBLISH_STACK]),
+                AnyOf(&[SCOPE_DEPRECATE_STACK]),
             ),
             (Method::POST, "/api/v1/auth/exchange", Exempt),
             (Method::POST, "/api/v1/auth/token", Exempt),
@@ -482,20 +504,22 @@ mod tests {
     }
 
     #[test]
-    fn publishing_needs_the_scope_of_its_kind() {
+    fn publishing_and_promoting_need_the_scope_of_their_kind() {
         let policy = bridge_policy();
         let routes = [
             (Method::POST, "/api/v1/module/publish", SCOPE_PUBLISH_MODULE),
+            (Method::POST, "/api/v1/module/promote", SCOPE_PROMOTE_MODULE),
             (
                 Method::PUT,
                 "/api/v1/module/{track}/{module}/{version}/deprecate",
-                SCOPE_PUBLISH_MODULE,
+                SCOPE_DEPRECATE_MODULE,
             ),
             (Method::POST, "/api/v1/stack/publish", SCOPE_PUBLISH_STACK),
+            (Method::POST, "/api/v1/stack/promote", SCOPE_PROMOTE_STACK),
             (
                 Method::PUT,
                 "/api/v1/stack/{track}/{stack}/{version}/deprecate",
-                SCOPE_PUBLISH_STACK,
+                SCOPE_DEPRECATE_STACK,
             ),
             (
                 Method::POST,

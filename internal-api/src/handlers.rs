@@ -552,6 +552,70 @@ pub async fn deprecate_stack(payload: &Value) -> Result<Value> {
     .await
 }
 
+/// Promote a module or stack version (`resource_type` "module" or "stack") to
+/// another track. Writes only the target track's catalog items, so the publish
+/// role is scoped to `to_track`.
+pub async fn promote(payload: &Value) -> Result<Value> {
+    use env_common::interface::GenericCloudHandler;
+    use env_common::logic::{promote_module, promote_stack};
+
+    let resource_type = get_param!(payload, "resource_type");
+    let name = get_param!(payload, "name");
+    let from_track = get_param!(payload, "from_track");
+    let from_version = get_param!(payload, "from_version");
+    let to_track = get_param!(payload, "to_track");
+    let to_version = get_param!(payload, "to_version");
+    let comment = payload.get("comment").and_then(|v| v.as_str());
+
+    let handler = GenericCloudHandler::default().await;
+
+    with_publish_scope(
+        resource_type.to_string(),
+        name.to_string(),
+        Some(to_track.to_string()),
+        async {
+            match resource_type {
+                "module" => {
+                    promote_module(
+                        &handler,
+                        name,
+                        from_version,
+                        from_track,
+                        to_version,
+                        to_track,
+                        comment,
+                    )
+                    .await?
+                }
+                "stack" => {
+                    promote_stack(
+                        &handler,
+                        name,
+                        from_version,
+                        from_track,
+                        to_version,
+                        to_track,
+                        comment,
+                    )
+                    .await?
+                }
+                other => return Err(anyhow!("Cannot promote resource type '{}'", other)),
+            }
+
+            info!("{} {} promoted in all regions", resource_type, name);
+
+            Ok(json!({
+                "success": true,
+                "message": format!(
+                    "{} {} {}@{} has been promoted to {}@{} in all regions",
+                    resource_type, name, from_version, from_track, to_version, to_track
+                )
+            }))
+        },
+    )
+    .await
+}
+
 pub async fn publish_module(payload: &Value) -> Result<Value> {
     use env_common::interface::GenericCloudHandler;
     use env_defs::ModuleResp;

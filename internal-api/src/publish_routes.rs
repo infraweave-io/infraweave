@@ -10,6 +10,7 @@ use crate::{
     handlers,
     http_authz::ensure_publish_access,
     http_response::{bad_request, handle_result},
+    publish_auth::PublishRequest,
     runtime::AuthMode,
 };
 
@@ -36,7 +37,13 @@ pub(crate) async fn deprecate_module(
     Path((track, module, version)): Path<(String, String, String)>,
     Json(body): Json<DeprecateModuleBody>,
 ) -> Response {
-    if let Err(e) = ensure_publish_access(mode, &headers, "module", &module, Some(&track)).await {
+    if let Err(e) = ensure_publish_access(
+        mode,
+        &headers,
+        &PublishRequest::deprecate("module", &module, &track),
+    )
+    .await
+    {
         return e.into_response();
     }
 
@@ -71,7 +78,13 @@ pub(crate) async fn deprecate_stack(
     Path((track, stack, version)): Path<(String, String, String)>,
     Json(body): Json<DeprecateModuleBody>,
 ) -> Response {
-    if let Err(e) = ensure_publish_access(mode, &headers, "stack", &stack, Some(&track)).await {
+    if let Err(e) = ensure_publish_access(
+        mode,
+        &headers,
+        &PublishRequest::deprecate("stack", &stack, &track),
+    )
+    .await
+    {
         return e.into_response();
     }
 
@@ -86,6 +99,89 @@ pub(crate) async fn deprecate_stack(
     )
     .await
     .into_response()
+}
+
+/// Copy an existing version to another track. `name` is the module or stack.
+#[derive(Deserialize)]
+pub(crate) struct PromoteBody {
+    name: String,
+    from_track: String,
+    from_version: String,
+    to_track: String,
+    to_version: String,
+    comment: Option<String>,
+}
+
+async fn promote(
+    mode: AuthMode,
+    headers: HeaderMap,
+    resource_type: &str,
+    body: PromoteBody,
+) -> Response {
+    for (field, value) in [
+        ("name", &body.name),
+        ("from_track", &body.from_track),
+        ("from_version", &body.from_version),
+        ("to_track", &body.to_track),
+        ("to_version", &body.to_version),
+    ] {
+        if value.is_empty() {
+            return handle_result(Err(bad_request(format!("Missing '{}' parameter", field))))
+                .await
+                .into_response();
+        }
+    }
+
+    let request =
+        PublishRequest::promote(resource_type, &body.name, &body.from_track, &body.to_track);
+    if let Err(e) = ensure_publish_access(mode, &headers, &request).await {
+        return e.into_response();
+    }
+
+    handle_result(
+        handlers::promote(&json!({
+            "resource_type": resource_type,
+            "name": body.name,
+            "from_track": body.from_track,
+            "from_version": body.from_version,
+            "to_track": body.to_track,
+            "to_version": body.to_version,
+            "comment": body.comment
+        }))
+        .await,
+    )
+    .await
+    .into_response()
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/module/promote",
+    tag = "publish",
+    request_body = serde_json::Value,
+    responses((status = 200, description = "Module version promoted"))
+))]
+pub(crate) async fn promote_module(
+    mode: AuthMode,
+    headers: HeaderMap,
+    Json(body): Json<PromoteBody>,
+) -> Response {
+    promote(mode, headers, "module", body).await
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/stack/promote",
+    tag = "publish",
+    request_body = serde_json::Value,
+    responses((status = 200, description = "Stack version promoted"))
+))]
+pub(crate) async fn promote_stack(
+    mode: AuthMode,
+    headers: HeaderMap,
+    Json(body): Json<PromoteBody>,
+) -> Response {
+    promote(mode, headers, "stack", body).await
 }
 
 #[derive(Deserialize)]
@@ -174,8 +270,12 @@ pub(crate) async fn publish_module(
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
 
-    if let Err(e) =
-        ensure_publish_access(mode, &headers, "module", &module_name, Some(&module_track)).await
+    if let Err(e) = ensure_publish_access(
+        mode,
+        &headers,
+        &PublishRequest::publish("module", &module_name, Some(&module_track)),
+    )
+    .await
     {
         return e.into_response();
     }
@@ -213,8 +313,12 @@ pub(crate) async fn publish_stack(
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
 
-    if let Err(e) =
-        ensure_publish_access(mode, &headers, "stack", &stack_name, Some(&stack_track)).await
+    if let Err(e) = ensure_publish_access(
+        mode,
+        &headers,
+        &PublishRequest::publish("stack", &stack_name, Some(&stack_track)),
+    )
+    .await
     {
         return e.into_response();
     }
@@ -266,7 +370,13 @@ pub(crate) async fn publish_provider(
         .unwrap_or("unknown")
         .to_string();
 
-    if let Err(e) = ensure_publish_access(mode, &headers, "provider", &provider_name, None).await {
+    if let Err(e) = ensure_publish_access(
+        mode,
+        &headers,
+        &PublishRequest::publish("provider", &provider_name, None),
+    )
+    .await
+    {
         return e.into_response();
     }
 
@@ -300,7 +410,13 @@ pub(crate) async fn publish_policy(
         .unwrap_or("unknown")
         .to_string();
 
-    if let Err(e) = ensure_publish_access(mode, &headers, "policy", &policy_name, None).await {
+    if let Err(e) = ensure_publish_access(
+        mode,
+        &headers,
+        &PublishRequest::publish("policy", &policy_name, None),
+    )
+    .await
+    {
         return e.into_response();
     }
 
