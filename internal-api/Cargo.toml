@@ -40,7 +40,7 @@ axum = { workspace = true }
 regorus = { workspace = true }
 jsonwebtoken = { workspace = true }
 # `util` for `ServiceExt::oneshot` (main_aws_unified and the router tests).
-tower = { version = "0.4", features = ["util"] }
+tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["trace", "cors", "compression-gzip"] }
 urlencoding = { workspace = true }
 # Verifies the access policy item's hash (already in the workspace).
