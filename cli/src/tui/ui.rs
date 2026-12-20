@@ -408,7 +408,8 @@ fn render_confirmation_modal(frame: &mut Frame, area: Rect, app: &App) {
         y: (area.height.saturating_sub(modal_height)) / 2,
         width: modal_width,
         height: modal_height,
-    };
+    }
+    .intersection(area);
 
     // Create a darkened overlay background
     use ratatui::widgets::Clear;
@@ -496,7 +497,8 @@ fn render_filter_modal(frame: &mut Frame, area: Rect, app: &App) {
         y: (area.height.saturating_sub(modal_height)) / 2,
         width: modal_width,
         height: modal_height,
-    };
+    }
+    .intersection(area);
 
     let title = match app.modal_state.filter_type {
         crate::tui::state::modal_state::FilterType::Project => " Filter by Project ",
@@ -543,4 +545,45 @@ fn render_filter_modal(frame: &mut Frame, area: Rect, app: &App) {
     state.select(Some(app.modal_state.filter_selected_index));
 
     frame.render_stateful_widget(list, modal_area, &mut state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::{app::PendingAction, state::modal_state::FilterType};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    /// Renders on a terminal smaller than the modal's preferred size.
+    fn render_small(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn confirmation_modal_is_readable_on_small_terminal() {
+        let mut app = App::new();
+        app.show_confirmation(
+            "Destroy s3bucket/x?".to_string(),
+            0,
+            PendingAction::DestroyDeployment(0),
+        );
+
+        let screen = render_small(&mut app);
+        assert!(screen.contains("Destroy s3bucket/x?"), "{screen}");
+        assert!(screen.contains("[Y] Yes  [N] No"), "{screen}");
+    }
+
+    #[test]
+    fn filter_modal_shows_selection_on_small_terminal() {
+        let mut app = App::new();
+        app.modal_state.show_filter_modal(
+            FilterType::Region,
+            (0..40).map(|i| format!("region-{i}")).collect(),
+            Some("region-35".to_string()),
+        );
+
+        let screen = render_small(&mut app);
+        assert!(screen.contains(">> region-35"), "{screen}");
+    }
 }

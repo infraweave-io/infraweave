@@ -335,7 +335,7 @@ fn render_enhanced_form_fields(f: &mut Frame, area: Rect, state: &ClaimBuilderSt
 
         let mut line_spans = vec![
             Span::styled(label_text, label_style),
-            Span::raw("\n  "),
+            Span::raw("  "),
             Span::styled(display_value, value_style),
         ];
 
@@ -447,7 +447,7 @@ fn render_enhanced_form_fields(f: &mut Frame, area: Rect, state: &ClaimBuilderSt
 
         let mut line_spans = vec![
             Span::styled(label, label_style),
-            Span::raw("\n  "),
+            Span::raw("  "),
             Span::styled(display_value, value_style),
         ];
 
