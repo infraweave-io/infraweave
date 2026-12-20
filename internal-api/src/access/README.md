@@ -92,6 +92,10 @@ compiles it with regorus and reuses it for 60 s. A missing item, a compile or
 evaluation error, or an output of the wrong shape is a 503
 `temporarily_unavailable`, logged with the reason.
 
+Two more items share the shape, both read as text and cached for 60 s:
+`AUTHZ#exchange` ([../token_exchange/README.md](../token_exchange/README.md))
+and `AUTHZ#publish` ([../publish_auth/README.md](../publish_auth/README.md)).
+
 Package `infraweave.access`. Input:
 
 ```json

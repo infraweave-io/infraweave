@@ -1,4 +1,6 @@
 use super::*;
+use crate::access::store::{memory::MemoryAccessStore, AuthzItem};
+use crate::access::{AccessConfig, TestOverride, TEST_OVERRIDE};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard};
 
@@ -16,22 +18,16 @@ const OTHER_ISS: &str = "https://example.com";
 /// Placeholders pinned in m2m_bridge_raw.rego.
 const M2M_BRIDGE_CLIENT_ID: &str = "examplebridgeclientid0000";
 
-/// Serialize tests on the shared env + policy cache and start each from a
-/// clean slate. Hold the returned guard for the lifetime of the test.
+/// The publish authz item the next `publish_allowed` reads; `None` means the
+/// access table has no `AUTHZ#publish` item.
+static POLICY: Mutex<Option<String>> = Mutex::new(None);
+
+/// Serialize tests on the shared policy and start each from a clean slate.
+/// Hold the returned guard for the lifetime of the test.
 fn test_setup() -> MutexGuard<'static, ()> {
     let guard = ENV_LOCK.lock().unwrap();
-    reset_env();
+    *POLICY.lock().unwrap() = None;
     guard
-}
-
-fn reset_env() {
-    for var in [
-        "AUTH_PUBLISH_REGO_POLICY_PARAMETER",
-        "AUTH_PUBLISH_REGO_POLICY_CACHE_TTL_SECONDS",
-    ] {
-        std::env::remove_var(var);
-    }
-    POLICY_CACHE.clear();
 }
 
 fn publish_allowed(
@@ -40,19 +36,33 @@ fn publish_allowed(
     resource_name: &str,
     track: Option<&str>,
 ) -> bool {
+    let store = Arc::new(MemoryAccessStore::default());
+    store.set_publish_authz(POLICY.lock().unwrap().clone().map(|rego| AuthzItem {
+        rego,
+        updated_at: "2026-01-01T00:00:00Z".to_string(),
+    }));
+    let access = TestOverride {
+        config: AccessConfig {
+            table_name: Some("infraweave-access-test".to_string()),
+            ..AccessConfig::default()
+        },
+        store,
+    };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(check_publish(claims, resource_type, resource_name, track))
+        .block_on(TEST_OVERRIDE.scope(
+            access,
+            check_publish(
+                claims,
+                &PublishRequest::publish(resource_type, resource_name, track),
+            ),
+        ))
 }
 
 fn install_policy(policy: String) {
-    std::env::set_var(
-        "AUTH_PUBLISH_REGO_POLICY_PARAMETER",
-        "/infraweave/test/publish-auth-rego",
-    );
-    cache_policy("/infraweave/test/publish-auth-rego".to_string(), policy).unwrap();
+    *POLICY.lock().unwrap() = Some(policy);
 }
 
 fn replace_set(policy: &str, name: &str, values: &[&str]) -> String {
@@ -87,7 +97,7 @@ fn use_jwt_user_raw_policy_with(name: &str, values: &[&str]) {
 }
 
 #[test]
-fn check_publish_requires_policy_parameter_env_var() {
+fn check_publish_requires_the_publish_authz_item() {
     let _guard = test_setup();
     let claims = json!({
         "iss": GITHUB_OIDC_ISS,
@@ -258,9 +268,7 @@ fn rego_input_contains_identity_and_request() {
     let input = publish_rego_input(
         &IdentityProvider::GitHubOidc,
         &identity,
-        "module",
-        "s3bucket",
-        Some("stable"),
+        &PublishRequest::publish("module", "s3bucket", Some("stable")),
     );
 
     assert_eq!(
@@ -300,6 +308,36 @@ fn rego_input_contains_identity_and_request() {
 }
 
 #[test]
+fn rego_input_names_the_action_and_promote_tracks() {
+    let _guard = test_setup();
+    let identity = IdentityProvider::Raw
+        .extract(&json!({"iss": COGNITO_ISS, "sub": "user"}))
+        .unwrap();
+    let request = |r: &PublishRequest| publish_rego_input(&IdentityProvider::Raw, &identity, r);
+
+    let publish = request(&PublishRequest::publish("module", "s3bucket", Some("dev")));
+    assert_eq!(publish.pointer("/request/action"), Some(&json!("publish")));
+    assert_eq!(publish.pointer("/request/track"), Some(&json!("dev")));
+    assert_eq!(publish.pointer("/request/from_track"), None);
+
+    let promote = request(&PublishRequest::promote("stack", "web", "dev", "stable"));
+    assert_eq!(promote.pointer("/request/action"), Some(&json!("promote")));
+    assert_eq!(
+        promote.pointer("/request/resource_type"),
+        Some(&json!("stack"))
+    );
+    assert_eq!(promote.pointer("/request/from_track"), Some(&json!("dev")));
+    assert_eq!(promote.pointer("/request/track"), Some(&json!("stable")));
+
+    let deprecate = request(&PublishRequest::deprecate("module", "s3bucket", "stable"));
+    assert_eq!(
+        deprecate.pointer("/request/action"),
+        Some(&json!("deprecate"))
+    );
+    assert_eq!(deprecate.pointer("/request/track"), Some(&json!("stable")));
+}
+
+#[test]
 fn rego_input_supports_raw_claims() {
     let _guard = test_setup();
     let claims = json!({
@@ -312,9 +350,7 @@ fn rego_input_supports_raw_claims() {
     let input = publish_rego_input(
         &IdentityProvider::Raw,
         &identity,
-        "module",
-        "s3bucket",
-        Some("stable"),
+        &PublishRequest::publish("module", "s3bucket", Some("stable")),
     );
 
     assert_eq!(

@@ -575,9 +575,22 @@ impl AccessContext {
     /// The token exchange authz text (`PK = AUTHZ#exchange`), through the
     /// 60 s cache. A missing or empty item is an error.
     pub(crate) async fn exchange_authz(&self) -> anyhow::Result<String> {
+        self.load_authz_rego(AuthzRegoKind::Exchange).await
+    }
+
+    /// The publish authz text (`PK = AUTHZ#publish`), the same way.
+    pub(crate) async fn publish_authz(&self) -> anyhow::Result<String> {
+        self.load_authz_rego(AuthzRegoKind::Publish).await
+    }
+
+    async fn load_authz_rego(&self, kind: AuthzRegoKind) -> anyhow::Result<String> {
+        let (label, pk, cache) = match kind {
+            AuthzRegoKind::Exchange => ("exchange", "AUTHZ#exchange", &EXCHANGE_AUTHZ_CACHE),
+            AuthzRegoKind::Publish => ("publish", "AUTHZ#publish", &PUBLISH_AUTHZ_CACHE),
+        };
         let table = self.config.table_name.clone().unwrap_or_default();
         if self.use_cache {
-            if let Some(cached) = EXCHANGE_AUTHZ_CACHE.get(&table) {
+            if let Some(cached) = cache.get(&table) {
                 return Ok(cached);
             }
         }
@@ -585,15 +598,17 @@ impl AccessContext {
             .store()
             .await
             .map_err(|e| anyhow::anyhow!("access table unavailable: {:?}", e))?;
-        let item = store.get_exchange_authz().await?.ok_or_else(|| {
-            anyhow::anyhow!("no exchange authz item (PK=AUTHZ#exchange, SK=CURRENT)")
-        })?;
-        if item.rego.trim().is_empty() {
-            return Err(anyhow::anyhow!("exchange authz item is empty"));
+        let item = match kind {
+            AuthzRegoKind::Exchange => store.get_exchange_authz().await?,
+            AuthzRegoKind::Publish => store.get_publish_authz().await?,
         }
-        log::info!("Loaded exchange authz updated_at={}", item.updated_at);
+        .ok_or_else(|| anyhow::anyhow!("no {} authz item (PK={}, SK=CURRENT)", label, pk))?;
+        if item.rego.trim().is_empty() {
+            return Err(anyhow::anyhow!("{} authz item is empty", label));
+        }
+        log::info!("Loaded {} authz updated_at={}", label, item.updated_at);
         if self.use_cache {
-            EXCHANGE_AUTHZ_CACHE.insert(&table, item.rego.clone());
+            cache.insert(&table, item.rego.clone());
         }
         Ok(item.rego)
     }
@@ -715,16 +730,27 @@ impl AuthzAccessCache {
     }
 }
 
-/// The exchange authz text of one table.
-struct AuthzExchangeCache {
+/// The authz items whose `rego` text is returned rather than compiled here.
+#[derive(Clone, Copy)]
+enum AuthzRegoKind {
+    Exchange,
+    Publish,
+}
+
+/// One authz item's `rego` text, for one table.
+struct AuthzRegoCache {
     entry: Mutex<Option<(String, Instant, String)>>,
 }
 
-static EXCHANGE_AUTHZ_CACHE: AuthzExchangeCache = AuthzExchangeCache {
+static EXCHANGE_AUTHZ_CACHE: AuthzRegoCache = AuthzRegoCache {
     entry: Mutex::new(None),
 };
 
-impl AuthzExchangeCache {
+static PUBLISH_AUTHZ_CACHE: AuthzRegoCache = AuthzRegoCache {
+    entry: Mutex::new(None),
+};
+
+impl AuthzRegoCache {
     fn get(&self, table: &str) -> Option<String> {
         let entry = self.entry.lock().ok()?;
         entry

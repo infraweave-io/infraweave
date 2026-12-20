@@ -11,7 +11,7 @@ use env_defs::{CloudProvider, ModuleExample, ModuleManifest};
 use env_utils::to_camel_case;
 use http_client::{
     http_deprecate_module, http_get_all_latest_modules, http_get_all_versions_for_module,
-    http_get_module_version, is_http_mode_enabled, is_not_found_error,
+    http_get_module_version, http_promote_module, is_http_mode_enabled, is_not_found_error,
 };
 use log::{error, info};
 use semver::Prerelease;
@@ -610,31 +610,39 @@ pub struct ModulePromoteArgs {
 }
 
 pub async fn handle_promote(args: ModulePromoteArgs) {
-    if is_http_mode_enabled() {
-        error!("Module promote is not supported in HTTP mode");
-        std::process::exit(1);
-    }
     let to_version = args
         .to_version
         .unwrap_or_else(|| version_for_track(&args.from_version, &args.to_track));
-    let handler = &current_region_handler().await;
     let comment = Some(format!(
         "{}@{}: {}",
         whoami::username().unwrap_or_else(|_| "<unknown>".to_string()),
         whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
         args.comment.unwrap_or_default()
     ));
-    match promote_module(
-        handler,
-        &args.module,
-        &args.from_version,
-        &args.from_track,
-        &to_version,
-        &args.to_track,
-        comment.as_deref(),
-    )
-    .await
-    {
+    let result = if is_http_mode_enabled() {
+        http_promote_module(
+            &args.module,
+            &args.from_track,
+            &args.from_version,
+            &args.to_track,
+            &to_version,
+            comment.as_deref(),
+        )
+        .await
+        .map(|_| ())
+    } else {
+        promote_module(
+            &current_region_handler().await,
+            &args.module,
+            &args.from_version,
+            &args.from_track,
+            &to_version,
+            &args.to_track,
+            comment.as_deref(),
+        )
+        .await
+    };
+    match result {
         Ok(_) => {
             println!(
                 "Module: {} {}@{} has been promoted to {}@{}",

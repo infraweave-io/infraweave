@@ -1004,6 +1004,68 @@ pub async fn http_deprecate_module(
         .context("Failed to parse JSON response")
 }
 
+/// Promote a module version to another track via HTTP API
+pub async fn http_promote_module(
+    module: &str,
+    from_track: &str,
+    from_version: &str,
+    to_track: &str,
+    to_version: &str,
+    comment: Option<&str>,
+) -> Result<Value> {
+    http_promote(
+        "/api/v1/module/promote",
+        module,
+        from_track,
+        from_version,
+        to_track,
+        to_version,
+        comment,
+    )
+    .await
+}
+
+/// Promote a stack version to another track via HTTP API
+pub async fn http_promote_stack(
+    stack: &str,
+    from_track: &str,
+    from_version: &str,
+    to_track: &str,
+    to_version: &str,
+    comment: Option<&str>,
+) -> Result<Value> {
+    http_promote(
+        "/api/v1/stack/promote",
+        stack,
+        from_track,
+        from_version,
+        to_track,
+        to_version,
+        comment,
+    )
+    .await
+}
+
+async fn http_promote(
+    path: &str,
+    name: &str,
+    from_track: &str,
+    from_version: &str,
+    to_track: &str,
+    to_version: &str,
+    comment: Option<&str>,
+) -> Result<Value> {
+    let body = serde_json::json!({
+        "name": name,
+        "from_track": from_track,
+        "from_version": from_version,
+        "to_track": to_track,
+        "to_version": to_version,
+        "comment": comment
+    });
+    http_post(path, &body).await
+}
+
 /// Publish a provider via HTTP API
 pub async fn http_publish_provider(zip_base64: &str, provider_json: &Value) -> Result<Value> {
     let path = "/api/v1/provider/publish";

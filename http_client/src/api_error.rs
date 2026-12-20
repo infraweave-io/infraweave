@@ -95,7 +95,8 @@ impl fmt::Display for ApiError {
                 f,
                 "Forbidden: your sign-in does not have the scope this needs. Sign in with it: \
                  'infraweave login --scope <scope>', e.g. iw/plan, iw/apply, iw/reapply, iw/destroy, \
-                 iw/module:publish, iw/stack:publish, iw/provider:publish or iw/policy:publish."
+                 iw/module:publish, iw/module:promote, iw/module:deprecate, iw/stack:publish, \
+                 iw/stack:promote, iw/stack:deprecate, iw/provider:publish or iw/policy:publish."
             );
         }
         write!(
@@ -156,6 +157,11 @@ mod tests {
         assert!(
             err.to_string()
                 .starts_with("Forbidden: your sign-in does not have the scope"),
+            "{}",
+            err
+        );
+        assert!(
+            err.to_string().contains("infraweave login --scope"),
             "{}",
             err
         );
