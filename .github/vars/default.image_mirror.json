@@ -32,6 +32,10 @@
         "to": "floci:2.5.0"
     },
     {
+        "from": "floci/floci:2.7.0",
+        "to": "floci:2.7.0"
+    },
+    {
         "from": "floci/floci-az:0.17.0",
         "to": "floci-az:0.17.0"
     },

@@ -14,14 +14,19 @@ env:
   CARGO_TERM_VERBOSE: true
   K8S_OPENAPI_ENABLED_VERSION: v1.33
   NEXTEST_VERSION: 0.9.152
+  # The end-to-end tests: the integration-tests crate's e2e binary. They run in
+  # e2e-test.yml, the integration-test shards leave them out. Keep in step with
+  # E2E_FILTER there.
+  E2E_FILTER: "package(integration-tests) & binary(e2e)"
   # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
 
 # runs-on: the repository variable RUNNERS (JSON object, keyed by job id)
 # picks the runner for one job, else RUNNER_DEFAULT, else ubuntu-24.04-arm.
-# build-tests, unit-tests and integration-test share one nextest archive, so
-# their runners must have the same architecture. See "Runners" in .github/CI.md.
+# build-tests, unit-tests, integration-test and e2e-test.yml's e2e share one
+# nextest archive, so their runners must have the same architecture. See
+# "Runners" in .github/CI.md.
 jobs:
   lint:
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['lint'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
@@ -232,12 +237,13 @@ jobs:
           name: nextest-archive
 
       - name: Run nextest
+        # The end-to-end tests run in e2e-test.yml.
         run: |
           export INFRAWEAVE_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/download-cache"
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
           mkdir -p "$INFRAWEAVE_DOWNLOAD_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
           cargo nextest run --archive-file nextest-archive.tar.zst --profile ci \
-            -E "$FILTER" -j "${{ vars.TEST_JOBS || matrix.provider.JOBS }}"
+            -E "($FILTER) - ($E2E_FILTER)" -j "${{ vars.TEST_JOBS || matrix.provider.JOBS }}"
         env: ${{ matrix.provider }}
 
       - name: Upload JUnit report

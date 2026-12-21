@@ -1,0 +1,2 @@
+# Written by tofu init; the harness keeps state and .terraform in the test run dir.
+.terraform.lock.hcl

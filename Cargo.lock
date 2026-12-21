@@ -3917,6 +3917,10 @@ name = "integration-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-config",
+ "aws-credential-types",
+ "aws-sdk-iam",
+ "aws-sdk-sts",
  "axum",
  "base64 0.22.1",
  "bollard",
@@ -3934,6 +3938,7 @@ dependencies = [
  "kube-runtime",
  "log",
  "operator",
+ "percent-encoding",
  "pretty_assertions",
  "rand 0.10.1",
  "reqwest 0.12.24",
