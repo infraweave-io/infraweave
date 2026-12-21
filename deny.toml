@@ -189,6 +189,11 @@ deny = [
     # Wrapper crates can optionally be specified to allow the crate when it
     # is a direct dependency of the otherwise banned crate
     #{ crate = "ansi_term@0.11.0", wrappers = ["this-crate-directly-depends-on-ansi_term"] },
+    # TLS is rustls with aws-lc-rs everywhere. If one of these shows up, a
+    # dependency's default features turned it on: set default-features = false.
+    { crate = "native-tls", reason = "use rustls" },
+    { crate = "openssl-sys", reason = "use rustls with aws-lc-rs" },
+    { crate = "ring", reason = "use aws-lc-rs, one crypto provider in every binary" },
     { crate = "azure_cosmos_queryplan_sys", reason = "ships a prebuilt closed-source native library; keep azure_data_cosmos on 1.0 until it is optional" },
 ]
 

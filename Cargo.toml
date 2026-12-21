@@ -69,7 +69,6 @@ lambda_runtime = "1.5"
 log = "0.4"
 mockall = "0.13"
 oci-client = "0.20"
-openssl = { version = "0.10", features = ["vendored"] }
 opentelemetry = "0.32"
 opentelemetry-http = "0.32"
 opentelemetry-otlp = "0.32"

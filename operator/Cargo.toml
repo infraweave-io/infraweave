@@ -24,7 +24,6 @@ rustls = { workspace = true }
 kube-leader-election = { workspace = true }
 axum = { workspace = true }
 axum-server = { version = "0.9", features = ["tls-rustls"] }
-openssl = { workspace = true }
 
 crd_templator = { path = "../crd-templator" }
 env_common = { path = "../env_common" }
