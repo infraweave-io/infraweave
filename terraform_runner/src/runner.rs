@@ -222,7 +222,13 @@ async fn publish_runner_notification(
                 status: completion.status.to_string(),
             }
         }
-        ExtraData::None => {}
+        // Only a run from GitHub, GitLab or CI has someone to tell: the
+        // webhook processor reports to them, and is the topic's only
+        // subscriber. Without it the topic doesn't exist.
+        ExtraData::None => {
+            info!("No CI context to report the run to; not publishing a runner event");
+            return Ok(());
+        }
     }
 
     let notification = NotificationData {
