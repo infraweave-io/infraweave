@@ -1,0 +1,22 @@
+# Image for `infraweave local up`: the local development server
+# (internal-api-local), which bypasses JWT auth. Never deploy it.
+FROM gcr.io/distroless/cc-debian12
+ARG TARGETOS
+ARG TARGETARCH
+
+COPY --chmod=0755 binaries/internal-api-local-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/internal-api-local
+# Sample provider published on startup; local_setup reads it relative to the
+# working directory.
+COPY integration-tests/providers/aws-5 /app/integration-tests/providers/aws-5
+WORKDIR /app
+
+# Start floci-backed infrastructure. Set FLOCI_ENDPOINT to use a floci that is
+# already running; otherwise the server tries to start one via Docker.
+ENV LOCAL_INFRA=1
+ENV CLOUD_PROVIDER=aws
+ENV PORT=9090
+EXPOSE 9090
+
+USER nonroot:nonroot
+
+ENTRYPOINT ["/usr/local/bin/internal-api-local"]

@@ -18,7 +18,21 @@ swagger = ["internal-api/swagger"]
 internal-api = { path = "../internal-api", default-features = false }
 env_common = { path = "../env_common", features = ["otel"] }
 env_aws_direct = { path = "../env_aws_direct" }
+env_defs = { path = "../defs" }
+# Reads through to a real registry (`local up --registry-proxy`).
+http_client = { path = "../http_client" }
+base64 = { workspace = true }
+urlencoding = { workspace = true }
 testcontainers = { workspace = true }
+# Seed the workload account resources (runner task definition, roles, ...)
+# into floci so deployments take the deployed code path.
+aws-config = { workspace = true }
+aws-sdk-cloudwatchlogs = { workspace = true }
+aws-sdk-ec2 = { workspace = true }
+aws-sdk-ecs = { workspace = true }
+aws-sdk-iam = { workspace = true }
+aws-sdk-sns = { workspace = true }
+aws-sdk-ssm = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 env_logger = "0.11"

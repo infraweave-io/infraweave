@@ -106,6 +106,33 @@ macro_rules! with_backend {
     };
 }
 
+/// A step run after a deployment's access checks, right before its runner
+/// starts. See [`set_before_run_hook`].
+pub type BeforeRunHook = for<'a> fn(
+    &'a env_defs::ApiInfraPayload,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + 'a>,
+>;
+
+static BEFORE_RUN: OnceLock<BeforeRunHook> = OnceLock::new();
+
+/// Set the step run before every deployment's runner starts. The deployed
+/// binaries set none; the local development server uses it to copy in module
+/// versions from a real registry (`local up --registry-proxy`). An error
+/// refuses the run.
+///
+/// Returns false if a hook was already set.
+pub fn set_before_run_hook(hook: BeforeRunHook) -> bool {
+    BEFORE_RUN.set(hook).is_ok()
+}
+
+pub(crate) async fn before_run(payload: &env_defs::ApiInfraPayload) -> anyhow::Result<()> {
+    match BEFORE_RUN.get() {
+        Some(hook) => hook(payload).await,
+        None => Ok(()),
+    }
+}
+
 /// What the router answers with when it refuses a request.
 pub type AuthRejection = (StatusCode, Json<Value>);
 

@@ -307,6 +307,11 @@ enum Commands {
     Logout,
     /// Show your identity and the scopes you can use in each project
     Access,
+    /// Run a local InfraWeave backend in Docker for trying things out
+    Local {
+        #[command(subcommand)]
+        command: LocalCommands,
+    },
     /// Start MCP (Model Context Protocol) server for AI tool integration
     #[command(
         about = "MCP server commands for AI tools like Claude Desktop, VSCode Copilot, etc."
@@ -328,6 +333,56 @@ enum Commands {
         #[arg(long)]
         prerelease: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum LocalCommands {
+    /// Start floci and a local API server in Docker, and point the CLI at it
+    Up {
+        /// Host port for the local API
+        #[arg(long, default_value_t = 9090)]
+        port: u16,
+        /// Local API image (defaults to the published image for this CLI version)
+        #[arg(long)]
+        image: Option<String>,
+        /// Runner image that plan/apply jobs run in (defaults to the published
+        /// image for this CLI version). Must be pullable or already in the local daemon.
+        #[arg(long)]
+        runner_image: Option<String>,
+        /// floci image (defaults to the floci release this CLI is tested with).
+        /// Must be pullable or already in the local daemon; a private image is
+        /// pulled with your Docker login.
+        #[arg(long, value_name = "IMAGE")]
+        floci_image: Option<String>,
+        /// Terraform directory applied to floci once the stack is up, for what
+        /// a real account already has (VPCs, roles, ...). Applied after the
+        /// local seeding, so it can override seeded SSM parameters.
+        #[arg(long)]
+        landing_zone: Option<std::path::PathBuf>,
+        /// Read modules, stacks and providers that are not published locally
+        /// from the API you are logged in to (read only, over its HTTP API).
+        /// Deploying one copies that version into the local setup.
+        #[arg(long)]
+        registry_proxy: bool,
+        /// Pull container images and Helm charts asked from registry FROM from
+        /// registry TO instead, with your Docker login for TO (`docker login TO`
+        /// first). E.g. <account>.dkr.ecr.<region>.amazonaws.com=<another
+        /// account>.dkr.ecr.<region>.amazonaws.com to use a real account's ECR.
+        /// Repeatable. Account registries not mapped are floci's ECR.
+        #[arg(long = "registry-map", value_name = "FROM=TO")]
+        registry_map: Vec<String>,
+        /// Run the runners in this VPC (by Name tag; from the landing zone),
+        /// as the workload module's subnet_ids do when deployed: its private
+        /// subnets and default security group. A runner then reaches what
+        /// lives in the VPC as a caller inside it does, e.g. an EKS cluster's
+        /// private endpoint.
+        #[arg(long, value_name = "NAME")]
+        runner_vpc: Option<String>,
+    },
+    /// Stop and remove the local containers (all local data is lost)
+    Down,
+    /// Show the state of the local containers
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -876,6 +931,7 @@ async fn main() {
         || matches!(cli.command, Commands::Upgrade { .. })
         || matches!(cli.command, Commands::Login { .. })
         || matches!(cli.command, Commands::Logout)
+        || matches!(cli.command, Commands::Local { .. })
         || matches!(cli.command, Commands::Mcp { command: None })
         || matches!(
             cli.command,
@@ -1304,6 +1360,35 @@ async fn main() {
         }
         Commands::Access => {
             commands::access::handle_show(json).await;
+        }
+        Commands::Local { command } => {
+            let result = match command {
+                LocalCommands::Up {
+                    port,
+                    image,
+                    runner_image,
+                    floci_image,
+                    landing_zone,
+                    registry_proxy,
+                    registry_map,
+                    runner_vpc,
+                } => {
+                    commands::local::up(
+                        port,
+                        image,
+                        runner_image,
+                        floci_image,
+                        landing_zone,
+                        registry_proxy,
+                        registry_map,
+                        runner_vpc,
+                    )
+                    .await
+                }
+                LocalCommands::Down => commands::local::down(),
+                LocalCommands::Status => commands::local::status(),
+            };
+            commands::exit_on_err(result);
         }
         Commands::Mcp { command } => {
             match command {

@@ -41,6 +41,82 @@ file.
 
 ## Local Development
 
+### Without a checkout: `infraweave local up`
+
+The CLI can run the local server and floci as Docker containers, then point
+itself at them:
+
+```bash
+infraweave local up      # API on http://localhost:9090, floci on :4566
+infraweave local status
+infraweave local down    # removes both containers; all data is lost
+```
+
+It pulls `ghcr.io/infraweave-io/infraweave/internal-api-local:<cli version>`
+(override with `--image`), which CI builds from the `internal-api-local` binary
+with `bake.local.hcl` and publishes on releases and pre-releases; other CLI
+builds need `--image`. The binary bypasses auth; it is a package of its own,
+so the deployed API never links that code.
+
+Deployments (plan/apply) take the deployed path: `start_runner` assumes the
+workload roles and launches an ECS task, which floci runs as a runner container
+(`--runner-image`, defaulting to the published runner for the CLI version) on
+the `infraweave-local` Docker network. Terraform in that container talks to
+floci. The local API seeds what the central and workload accounts would have:
+the access roles, ECS cluster, runner task definition, log group and SSM
+parameters (`bootstrap_workload` in `src/local_setup.rs`). floci gets the
+Docker socket for this.
+
+#### Landing zone
+
+`--landing-zone <dir>` applies a Terraform directory to floci after the stack
+is up, for what a real account already has before InfraWeave deploys into it
+(VPCs, baseline roles, ...). It runs with the runner image's `tofu`, with
+`AWS_ENDPOINT_URL` pointing at floci, so the provider needs no local-specific
+settings. It is applied after the local seeding and may override it, e.g. the
+SSM parameters that choose the runner's subnets. State is not kept: floci is
+in-memory, so every `local up` applies it from scratch. Provider downloads are
+cached in the `infraweave-local-tf-plugins` volume.
+
+```bash
+infraweave local up --landing-zone examples/local-landing-zone
+```
+
+[`examples/local-landing-zone`](../examples/local-landing-zone/main.tf) is a
+typical company account baseline with nothing InfraWeave-specific in it: a VPC
+with public and private subnets, NAT, a private hosted zone, network IDs in SSM
+under `/landing-zone/network/`, a KMS key, a central log bucket with CloudTrail,
+an account password policy and `PlatformAdmin`/`ReadOnly` roles.
+
+#### Registry proxy
+
+`--registry-proxy` makes the local API read modules, stacks and providers it
+doesn't have from the API you are logged in to (for example staging), over
+that API's HTTP routes, read only. `local up` copies that login to
+`~/.infraweave/registry-proxy/` before switching the CLI to the local endpoint,
+and later `local up`s reuse the copy. Requests are handled like this:
+
+- **Single items and downloads:** if the local answer is an error, the request
+  is forwarded and the real API's answer is returned.
+- **Lists:** the real API's entries the local list lacks are appended.
+- **Deployments:** before the runner starts, the module or stack version is
+  copied into floci, since the runner reads it from there.
+
+A local publish of a module that also exists on the real API keeps its own
+version ordering: copied versions are never made the local latest.
+
+```bash
+infraweave login   # to the real API, if needed
+infraweave local up --registry-proxy
+```
+
+Implemented in `internal-api-local/src/registry_proxy.rs`, so the deployed binaries never link it.
+
+With a checkout, run the server with `cargo run` instead (Quick Start below):
+it rebuilds incrementally and also seeds a sample module. To test the image
+itself, build it with `./build_image.sh internal-api-local linux/arm64` and
+run `infraweave local up --image localhost/internal-api-local:dev-arm64`.
+
 ### Quick Start
 
 **1. Start the local server** (starts a [floci](https://hub.docker.com/r/floci/floci) container via Docker, which emulates DynamoDB and S3):

@@ -26,6 +26,14 @@
         ]
     },
     {
+        "bin": "internal-api-local",
+        "bake-file": "internal-api/bake.local.hcl",
+        "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+        ]
+    },
+    {
         "bin": "infraweave-chat",
         "bake-file": "infraweave-chat/bake.hcl",
         "platforms": [
