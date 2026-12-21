@@ -15,8 +15,9 @@ COPY --chmod=+x binaries/terraform_runner-${TARGETOS}-${TARGETARCH}-musl /usr/lo
 
 WORKDIR /app
 
+# ca-certificates: terraform_runner verifies TLS against the system trust store.
 RUN apk --no-cache update && \
-    apk --no-cache add git libcrypto3 libssl3 aws-cli && \
+    apk --no-cache add ca-certificates git libcrypto3 libssl3 aws-cli && \
     adduser -u 1000 -D -h /home/runner runner && \
     chown runner:runner /app && \
     chown -R 1000:1000 /app
