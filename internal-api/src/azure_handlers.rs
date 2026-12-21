@@ -15,18 +15,52 @@ fn get_azure_credential() -> Result<std::sync::Arc<dyn TokenCredential>> {
         .map_err(|e| anyhow!("Failed to create Azure credentials: {}", e))?)
 }
 
-async fn cosmos_container_client(
-    table: &str,
-) -> Result<azure_data_cosmos::clients::ContainerClient> {
-    use azure_data_cosmos::CosmosClient;
-    let cosmos_endpoint = get_env_var("COSMOS_DB_ENDPOINT")?;
+fn azure_endpoint(url: &str) -> Result<azure_core::http::Url> {
+    azure_core::http::Url::parse(url)
+        .map_err(|e| anyhow!("Invalid Azure endpoint '{}': {}", url, e))
+}
+
+fn blob_service_client() -> Result<azure_storage_blob::BlobServiceClient> {
+    let storage_account = get_env_var("AZURE_STORAGE_ACCOUNT")?;
+    let endpoint = azure_endpoint(&format!(
+        "https://{}.blob.core.windows.net",
+        storage_account
+    ))?;
+    Ok(azure_storage_blob::BlobServiceClient::new(
+        endpoint,
+        Some(get_azure_credential()?),
+        None,
+    )?)
+}
+
+/// Building a Cosmos client starts a driver and reads the account's metadata,
+/// so it is created once per process and shared.
+async fn cosmos_client() -> Result<&'static azure_data_cosmos::CosmosClient> {
+    use azure_data_cosmos::{AccountReference, CosmosClient, RoutingStrategy};
+    static CLIENT: tokio::sync::OnceCell<CosmosClient> = tokio::sync::OnceCell::const_new();
+    CLIENT
+        .get_or_try_init(|| async {
+            let endpoint = azure_endpoint(&get_env_var("COSMOS_DB_ENDPOINT")?)?;
+            let account =
+                AccountReference::with_credential(endpoint.into(), get_azure_credential()?);
+            // No preferred regions: use the account's own region order.
+            let build: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> = Box::pin(
+                CosmosClient::builder()
+                    .build(account, RoutingStrategy::PreferredRegions(Vec::new())),
+            );
+            Ok(build.await?)
+        })
+        .await
+}
+
+async fn cosmos_container_client(table: &str) -> Result<azure_data_cosmos::ContainerClient> {
     let database_name = get_env_var("COSMOS_DB_DATABASE")?;
     let container_name = get_env_var(&format!("COSMOS_CONTAINER_{}", table.to_uppercase()))?;
-    let credential = get_azure_credential()?;
-    let client = CosmosClient::new(&cosmos_endpoint, credential, None)?;
-    Ok(client
-        .database_client(&database_name)
-        .container_client(&container_name))
+    Ok(cosmos_client()
+        .await?
+        .database_client(database_name)
+        .container_client(container_name, None)
+        .await?)
 }
 
 fn get_id(item: &Value) -> Result<String> {
@@ -114,8 +148,8 @@ pub async fn insert_db(payload: &Value) -> Result<Value> {
     // Extract partition key (PK field)
     let pk = get_param!(item, "PK").to_string();
 
-    // Use upsert_item to match Python's upsert behavior (cosmos 0.29+)
-    container_client.upsert_item(&pk, &item, None).await?;
+    // Upsert to match the Python implementation
+    container_client.upsert_item(pk, &id, &item, None).await?;
 
     Ok(json!({
         "statusCode": 200,
@@ -147,13 +181,14 @@ pub async fn transact_write(payload: &Value) -> Result<Value> {
                         .insert("id".to_string(), json!(generated_id));
                 }
                 let pk = get_param!(item, "PK").to_string();
-                container_client.upsert_item(&pk, &item, None).await?;
+                let id = get_param!(item, "id").to_string();
+                container_client.upsert_item(pk, &id, &item, None).await?;
             }
             "Delete" => {
                 let key = op.get("key").ok_or_else(|| anyhow!("Missing key data"))?;
                 let id = get_param!(key, "id").to_string();
                 let pk = get_param!(key, "PK").to_string();
-                container_client.delete_item(&pk, &id, None).await?;
+                container_client.delete_item(pk, &id, None).await?;
             }
             _ => return Err(anyhow!("Unknown operation type: {}", op_type)),
         }
@@ -190,7 +225,7 @@ pub async fn read_db(payload: &Value) -> Result<Value> {
         }
     }
 
-    use azure_data_cosmos::{PartitionKey, Query};
+    use azure_data_cosmos::{FeedScope, Query};
     use futures::StreamExt;
 
     let mut query = Query::from(query_str);
@@ -206,12 +241,11 @@ pub async fn read_db(payload: &Value) -> Result<Value> {
         }
     }
 
-    // Use empty partition key for cross-partition queries
-    let partition_key = PartitionKey::EMPTY;
-
-    // ItemIterator<FeedPage<Value>> streams individual items, not pages
+    // Cross-partition query; the iterator yields items, not pages
     let mut items: Vec<Value> = Vec::new();
-    let mut item_stream = container_client.query_items::<Value>(query, partition_key, None)?;
+    let mut item_stream = container_client
+        .query_items::<Value>(query, FeedScope::full_container(), None)
+        .await?;
 
     while let Some(item_result) = item_stream.next().await {
         items.push(item_result?);
@@ -234,7 +268,6 @@ pub async fn read_db(payload: &Value) -> Result<Value> {
 
 pub async fn upload_file_base64(payload: &Value) -> Result<Value> {
     use azure_core::Bytes;
-    use azure_storage_blob::BlobServiceClient;
     use base64::{engine::general_purpose, Engine as _};
 
     let data = payload
@@ -254,23 +287,17 @@ pub async fn upload_file_base64(payload: &Value) -> Result<Value> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Missing 'base64_content' parameter"))?;
 
-    let storage_account = get_env_var("AZURE_STORAGE_ACCOUNT")?;
-    let endpoint = format!("https://{}.blob.core.windows.net", storage_account);
-    let credential = get_azure_credential()?;
-
     let content = general_purpose::STANDARD
         .decode(content_base64)
         .map_err(|e| anyhow!("Failed to decode base64: {}", e))?;
 
-    let blob_service_client = BlobServiceClient::new(&endpoint, Some(credential), None)?;
-    let blob_client = blob_service_client
+    let blob_client = blob_service_client()?
         .blob_container_client(container_name)
         .blob_client(blob_name);
 
-    let content_length = content.len() as u64;
-    let bytes = Bytes::from(content);
+    // Overwrites an existing blob, as before.
     blob_client
-        .upload(bytes.into(), true, content_length, None)
+        .upload(Bytes::from(content).into(), None)
         .await?;
 
     Ok(json!({
@@ -280,8 +307,6 @@ pub async fn upload_file_base64(payload: &Value) -> Result<Value> {
 }
 
 pub async fn upload_file_url(payload: &Value) -> Result<Value> {
-    use azure_storage_blob::BlobServiceClient;
-
     let data = payload
         .get("data")
         .ok_or_else(|| anyhow!("Missing 'data' parameter"))?;
@@ -299,12 +324,7 @@ pub async fn upload_file_url(payload: &Value) -> Result<Value> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Missing 'url' parameter"))?;
 
-    let storage_account = get_env_var("AZURE_STORAGE_ACCOUNT")?;
-    let endpoint = format!("https://{}.blob.core.windows.net", storage_account);
-    let credential = get_azure_credential()?;
-
-    let blob_service_client = BlobServiceClient::new(&endpoint, Some(credential), None)?;
-    let blob_client = blob_service_client
+    let blob_client = blob_service_client()?
         .blob_container_client(container_name)
         .blob_client(blob_name);
 
@@ -326,10 +346,7 @@ pub async fn upload_file_url(payload: &Value) -> Result<Value> {
     let response = reqwest::get(url).await?;
     let bytes = response.bytes().await?;
 
-    let content_length = bytes.len() as u64;
-    blob_client
-        .upload(bytes.into(), true, content_length, None)
-        .await?;
+    blob_client.upload(bytes.into(), None).await?;
 
     Ok(json!({"object_already_exists": false}))
 }
@@ -606,19 +623,13 @@ pub async fn get_environment_variables(
 }
 
 pub async fn download_file_as_string(container_name: &str, blob_name: &str) -> Result<String> {
-    use azure_storage_blob::BlobServiceClient;
     use futures::StreamExt;
 
-    let storage_account = get_env_var("AZURE_STORAGE_ACCOUNT")?;
-    let endpoint = format!("https://{}.blob.core.windows.net", storage_account);
-    let credential = get_azure_credential()?;
-
-    let blob_service_client = BlobServiceClient::new(&endpoint, Some(credential), None)?;
-    let blob_client = blob_service_client
+    let blob_client = blob_service_client()?
         .blob_container_client(container_name)
         .blob_client(blob_name);
 
-    let mut stream = blob_client.download(None).await?.into_body();
+    let mut stream = blob_client.download(None).await?.body;
     let mut data = Vec::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
@@ -637,34 +648,28 @@ pub async fn download_file_as_string_from_region(
 }
 
 pub async fn download_file(container_name: &str, blob_name: &str) -> Result<Response> {
-    use azure_storage_blob::BlobServiceClient;
     use futures::StreamExt;
 
-    let storage_account = get_env_var("AZURE_STORAGE_ACCOUNT")?;
-    let endpoint = format!("https://{}.blob.core.windows.net", storage_account);
-    let credential = get_azure_credential()?;
-
-    let blob_service_client = BlobServiceClient::new(&endpoint, Some(credential), None)?;
-    let blob_client = blob_service_client
+    let blob_client = blob_service_client()?
         .blob_container_client(container_name)
         .blob_client(blob_name);
 
     let response = blob_client.download(None).await?;
 
     let content_length = response
-        .headers()
+        .headers
         .iter()
         .find(|(k, _)| k.as_str().eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.as_str().parse::<u64>().ok());
 
     let content_type = response
-        .headers()
+        .headers
         .iter()
         .find(|(k, _)| k.as_str().eq_ignore_ascii_case("content-type"))
         .map(|(_, v)| v.as_str().to_string())
         .unwrap_or_else(|| "application/octet-stream".to_string());
 
-    let stream = response.into_body();
+    let stream = response.body;
     let body_stream = stream.map(|res| {
         res.map(|content| content)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))

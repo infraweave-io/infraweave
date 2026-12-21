@@ -37,10 +37,14 @@ warnings = "deny"
 anyhow = "1.0"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }
-azure_core = "0.30"
-azure_data_cosmos = "0.29"
-azure_identity = "0.30"
-azure_storage_blob = "0.7"
+azure_core = "1.1"
+# Cosmos 1.1 (driver 1.1.1+) requires azure_cosmos_queryplan_sys, a prebuilt
+# closed-source native library. Stay on 1.0 until that is optional; deny.toml bans it.
+azure_data_cosmos = "~1.0"
+# Not used in code: only keeps azure_data_cosmos on driver 1.0.
+azure_data_cosmos_driver = "~1.0"
+azure_identity = "1.0"
+azure_storage_blob = "1.1"
 base64 = "0.22"
 # aws-lc-rs instead of the default ring: one crypto provider in every binary.
 testcontainers = { version = "0.27.3", default-features = false, features = ["aws-lc-rs"] }
@@ -51,7 +55,8 @@ chrono = "0.4"
 dirs = "5.0"
 env_logger = "0.11"
 fern = "0.6"
-futures = "0.3"
+# 0.3.32: azure_storage_blob 1.1 uses UnboundedReceiver::recv but only asks for 0.3.
+futures = "0.3.32"
 hcl-rs = "0.19.7"
 heck = "0.5"
 hmac = "0.12"

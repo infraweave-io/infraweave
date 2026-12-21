@@ -11,7 +11,7 @@ publish.workspace = true
 # development server is its own package, internal-api-local.
 default = ["aws", "azure"]
 aws = ["lambda_runtime", "subtle", "dep:aws-config", "dep:aws-sdk-dynamodb"]
-azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_storage_blob"]
+azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_data_cosmos_driver", "azure_storage_blob"]
 swagger = ["dep:utoipa", "dep:utoipa-swagger-ui"]
 
 [dependencies]
@@ -62,11 +62,13 @@ subtle = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
 aws-sdk-dynamodb = { workspace = true, optional = true }
 
-# Azure dependencies (optional) - using latest versions
+# Azure dependencies (optional)
 azure_core = { workspace = true, optional = true }
 azure_identity = { workspace = true, optional = true }
 azure_storage_blob = { workspace = true, optional = true }
 azure_data_cosmos = { workspace = true, optional = true }
+# Version pin only, see the root Cargo.toml.
+azure_data_cosmos_driver = { workspace = true, optional = true }
 graph = { path = "../graph" }
 
 [dev-dependencies]
