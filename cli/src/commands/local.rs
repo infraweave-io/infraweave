@@ -13,7 +13,7 @@
 
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -50,6 +50,7 @@ pub async fn up(
     image: Option<String>,
     runner_image: Option<String>,
     floci_image: Option<String>,
+    floci_env: Vec<String>,
     landing_zone: Option<PathBuf>,
     registry_proxy: bool,
     registry_map: Vec<String>,
@@ -61,6 +62,11 @@ pub async fn up(
     // Checked before anything starts, so a typo doesn't cost a full startup.
     let landing_zone = landing_zone.map(|dir| landing_zone_dir(&dir)).transpose()?;
     let registry_map = parse_registry_map(&registry_map)?;
+    let floci_overrides = parse_floci_env(&floci_env)?;
+    let (floci_env, floci_warnings) = resolve_floci_env(&floci_overrides);
+    for warning in &floci_warnings {
+        eprintln!("{} {}", "warning:".yellow(), warning);
+    }
     // Before the local endpoint replaces the login below.
     let registry_proxy = registry_proxy.then(snapshot_real_login).transpose()?;
     docker(&["info"]).context("Docker is required for `infraweave local`")?;
@@ -83,6 +89,7 @@ pub async fn up(
         &image,
         &runner_image,
         &floci_image,
+        &floci_env,
         registry_proxy.as_ref(),
         &registry_map,
         &endpoint,
@@ -131,6 +138,13 @@ pub async fn up(
     if floci_image != FLOCI_IMAGE {
         println!("  floci image: {}", floci_image);
     }
+    // Names only: a value may be a token, and this output ends up in CI logs.
+    // (An override of one of local up's own settings also prints its values,
+    // in the warning above; none of those takes a secret.)
+    if !floci_overrides.is_empty() {
+        let names: Vec<&str> = floci_overrides.keys().map(String::as_str).collect();
+        println!("  floci env: {}", names.join(", "));
+    }
     if let Some(dir) = &landing_zone {
         println!("  landing zone: {}", dir.display());
     }
@@ -163,6 +177,7 @@ async fn start(
     image: &str,
     runner_image: &str,
     floci_image: &str,
+    floci_env: &BTreeMap<String, String>,
     registry_proxy: Option<&RegistryProxy>,
     registry_map: &[(String, String)],
     endpoint: &str,
@@ -183,40 +198,14 @@ async fn start(
         // floci runs ECS tasks (the runners) as sibling containers.
         "-v".to_string(),
         "/var/run/docker.sock:/var/run/docker.sock".to_string(),
-        "-e".to_string(),
-        format!("FLOCI_SERVICES_DOCKER_NETWORK={}", NETWORK),
-        "-e".to_string(),
-        "FLOCI_STORAGE_MODE=memory".to_string(),
-        "-e".to_string(),
-        "FLOCI_SERVICES_UI_ENABLED=false".to_string(),
-        // HTTPS with floci's CA, which the containers floci starts (runners,
-        // EKS nodes) trust. With the DNS override, AWS names there resolve to
-        // floci, and its certificate covers them.
-        "-e".to_string(),
-        "FLOCI_TLS_ENABLED=true".to_string(),
-        "-e".to_string(),
-        "FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true".to_string(),
-        // Port 443 in floci's namespace is the image proxy's, which passes
-        // everything but registry traffic on to floci.
-        "-e".to_string(),
-        "FLOCI_TLS_AWS_HTTPS_PORT=0".to_string(),
-        // Runner tasks get their task role's credentials, as on ECS, instead
-        // of floci's default account: what they may do (in an EKS cluster,
-        // say) then depends on that role, as deployed.
-        "-e".to_string(),
-        "FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED=true".to_string(),
-        "-e".to_string(),
-        format!("FLOCI_SERVICES_ECS_DOCKER_NETWORK={}", NETWORK),
-        // A Docker network per VPC; an awsvpc task (a runner) joins its VPC's
-        // at its ENI address, so floci sees it inside that VPC (see --runner-vpc).
-        "-e".to_string(),
-        "FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=true".to_string(),
-        "-e".to_string(),
-        "FLOCI_SERVICES_EC2_MOCK=false".to_string(),
         // The image proxy reads floci's certificate from here.
         "-v".to_string(),
         format!("{}:/app/data", FLOCI_DATA_VOLUME),
     ];
+    for (name, value) in floci_env {
+        floci_args.push("-e".to_string());
+        floci_args.push(format!("{}={}", name, value));
+    }
     floci_args.push(floci_image.to_string());
     let floci_args: Vec<&str> = floci_args.iter().map(String::as_str).collect();
     run_container(FLOCI_CONTAINER, &floci_args, created)?;
@@ -400,6 +389,80 @@ fn apply_landing_zone(dir: &Path, runner_image: &str) -> Result<()> {
         bail!("tofu apply of {} exited with {}", dir.display(), status);
     }
     Ok(())
+}
+
+/// floci's environment, as `local up` sets it. `--floci-env` may override any
+/// of these (see [`resolve_floci_env`]), so the defaults live here only; any
+/// other `FLOCI_*` can be added.
+const FLOCI_DEFAULT_ENV: &[(&str, &str)] = &[
+    ("FLOCI_SERVICES_DOCKER_NETWORK", NETWORK),
+    ("FLOCI_STORAGE_MODE", "memory"),
+    ("FLOCI_SERVICES_UI_ENABLED", "false"),
+    // HTTPS with floci's CA, which the containers floci starts (runners,
+    // EKS nodes) trust. With the DNS override, AWS names there resolve to
+    // floci, and its certificate covers them.
+    ("FLOCI_TLS_ENABLED", "true"),
+    ("FLOCI_DNS_SPOOF_AWS_ENDPOINTS", "true"),
+    // Port 443 in floci's namespace is the image proxy's, which passes
+    // everything but registry traffic on to floci.
+    ("FLOCI_TLS_AWS_HTTPS_PORT", "0"),
+    // Runner tasks get their task role's credentials, as on ECS, instead
+    // of floci's default account: what they may do (in an EKS cluster,
+    // say) then depends on that role, as deployed.
+    ("FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED", "true"),
+    ("FLOCI_SERVICES_ECS_DOCKER_NETWORK", NETWORK),
+    // A Docker network per VPC; an awsvpc task (a runner) joins its VPC's
+    // at its ENI address, so floci sees it inside that VPC (see --runner-vpc).
+    ("FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED", "true"),
+    ("FLOCI_SERVICES_EC2_MOCK", "false"),
+];
+
+/// Parses `--floci-env NAME=VALUE` values. Any `FLOCI_*` name is accepted, so
+/// a setting of a floci service added later needs no change here.
+fn parse_floci_env(values: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut parsed = BTreeMap::new();
+    for value in values {
+        let (name, setting) = value
+            .split_once('=')
+            .filter(|(name, _)| !name.is_empty() && !name.contains(char::is_whitespace))
+            // Not echoing the argument: it may hold a mistyped secret.
+            .ok_or_else(|| anyhow::anyhow!("--floci-env expects NAME=VALUE"))?;
+        if !name.starts_with("FLOCI_") {
+            bail!(
+                "--floci-env takes floci's own settings, which start with FLOCI_: {}",
+                name
+            );
+        }
+        if parsed
+            .insert(name.to_string(), setting.to_string())
+            .is_some()
+        {
+            bail!("--floci-env names {} twice", name);
+        }
+    }
+    Ok(parsed)
+}
+
+/// floci's environment: [`FLOCI_DEFAULT_ENV`] with the `--floci-env` values
+/// applied. Returns a warning for each default that was overridden, since the
+/// rest of the setup (TLS, the image proxy, the runner network) may rely on it.
+fn resolve_floci_env(
+    overrides: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let mut env: BTreeMap<String, String> = FLOCI_DEFAULT_ENV
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let mut warnings = Vec::new();
+    for (name, value) in overrides {
+        if let Some(default) = env.insert(name.clone(), value.clone()) {
+            warnings.push(format!(
+                "You have overridden {} ({} -> {}). `local up` sets it for the rest of the setup; you are on your own.",
+                name, default, value
+            ));
+        }
+    }
+    (env, warnings)
 }
 
 /// Parses `--registry-map FROM=TO` values.
@@ -978,4 +1041,81 @@ fn docker(args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn floci_env_keeps_the_value_after_the_first_equals_sign() {
+        let parsed = parse_floci_env(&strings(&[
+            "FLOCI_SERVICES_EKS_WORKER_NODES=k3s-agent",
+            "FLOCI_X=a=b",
+            "FLOCI_EMPTY=",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed["FLOCI_SERVICES_EKS_WORKER_NODES"], "k3s-agent");
+        assert_eq!(parsed["FLOCI_X"], "a=b");
+        assert_eq!(parsed["FLOCI_EMPTY"], "");
+    }
+
+    #[test]
+    fn floci_env_rejects_a_value_without_a_name() {
+        for bad in ["FLOCI_X", "=value", "FLOCI X=1", ""] {
+            assert!(parse_floci_env(&strings(&[bad])).is_err(), "{bad:?}");
+        }
+    }
+
+    fn env_value<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+        env.get(name).map(String::as_str)
+    }
+
+    #[test]
+    fn floci_env_without_overrides_is_the_defaults() {
+        let (env, warnings) = resolve_floci_env(&BTreeMap::new());
+        assert_eq!(env.len(), FLOCI_DEFAULT_ENV.len());
+        assert!(warnings.is_empty());
+        assert_eq!(env_value(&env, "FLOCI_TLS_ENABLED"), Some("true"));
+    }
+
+    #[test]
+    fn floci_env_adds_a_new_name_without_a_warning() {
+        let overrides =
+            parse_floci_env(&strings(&["FLOCI_SERVICES_EKS_WORKER_NODES=k3s-agent"])).unwrap();
+        let (env, warnings) = resolve_floci_env(&overrides);
+        assert_eq!(
+            env_value(&env, "FLOCI_SERVICES_EKS_WORKER_NODES"),
+            Some("k3s-agent")
+        );
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn floci_env_overrides_a_default_and_warns() {
+        let overrides = parse_floci_env(&strings(&["FLOCI_STORAGE_MODE=hybrid"])).unwrap();
+        let (env, warnings) = resolve_floci_env(&overrides);
+        assert_eq!(env.len(), FLOCI_DEFAULT_ENV.len());
+        assert_eq!(env_value(&env, "FLOCI_STORAGE_MODE"), Some("hybrid"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("FLOCI_STORAGE_MODE (memory -> hybrid)"));
+    }
+
+    #[test]
+    fn floci_env_accepts_any_floci_name_and_nothing_else() {
+        assert!(parse_floci_env(&strings(&["FLOCI_SERVICES_SOMETHING_NEW_ENABLED=true"])).is_ok());
+        for bad in ["JAVA_TOOL_OPTIONS=-Xmx1g", "floci_x=1", "XFLOCI_X=1"] {
+            assert!(parse_floci_env(&strings(&[bad])).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn floci_env_rejects_a_name_given_twice() {
+        assert!(parse_floci_env(&strings(&["FLOCI_X=1", "FLOCI_X=2"])).is_err());
+    }
 }
