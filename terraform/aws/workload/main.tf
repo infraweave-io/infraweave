@@ -134,7 +134,7 @@ resource "aws_iam_role_policy" "ecs_policy" {
       {
         Effect = "Allow"
         Action = [
-          "*", # Intentional, needs access to manage resources when running Terraform
+          "*", # NOSONAR: intentional, needs access to manage resources when running Terraform
         ]
         Resource = "*"
       },

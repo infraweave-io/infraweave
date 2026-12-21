@@ -1172,7 +1172,7 @@ resource "aws_dynamodb_resource_policy" "config" {
 }
 
 #trivy:ignore:aws-s3-enable-bucket-logging
-resource "aws_s3_bucket" "modules_bucket" {
+resource "aws_s3_bucket" "modules_bucket" { # NOSONAR: no access logging (see the trivy:ignore above)
   # bucket_prefix = "modules-bucket-${var.region}-${var.environment}"
   bucket = local.bucket_names.modules
 
@@ -1225,6 +1225,21 @@ resource "aws_s3_bucket_policy" "modules_bucket" {
   policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
+      {
+        Sid       = "DenyInsecureTransport",
+        Effect    = "Deny",
+        Principal = "*",
+        Action    = "s3:*",
+        Resource = [
+          aws_s3_bucket.modules_bucket.arn,
+          "${aws_s3_bucket.modules_bucket.arn}/*"
+        ],
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
       {
         Sid       = "AllowReadModulesForEveryone",
         Effect    = "Allow",
@@ -1300,7 +1315,7 @@ resource "aws_s3_bucket_policy" "modules_bucket" {
 }
 
 #trivy:ignore:aws-s3-enable-bucket-logging
-resource "aws_s3_bucket" "policies_bucket" {
+resource "aws_s3_bucket" "policies_bucket" { # NOSONAR: no access logging (see the trivy:ignore above)
   # bucket_prefix = "policies-bucket-${var.region}-${var.environment}"
   bucket = local.bucket_names.policies
 
@@ -1353,6 +1368,21 @@ resource "aws_s3_bucket_policy" "policies_bucket" {
   policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
+      {
+        Sid       = "DenyInsecureTransport",
+        Effect    = "Deny",
+        Principal = "*",
+        Action    = "s3:*",
+        Resource = [
+          aws_s3_bucket.policies_bucket.arn,
+          "${aws_s3_bucket.policies_bucket.arn}/*"
+        ],
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
       {
         Sid       = "AllowReadPolicyForEveryone",
         Effect    = "Allow",
@@ -1428,7 +1458,7 @@ resource "aws_s3_bucket_policy" "policies_bucket" {
 }
 
 #trivy:ignore:aws-s3-enable-bucket-logging
-resource "aws_s3_bucket" "change_records_bucket" {
+resource "aws_s3_bucket" "change_records_bucket" { # NOSONAR: no access logging (see the trivy:ignore above)
   # bucket_prefix = "change-records-${var.region}-${var.environment}"
   bucket = local.bucket_names.change_records
 
@@ -1481,6 +1511,21 @@ resource "aws_s3_bucket_policy" "change_records_bucket" {
   policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
+      {
+        Sid       = "DenyInsecureTransport",
+        Effect    = "Deny",
+        Principal = "*",
+        Action    = "s3:*",
+        Resource = [
+          aws_s3_bucket.change_records_bucket.arn,
+          "${aws_s3_bucket.change_records_bucket.arn}/*"
+        ],
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
       {
         Effect    = "Allow",
         Principal = "*",
@@ -1559,7 +1604,7 @@ resource "aws_ssm_parameter" "change_records_bucket" {
 data "aws_caller_identity" "current" {}
 
 #trivy:ignore:aws-s3-enable-bucket-logging
-resource "aws_s3_bucket" "terraform_state" {
+resource "aws_s3_bucket" "terraform_state" { # NOSONAR: no access logging (see the trivy:ignore above)
   bucket = local.bucket_names.tf_state
 
   force_destroy = true
@@ -1612,6 +1657,21 @@ resource "aws_s3_bucket_policy" "terraform_state" {
   policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
+      {
+        Sid       = "DenyInsecureTransport",
+        Effect    = "Deny",
+        Principal = "*",
+        Action    = "s3:*",
+        Resource = [
+          aws_s3_bucket.terraform_state.arn,
+          "${aws_s3_bucket.terraform_state.arn}/*"
+        ],
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
       {
         # Bucket-level actions
         Effect    = "Allow",
@@ -1680,7 +1740,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "example" {
 }
 
 #trivy:ignore:aws-s3-enable-bucket-logging
-resource "aws_s3_bucket" "providers_bucket" {
+resource "aws_s3_bucket" "providers_bucket" { # NOSONAR: no access logging (see the trivy:ignore above)
   bucket = local.bucket_names.tf_providers
 
   force_destroy = true
@@ -1749,6 +1809,21 @@ resource "aws_s3_bucket_policy" "providers_bucket" {
   policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
+      {
+        Sid       = "DenyInsecureTransport",
+        Effect    = "Deny",
+        Principal = "*",
+        Action    = "s3:*",
+        Resource = [
+          aws_s3_bucket.providers_bucket.arn,
+          "${aws_s3_bucket.providers_bucket.arn}/*"
+        ],
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
       {
         Sid       = "AllowReadProvidersForEveryone",
         Effect    = "Allow",

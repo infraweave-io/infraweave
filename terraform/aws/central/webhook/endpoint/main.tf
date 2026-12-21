@@ -28,7 +28,7 @@ resource "aws_apigatewayv2_integration" "lambda_integration" {
   region = var.region
 }
 
-resource "aws_apigatewayv2_route" "default_route" {
+resource "aws_apigatewayv2_route" "default_route" { # NOSONAR: GitHub calls it unauthenticated; the validator Lambda checks the webhook signature
   api_id    = aws_apigatewayv2_api.http_api.id
   route_key = "POST /webhook"
   target    = "integrations/${aws_apigatewayv2_integration.lambda_integration.id}"
@@ -48,6 +48,34 @@ resource "aws_apigatewayv2_stage" "api_stage" {
   api_id      = aws_apigatewayv2_api.http_api.id
   name        = "$default"
   auto_deploy = true
+
+  access_log_settings {
+    destination_arn = aws_cloudwatch_log_group.api_access.arn
+    format = jsonencode({
+      requestId               = "$context.requestId"
+      ip                      = "$context.identity.sourceIp"
+      userAgent               = "$context.identity.userAgent"
+      requestTime             = "$context.requestTime"
+      httpMethod              = "$context.httpMethod"
+      routeKey                = "$context.routeKey"
+      path                    = "$context.path"
+      status                  = "$context.status"
+      protocol                = "$context.protocol"
+      responseLength          = "$context.responseLength"
+      responseLatency         = "$context.responseLatency"
+      integrationStatus       = "$context.integrationStatus"
+      integrationErrorMessage = "$context.integrationErrorMessage"
+      errorMessage            = "$context.error.message"
+    })
+  }
+
+  region = var.region
+}
+
+# trivy:ignore:AVD-AWS-0017 Access logs contain only request metadata (IP, path, status, latency); AWS-managed encryption at rest is sufficient.
+resource "aws_cloudwatch_log_group" "api_access" {
+  name              = "/aws/apigateway/github-webhook-api-${var.infraweave_env}"
+  retention_in_days = 30
 
   region = var.region
 }

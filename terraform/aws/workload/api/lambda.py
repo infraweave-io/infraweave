@@ -98,7 +98,8 @@ def upload_file_base64(event):
     s3.put_object(
         Bucket=bucket,
         Key=payload.get('key'),
-        Body=binary_body
+        Body=binary_body,
+        ExpectedBucketOwner=central_account_id,
     )
 
 def generate_presigned_url(event):

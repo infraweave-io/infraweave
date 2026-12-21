@@ -22,7 +22,7 @@ resource "aws_flow_log" "main" {
 }
 
 #trivy:ignore:aws-s3-enable-bucket-logging
-resource "aws_s3_bucket" "flow_logs" {
+resource "aws_s3_bucket" "flow_logs" { # NOSONAR: holds only the flow logs AWS delivers, under the policy it adds
   bucket_prefix = "vpc-flow-logs-infraweave-${var.environment}"
 
   force_destroy = true

@@ -258,7 +258,9 @@ resource "aws_lambda_function" "processor_github_webhook_handler" {
   region = var.region
 }
 
-resource "aws_sns_topic" "webhook_topic" {
+# The workload accounts' API and runner roles publish here, and the AWS managed
+# SNS key can't be used across accounts.
+resource "aws_sns_topic" "webhook_topic" { # NOSONAR: unencrypted, see above
   name = "infraweave-${var.infraweave_env}"
 
   region = var.region

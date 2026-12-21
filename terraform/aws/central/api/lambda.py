@@ -117,7 +117,8 @@ def upload_file_base64(event):
     s3.put_object(
         Bucket=bucket,
         Key=payload.get('key'),
-        Body=binary_body
+        Body=binary_body,
+        ExpectedBucketOwner=central_account_id,
     )
 
 def upload_file_url(event):
@@ -129,7 +130,7 @@ def upload_file_url(event):
 
     def object_exists():
         try:
-            s3.head_object(Bucket=bucket, Key=key)
+            s3.head_object(Bucket=bucket, Key=key, ExpectedBucketOwner=central_account_id)
         except ClientError as e:
             if e.response['Error']['Code'] == '404':
                 return False
@@ -153,6 +154,7 @@ def upload_file_url(event):
             Fileobj=resp,
             Bucket=bucket,
             Key=key,
+            ExtraArgs={'ExpectedBucketOwner': central_account_id},
             Config=CONFIG
         )
     return {'object_already_exists': False}
