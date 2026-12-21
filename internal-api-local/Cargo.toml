@@ -22,6 +22,8 @@ env_defs = { path = "../defs" }
 # Reads through to a real registry (`local up --registry-proxy`).
 http_client = { path = "../http_client" }
 base64 = { workspace = true }
+env_utils = { path = "../utils" }
+reqwest = { workspace = true }
 urlencoding = { workspace = true }
 testcontainers = { workspace = true }
 # Seed the workload account resources (runner task definition, roles, ...)

@@ -1,7 +1,7 @@
 use env_common::interface::initialize_project_id_and_region;
 use env_common::telemetry;
 use internal_api::http_router;
-use internal_api_local::{local_setup, registry_proxy, LOCAL_BYPASS};
+use internal_api_local::{local_setup, provider_cache, registry_proxy, LOCAL_BYPASS};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -47,7 +47,7 @@ async fn main() -> std::io::Result<()> {
     // `local up --registry-proxy`: a module or stack version that only the
     // real registry has is copied in before a run, as the runner reads it
     // locally (a no-op unless enabled).
-    internal_api::set_before_run_hook(registry_proxy::ensure_deployable_hook);
+    internal_api::set_before_run_hook(before_run);
 
     let app = http_router::create_router_with_auth(LOCAL_BYPASS)
         // `local up --registry-proxy`: registry reads the local store can't
@@ -99,4 +99,13 @@ async fn shutdown_signal() {
     }
 
     println!("\nShutting down gracefully... (stopping containers)");
+}
+
+fn before_run(
+    payload: &env_defs::ApiInfraPayload,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
+    Box::pin(async move {
+        registry_proxy::ensure_deployable(payload).await?;
+        provider_cache::ensure_providers(payload).await
+    })
 }

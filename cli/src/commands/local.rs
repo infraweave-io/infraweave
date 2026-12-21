@@ -244,6 +244,26 @@ async fn start(
     if let Some(proxy) = registry_proxy {
         args.extend(proxy.docker_args());
     }
+
+    let cache = provider_cache_dir()?;
+    args.extend([
+        "-v".to_string(),
+        format!("{}:/provider-cache", cache.display()),
+        "-e".to_string(),
+        "PROVIDER_CACHE_DIR=/provider-cache".to_string(),
+        "-e".to_string(),
+        format!("PROVIDER_TARGET=linux_{}", docker_arch()?),
+    ]);
+    // As your user: it writes to the cache and the login copy, both yours.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&cache)?;
+        args.extend([
+            "--user".to_string(),
+            format!("{}:{}", meta.uid(), meta.gid()),
+        ]);
+    }
     args.push(image.to_string());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     run_container(API_CONTAINER, &args, created)?;
@@ -259,9 +279,8 @@ struct RegistryProxy {
 }
 
 impl RegistryProxy {
-    /// Mounts the login and turns the proxy on in the local API, which runs
-    /// as the login's owner so it can read the token file (and save refreshed
-    /// tokens to it).
+    /// Mounts the login and turns the proxy on in the local API (which runs as
+    /// your user, so it can read the token file and save refreshed tokens).
     fn docker_args(&self) -> Vec<String> {
         let mut args = vec![
             "-v".to_string(),
@@ -271,14 +290,6 @@ impl RegistryProxy {
             "-e".to_string(),
             "INFRAWEAVE_REGISTRY_PROXY=1".to_string(),
         ];
-        #[cfg(unix)]
-        if let Ok(meta) = std::fs::metadata(&self.dir) {
-            use std::os::unix::fs::MetadataExt;
-            args.extend([
-                "--user".to_string(),
-                format!("{}:{}", meta.uid(), meta.gid()),
-            ]);
-        }
         // A `login --ci` login also needs the WAF header, and GitHub's OIDC
         // request variables to exchange again when the token expires. A bare
         // `-e NAME` passes the value on without putting it in the command line.
@@ -724,6 +735,25 @@ fn xml_values(xml: &str, tag: &str) -> Vec<String> {
         rest = &rest[end + close.len()..];
     }
     values
+}
+
+/// `<config dir>/local/provider-cache`, created if needed; `down` keeps it.
+fn provider_cache_dir() -> Result<PathBuf> {
+    let dir = env_utils::config_path::get_config_dir()?
+        .join("local")
+        .join("provider-cache");
+    std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The Docker host's architecture as Terraform names it: arm64 or amd64.
+fn docker_arch() -> Result<&'static str> {
+    Ok(
+        match docker(&["info", "--format", "{{.Architecture}}"])?.as_str() {
+            "aarch64" | "arm64" => "arm64",
+            _ => "amd64",
+        },
+    )
 }
 
 /// Where the Docker CLI keeps its login, looked up as it does.
