@@ -296,7 +296,8 @@ async fn terraform_flow<'a>(
     let module = get_module(handler, payload, status_handler).await?;
     log_used_module(&module);
 
-    match set_up_provider_mirror(handler, &module.tf_lock_providers, "linux_arm64").await {
+    let target = crate::terraform::runner_provider_target();
+    match set_up_provider_mirror(handler, &module.tf_lock_providers, &target).await {
         Ok(_) => {
             log::info!("Pre-downloaded all providers from storage");
         }
