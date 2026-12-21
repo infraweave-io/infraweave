@@ -1,4 +1,4 @@
-use self_update::update::Release;
+use self_update::{backends::github, Releases};
 
 fn get_target_name() -> &'static str {
     match std::env::consts::OS {
@@ -30,15 +30,13 @@ fn get_current_version() -> semver::Version {
     })
 }
 
-fn get_latest_version(releases: &[Release], include_prerelease: bool) -> Option<semver::Version> {
+fn get_latest_version(releases: &Releases, include_prerelease: bool) -> Option<semver::Version> {
     releases
-        .iter()
+        .into_iter()
         .filter_map(|release| {
             // Strip the 'v' prefix if present
-            let version_str = release
-                .version
-                .strip_prefix('v')
-                .unwrap_or(&release.version);
+            let version_str = release.version();
+            let version_str = version_str.strip_prefix('v').unwrap_or(version_str);
             let version = semver::Version::parse(version_str).ok()?;
 
             if include_prerelease {
@@ -60,13 +58,36 @@ fn needs_upgrade(current: &semver::Version, latest: &semver::Version) -> bool {
     latest > current
 }
 
+/// Configures the download and replacement of the running binary.
+///
+/// With the `checksums` feature, the download is checked against the SHA-256
+/// digest that GitHub publishes for the file before anything is replaced.
+fn update_builder(
+    current_version: &semver::Version,
+    new_version: &semver::Version,
+) -> github::UpdateBuilder {
+    let target_name = get_target_name();
+    let mut builder = github::Update::configure();
+    builder
+        .repo_owner("infraweave-io")
+        .repo_name("infraweave")
+        .bin_name(if cfg!(windows) { "cli.exe" } else { "cli" })
+        .target(target_name)
+        .bin_path_in_archive(format!("cli-{}-v{}", target_name, new_version))
+        .release_tag(format!("v{}", new_version))
+        .show_download_progress(true)
+        .current_version(current_version.to_string())
+        .no_confirm(true);
+    builder
+}
+
 pub async fn handle_upgrade(check_only: bool, include_prerelease: bool) {
     let current_version = get_current_version();
     println!("Current version: {}", current_version);
 
     // self_update is blocking and creates its own runtime, so we need to spawn it in a blocking task
     let result = tokio::task::spawn_blocking(|| {
-        self_update::backends::github::ReleaseList::configure()
+        github::ReleaseList::configure()
             .repo_owner("infraweave-io")
             .repo_name("infraweave")
             .build()
@@ -117,21 +138,8 @@ pub async fn handle_upgrade(check_only: bool, include_prerelease: bool) {
         } else {
             println!("Downloading and installing version {}...", latest_version);
 
-            let target_name = get_target_name();
-            let bin_name = if cfg!(windows) { "cli.exe" } else { "cli" };
-            let bin_path = format!("cli-{}-v{}", target_name, latest_version);
-
             let status = tokio::task::spawn_blocking(move || {
-                self_update::backends::github::Update::configure()
-                    .repo_owner("infraweave-io")
-                    .repo_name("infraweave")
-                    .bin_name(bin_name)
-                    .target(&target_name)
-                    .bin_path_in_archive(&bin_path)
-                    .target_version_tag(&format!("v{}", latest_version))
-                    .show_download_progress(true)
-                    .current_version(&current_version.to_string())
-                    .no_confirm(true)
+                update_builder(&current_version, &latest_version)
                     .build()
                     .and_then(|updater| updater.update())
             })
@@ -154,5 +162,95 @@ pub async fn handle_upgrade(check_only: bool, include_prerelease: bool) {
         }
     } else {
         println!("You are already on the latest version!");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        path::Path,
+    };
+
+    const NEW_BINARY: &[u8] = b"new binary";
+    const NEW_BINARY_SHA256: &str =
+        "2f17c9ffb972a6c5da72c2b3df01f7e2ccf52dad2c0059dac631232a15126d2e";
+
+    /// Serves one release, v1.1.0, the way the GitHub API does.
+    fn serve_release(digest: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let release = serde_json::json!({
+            "tag_name": "v1.1.0",
+            "name": "v1.1.0",
+            "created_at": "2026-01-01T00:00:00Z",
+            "assets": [{
+                "name": format!("cli-{}", get_target_name()),
+                "url": format!("{url}/asset"),
+                "digest": format!("sha256:{digest}"),
+            }],
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let body = if request.starts_with("GET /asset ") {
+                    NEW_BINARY
+                } else {
+                    assert!(request.contains("/releases/tags/v1.1.0 "), "{request}");
+                    release.as_bytes()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        url
+    }
+
+    fn upgrade(installed: &Path, digest: &str) -> self_update::errors::Result<()> {
+        let version = |v| semver::Version::parse(v).unwrap();
+        update_builder(&version("1.0.0"), &version("1.1.0"))
+            .api_base_url(serve_release(digest))
+            .bin_install_path(installed)
+            .show_download_progress(false)
+            .build()?
+            .update()
+            .map(|_| ())
+    }
+
+    #[test]
+    fn upgrade_replaces_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("cli");
+        std::fs::write(&installed, "old binary").unwrap();
+
+        upgrade(&installed, NEW_BINARY_SHA256).unwrap();
+
+        assert_eq!(std::fs::read(&installed).unwrap(), NEW_BINARY);
+    }
+
+    #[test]
+    fn upgrade_rejects_a_download_with_the_wrong_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("cli");
+        std::fs::write(&installed, "old binary").unwrap();
+
+        let error = upgrade(&installed, &"0".repeat(64)).unwrap_err();
+
+        assert!(
+            matches!(error, self_update::errors::Error::ChecksumMismatch { .. }),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&installed).unwrap(), b"old binary");
     }
 }

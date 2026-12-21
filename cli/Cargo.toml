@@ -25,7 +25,7 @@ base64 = { workspace = true }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 crossterm = "0.29"
 arboard = "3.4"
-self_update = "0.43"
+self_update = { version = "1.4", features = ["checksums"] }
 semver = { workspace = true }
 dirs = { workspace = true }
 inquire = "0.9"
