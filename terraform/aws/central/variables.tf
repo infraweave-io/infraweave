@@ -453,3 +453,9 @@ variable "frontend_waf_ci_header_values" {
   default     = []
   sensitive   = true
 }
+
+variable "deny_insecure_transport" {
+  description = "Deny requests to the central buckets that don't use TLS. Turn off only for an endpoint that serves plain HTTP, such as an emulator."
+  type        = bool
+  default     = true
+}
