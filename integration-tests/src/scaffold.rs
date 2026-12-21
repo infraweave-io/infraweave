@@ -108,7 +108,10 @@ pub fn integration_tests_dir() -> PathBuf {
 }
 
 pub fn get_image_name(original_image: &str, tag: &str) -> (String, String) {
-    let registry_prefix = env::var("DOCKER_IMAGE_MIRROR").unwrap_or_default();
+    // Image names must be lowercase; the owner in ghcr.io/<owner>/<repo> may not be.
+    let registry_prefix = env::var("DOCKER_IMAGE_MIRROR")
+        .unwrap_or_default()
+        .to_lowercase();
 
     if registry_prefix.is_empty() {
         return (original_image.to_string(), tag.to_string());
