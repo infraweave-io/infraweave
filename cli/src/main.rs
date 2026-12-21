@@ -354,6 +354,14 @@ enum LocalCommands {
         /// pulled with your Docker login.
         #[arg(long, value_name = "IMAGE")]
         floci_image: Option<String>,
+        /// Extra environment variable for floci (any FLOCI_*), e.g.
+        /// FLOCI_SERVICES_EKS_WORKER_NODES=k3s-agent. Repeatable. For what a
+        /// test needs from floci beyond the defaults. One of `local up`'s own
+        /// (TLS, networks, storage, ...) can be overridden too, with a
+        /// warning: the rest of the setup may rely on it. Values are visible
+        /// in `docker inspect`; keep secrets out.
+        #[arg(long = "floci-env", value_name = "NAME=VALUE")]
+        floci_env: Vec<String>,
         /// Terraform directory applied to floci once the stack is up, for what
         /// a real account already has (VPCs, roles, ...). Applied after the
         /// local seeding, so it can override seeded SSM parameters.
@@ -1368,6 +1376,7 @@ async fn main() {
                     image,
                     runner_image,
                     floci_image,
+                    floci_env,
                     landing_zone,
                     registry_proxy,
                     registry_map,
@@ -1378,6 +1387,7 @@ async fn main() {
                         image,
                         runner_image,
                         floci_image,
+                        floci_env,
                         landing_zone,
                         registry_proxy,
                         registry_map,
