@@ -504,11 +504,12 @@ impl CloudProvider for AzureCloudProvider {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("storage_account_name not found in backend args"))?;
 
-        let endpoint = format!("https://{}.blob.core.windows.net", storage_account);
+        let endpoint: azure_core::http::Url =
+            format!("https://{}.blob.core.windows.net", storage_account).parse()?;
         let credential = azure_identity::DeveloperToolsCredential::new(None)?;
 
         let blob_service_client =
-            azure_storage_blob::BlobServiceClient::new(&endpoint, Some(credential), None)?;
+            azure_storage_blob::BlobServiceClient::new(endpoint, Some(credential), None)?;
         let blob_client = blob_service_client
             .blob_container_client(container)
             .blob_client(key);
@@ -518,7 +519,7 @@ impl CloudProvider for AzureCloudProvider {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to download state file from Azure: {}", e))?;
 
-        let data = response.into_body().collect().await?;
+        let data = response.body.collect().await?;
 
         if let Some(output_path) = output {
             std::fs::write(&output_path, &data)?;

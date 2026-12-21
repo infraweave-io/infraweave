@@ -2,6 +2,7 @@ use std::{collections::HashMap, time::Duration};
 
 use anyhow::Result;
 use colored::Colorize;
+use comfy_table::Color;
 use env_common::{
     interface::{get_region_env_var, GenericCloudHandler},
     logic::{is_deployment_in_progress, is_deployment_plan_in_progress, PROJECT_ID},
@@ -15,8 +16,8 @@ use http_client::{
     http_is_deployment_plan_in_progress as http_is_plan_in_progress, is_http_mode_enabled,
 };
 use log::{debug, error};
-use prettytable::{row, Table};
 
+use crate::table::{new_summary_table, render_summary_table};
 use crate::ClaimJobStruct;
 
 fn require_project_id() -> Result<&'static str> {
@@ -251,29 +252,21 @@ async fn render_summary(
     http_mode: bool,
     statuses: &HashMap<String, DeploymentResp>,
 ) -> SummaryTables {
-    let mut overview = Table::new();
-    overview.add_row(row![
-        "Deployment id\n(Environment)".purple().bold(),
-        "Status".blue().bold(),
-        "Job id".green().bold(),
-        "Description".red().bold(),
+    let mut overview = new_summary_table(&[
+        ("Deployment id\n(Environment)", Color::DarkMagenta),
+        ("Status", Color::DarkBlue),
+        ("Job id", Color::DarkGreen),
+        ("Description", Color::DarkRed),
     ]);
-    let mut overview_has_rows = false;
-
-    let mut std_output = Table::new();
-    std_output.add_row(row![
-        "Deployment id\n(Environment)".purple().bold(),
-        "Std output".blue().bold()
+    let mut std_output = new_summary_table(&[
+        ("Deployment id\n(Environment)", Color::DarkMagenta),
+        ("Std output", Color::DarkBlue),
     ]);
-    let mut std_output_has_rows = false;
-
-    let mut violations = Table::new();
-    violations.add_row(row![
-        "Deployment id\n(Environment)".purple().bold(),
-        "Policy".blue().bold(),
-        "Violations".red().bold()
+    let mut violations = new_summary_table(&[
+        ("Deployment id\n(Environment)", Color::DarkMagenta),
+        ("Policy", Color::DarkBlue),
+        ("Violations", Color::DarkRed),
     ]);
-    let mut violations_has_rows = false;
 
     for cj in job_ids {
         let Some(deployment) = statuses.get(&cj.job_id) else {
@@ -297,13 +290,12 @@ async fn render_summary(
             .count();
         println!("Policy Violations: {}", violation_count);
 
-        overview.add_row(row![
+        overview.add_row([
             format!("{}\n({})", deployment_id, environment),
-            deployment.status,
-            deployment.job_id,
-            format!("{} policy violations", violation_count)
+            deployment.status.to_string(),
+            deployment.job_id.clone(),
+            format!("{} policy violations", violation_count),
         ]);
-        overview_has_rows = true;
 
         println!("{}", "=".repeat(80));
 
@@ -325,11 +317,10 @@ async fn render_summary(
             {
                 Ok(change_record) => {
                     println!("\nOutput:\n{}", change_record.plan_std_output);
-                    std_output.add_row(row![
+                    std_output.add_row([
                         format!("{}\n({})", deployment_id, environment),
-                        change_record.plan_std_output
+                        change_record.plan_std_output.trim_end().to_string(),
                     ]);
-                    std_output_has_rows = true;
                     println!(
                         "Changes: \n{}",
                         pretty_print_resource_changes(&change_record.resource_changes)
@@ -355,29 +346,21 @@ async fn render_summary(
                     "  Violations: {}",
                     serde_json::to_string_pretty(&result.violations).unwrap()
                 );
-                violations.add_row(row![
+                violations.add_row([
                     format!("{}\n({})", deployment_id, environment),
-                    result.policy,
-                    serde_json::to_string_pretty(&result.violations).unwrap()
+                    result.policy.clone(),
+                    serde_json::to_string_pretty(&result.violations).unwrap(),
                 ]);
-                violations_has_rows = true;
             }
         } else if !deployment.policy_results.is_empty() {
             println!("\nPolicy Validation: Passed");
         }
     }
 
-    let render = |table: Table, has_rows: bool| {
-        if has_rows {
-            table.to_string()
-        } else {
-            String::new()
-        }
-    };
     SummaryTables {
-        overview: render(overview, overview_has_rows),
-        std_output: render(std_output, std_output_has_rows),
-        violations: render(violations, violations_has_rows),
+        overview: render_summary_table(&overview),
+        std_output: render_summary_table(&std_output),
+        violations: render_summary_table(&violations),
     }
 }
 

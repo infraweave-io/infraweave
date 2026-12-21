@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 serde_yaml = { workspace = true }
-tera = "1.15.0"
+tera = { version = "1.15.0", default-features = false }
 tokio = { workspace = true, features = ["full"] }
 
 env_defs = { path = "../defs" }

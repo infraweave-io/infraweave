@@ -42,7 +42,8 @@ targets = [
 # If true, metadata will be collected with `--all-features`. Note that this can't
 # be toggled off if true, if you want to conditionally enable `--all-features` it
 # is recommended to pass `--all-features` on the cmd line instead
-all-features = false
+# Optional features such as `swagger` are checked too.
+all-features = true
 # If true, metadata will be collected with `--no-default-features`. The same
 # caveat with `all-features` applies
 no-default-features = false
@@ -71,9 +72,6 @@ feature-depth = 1
 # output a note when they are encountered.
 unmaintained = "workspace"
 ignore = [
-    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is unmaintained" },
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml quadratic attribute-check DoS - transitive dep pinned <0.41 by self_update/azure-sdk" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml unbounded namespace-declaration DoS - transitive dep pinned <0.41 by self_update/azure-sdk" },
     { id = "RUSTSEC-2026-0543", reason = "chrono crate is unmaintained" },
     { id = "RUSTSEC-2026-0542", reason = "because chrono is now unmaintained and humantime wraps chrono, it is also unmaintained" },
 ]
@@ -191,6 +189,12 @@ deny = [
     # Wrapper crates can optionally be specified to allow the crate when it
     # is a direct dependency of the otherwise banned crate
     #{ crate = "ansi_term@0.11.0", wrappers = ["this-crate-directly-depends-on-ansi_term"] },
+    # TLS is rustls with aws-lc-rs everywhere. If one of these shows up, a
+    # dependency's default features turned it on: set default-features = false.
+    { crate = "native-tls", reason = "use rustls" },
+    { crate = "openssl-sys", reason = "use rustls with aws-lc-rs" },
+    { crate = "ring", reason = "use aws-lc-rs, one crypto provider in every binary" },
+    { crate = "azure_cosmos_queryplan_sys", reason = "ships a prebuilt closed-source native library; keep azure_data_cosmos on 1.0 until it is optional" },
 ]
 
 # List of features to allow/deny
@@ -229,6 +233,17 @@ skip-tree = [
     #"ansi_term@0.11.0", # will be skipped along with _all_ of its direct and transitive dependencies
     #{ crate = "ansi_term@0.11.0", depth = 20 },
 ]
+
+# Crates used by several members get their version from [workspace.dependencies].
+# This only catches declarations that resolve to the same version. A member that
+# asks for a different version is reported by `multiple-versions` above.
+[bans.workspace-dependencies]
+# A crate declared by several members without `workspace = true`
+duplicates = "deny"
+# Our own path crates have no version to keep in step
+include-path-dependencies = false
+# A [workspace.dependencies] entry that no member uses
+unused = "deny"
 
 # This section is considered when running `cargo deny check sources`.
 # More documentation about the 'sources' section can be found here:

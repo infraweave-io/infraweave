@@ -19,7 +19,7 @@ otel = [
 [dependencies]
 async-trait = { workspace = true }
 aws-config.workspace = true
-aws-credential-types = "1.2"
+aws-credential-types.workspace = true
 aws-sdk-cloudwatchlogs.workspace = true
 aws-sdk-costexplorer.workspace = true
 aws-sdk-dynamodb.workspace = true
@@ -28,9 +28,9 @@ aws-sdk-sns.workspace = true
 aws-sdk-ssm.workspace = true
 aws-sdk-sts.workspace = true
 aws-sdk-s3.workspace = true
-aws-sigv4 = "1.2"
-aws-smithy-runtime-api = "1.7"
-aws-smithy-types = "1.2"
+aws-sigv4.workspace = true
+aws-smithy-runtime-api.workspace = true
+aws-smithy-types.workspace = true
 serde_json = { workspace = true }
 serde = { workspace = true }
 log = { workspace = true }
@@ -41,13 +41,10 @@ reqwest = { workspace = true, features = ["gzip"] }
 sha2 = { workspace = true }
 uuid = { workspace = true }
 
-opentelemetry = { version = "0.32", optional = true }
-opentelemetry_sdk = { version = "0.32", optional = true }
-opentelemetry-http = { version = "0.32", optional = true }
-opentelemetry-otlp = { version = "0.32", features = ["http-proto", "trace"], optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-http = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, features = ["http-proto", "trace"], optional = true }
 
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils" }
-
-[dev-dependencies]
-pretty_assertions = { workspace = true }

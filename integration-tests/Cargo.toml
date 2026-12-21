@@ -34,14 +34,13 @@ terraform_runner = { path = "../terraform_runner" }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
 reqwest = { workspace = true }
-tracing = "0.1"
+tracing = { workspace = true }
 http_client = { path = "../http_client" }
 internal-api-local = { path = "../internal-api-local" }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
-kube-runtime = { version = "5.2.0" }
 rustls = { workspace = true }
-dirs = "4.0"
+dirs = { workspace = true }
 operator = { path = "../operator" }
 axum = { workspace = true }
 tower = { workspace = true }

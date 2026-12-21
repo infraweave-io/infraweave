@@ -8,7 +8,7 @@ use anyhow::{anyhow, Result};
 use bollard::auth::DockerCredentials;
 use bollard::query_parameters::CreateImageOptionsBuilder;
 use bollard::Docker;
-use futures_util::StreamExt;
+use futures::StreamExt;
 
 /// Key Docker uses for Docker Hub in its config and credential helpers.
 const DOCKER_HUB_SERVER: &str = "https://index.docker.io/v1/";

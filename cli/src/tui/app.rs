@@ -197,7 +197,7 @@ impl App {
         let search_state = SearchState::new();
         let claim_builder_state = ClaimBuilderState::new();
 
-        // Get project ID and region from OnceCell globals
+        // Get project ID and region from OnceLock globals
         let project_id = env_common::logic::PROJECT_ID
             .get()
             .cloned()

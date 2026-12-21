@@ -830,7 +830,7 @@ pub fn collect_hardware_context() -> Vec<RuntimeContextItem> {
     let mut items = Vec::new();
 
     // Get CPU cores
-    let cpu_cores = num_cpus::get();
+    let cpu_cores = std::thread::available_parallelism().map_or(1, usize::from);
     items.push(RuntimeContextItem {
         key: "cpu_cores".to_string(),
         value: Value::String(cpu_cores.to_string()),

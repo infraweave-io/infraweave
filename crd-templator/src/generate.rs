@@ -41,3 +41,32 @@ pub fn generate_crd_from_module(module: &ModuleManifest) -> TeraResult<String> {
 
     tera.render("module_crd_template.yaml", &context)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crd_is_valid_yaml_with_module_names() {
+        let module: ModuleManifest = serde_yaml::from_str(include_str!(
+            "../../integration-tests/modules/nginx-ingress/module.yaml"
+        ))
+        .unwrap();
+
+        let crd: serde_yaml::Value =
+            serde_yaml::from_str(&generate_crd_from_module(&module).unwrap()).unwrap();
+
+        let kind = module.spec.module_name.as_str();
+        let singular = kind.to_lowercase();
+        assert_eq!(
+            crd["metadata"]["name"],
+            format!("{singular}s.infraweave.io").as_str()
+        );
+        assert_eq!(crd["spec"]["group"], "infraweave.io");
+        let names = &crd["spec"]["names"];
+        assert_eq!(names["kind"], kind);
+        assert_eq!(names["listKind"], format!("{kind}List").as_str());
+        assert_eq!(names["plural"], format!("{singular}s").as_str());
+        assert_eq!(names["singular"], singular.as_str());
+    }
+}

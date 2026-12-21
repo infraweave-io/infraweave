@@ -114,3 +114,41 @@ required:
   - metadata
   - spec
 "#;
+
+#[cfg(test)]
+mod tests {
+    use regorus::{Engine, Value};
+
+    /// Evaluates `json.match_schema({"a": 1}, schema)` as a policy would.
+    fn match_schema_in_policy(schema: &str) -> anyhow::Result<Value> {
+        let mut engine = Engine::new();
+        let policy = format!("package test\nresult := json.match_schema({{\"a\": 1}}, {schema})\n");
+        engine.add_policy("test.rego".to_string(), policy)?;
+        engine.eval_rule("data.test.result".to_string())
+    }
+
+    #[test]
+    fn policy_can_match_inline_schema() {
+        let result = match_schema_in_policy(r#"{"type": "object"}"#).unwrap();
+        assert_eq!(result[0], Value::Bool(true));
+    }
+
+    /// Policies must not read local files or reach the network through `$ref`.
+    /// Guards against a dependency turning on jsonschema's `resolve-*` features.
+    #[test]
+    fn policy_cannot_load_external_schema() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), r#"{"type": "object"}"#).unwrap();
+
+        let references = [
+            (format!("file://{}", file.path().display()), "resolve-file"),
+            ("http://127.0.0.1:1/schema.json".to_string(), "resolve-http"),
+        ];
+        for (reference, feature) in references {
+            let error = match_schema_in_policy(&format!(r#"{{"$ref": "{reference}"}}"#))
+                .expect_err("external schema should be refused")
+                .to_string();
+            assert!(error.contains(feature), "{reference}: {error}");
+        }
+    }
+}

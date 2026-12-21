@@ -11,7 +11,7 @@ publish.workspace = true
 # development server is its own package, internal-api-local.
 default = ["aws", "azure"]
 aws = ["lambda_runtime", "subtle", "dep:aws-config", "dep:aws-sdk-dynamodb"]
-azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_storage_blob"]
+azure = ["azure_core", "azure_identity", "azure_data_cosmos", "azure_data_cosmos_driver", "azure_storage_blob"]
 swagger = ["dep:utoipa", "dep:utoipa-swagger-ui"]
 
 [dependencies]
@@ -31,43 +31,44 @@ env_azure_direct = { path = "../env_azure_direct" }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 log = { workspace = true }
-env_logger = "0.11"
+env_logger = { workspace = true }
 reqwest = { workspace = true }
 futures = { workspace = true }
 base64 = { workspace = true }
 uuid = { workspace = true }
 axum = { workspace = true }
-regorus = "0.4.0"
-# Same crypto backend as gitops, so the workspace builds a single provider.
-jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
+regorus = { workspace = true }
+jsonwebtoken = { workspace = true }
 # `util` for `ServiceExt::oneshot` (main_aws_unified and the router tests).
-tower = { version = "0.4", features = ["util"] }
+tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["trace", "cors", "compression-gzip"] }
 urlencoding = { workspace = true }
 # Verifies the access policy item's hash (already in the workspace).
 sha2 = { workspace = true }
 
-utoipa = { version = "6", optional = true }
-utoipa-swagger-ui = { version = "10", features = ["axum"], optional = true }
+utoipa = { workspace = true, optional = true }
+utoipa-swagger-ui = { workspace = true, features = ["axum"], optional = true }
 
 # Tracing macros (`#[instrument]`, `Span`); OTel init lives in env_common's
 # `telemetry` module behind the `otel` feature.
-tracing = "0.1"
+tracing = { workspace = true }
 
 # AWS dependencies (optional)
 lambda_runtime = { workspace = true, optional = true }
-subtle = { version = "2", optional = true }
+subtle = { workspace = true, optional = true }
 # Access table (entitlements, read with GetItem). Same versions as
 # env_aws_direct; a direct dependency because the table needs a client built
 # with an explicit region (the table's, not the Lambda's).
 aws-config = { workspace = true, optional = true }
 aws-sdk-dynamodb = { workspace = true, optional = true }
 
-# Azure dependencies (optional) - using latest versions
+# Azure dependencies (optional)
 azure_core = { workspace = true, optional = true }
 azure_identity = { workspace = true, optional = true }
 azure_storage_blob = { workspace = true, optional = true }
-azure_data_cosmos = { version = "0.29", optional = true }
+azure_data_cosmos = { workspace = true, optional = true }
+# Version pin only, see the root Cargo.toml.
+azure_data_cosmos_driver = { workspace = true, optional = true }
 graph = { path = "../graph" }
 
 [dev-dependencies]
