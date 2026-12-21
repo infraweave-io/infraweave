@@ -24,9 +24,7 @@ use aws_credential_types::Credentials;
 use integration_tests::reaper::{
     ensure_reaper, floci_namespace, lock, run_dir, run_id, state_dir, RUN_LABEL,
 };
-use integration_tests::scaffold::{
-    container_labels, get_image_name, integration_tests_dir, FLOCI_IMAGE,
-};
+use integration_tests::scaffold::{container_labels, get_image_name, integration_tests_dir};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -35,10 +33,15 @@ use std::time::Duration;
 use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
 use testcontainers::{runners::AsyncRunner, GenericImage, ImageExt};
 
-/// floci before 2.7 does not carry AssumeRole session tags into policy
-/// evaluation, which InfraWeave's account scoping depends on. The other
-/// integration tests stay on `scaffold::FLOCI_TAG`.
-pub const FLOCI_E2E_TAG: &str = "2.7.0";
+/// The floci these tests run against; the other integration tests stay on
+/// `scaffold::FLOCI_TAG`. It is floci after 2.7.0 with fixes for calls across
+/// accounts (https://github.com/InfiniteTabs/floci, branch infraweave/e2e-image):
+/// up to 2.7.0, floci refuses an item call on another account's DynamoDB table
+/// whatever its resource policy allows, so a runner in a workload account can't
+/// reach the central tables. Go back to `scaffold::FLOCI_IMAGE` with the first
+/// release that has the fixes.
+const FLOCI_E2E_IMAGE: &str = "ghcr.io/infinitetabs/floci";
+const FLOCI_E2E_TAG: &str = "e2e-33a0e4f81c8adb6e772a854ef683cfa3d708be5f";
 /// floci's management account; the Organization and central install live here.
 pub const CENTRAL_ACCOUNT_ID: &str = "111111111111";
 pub const REGION: &str = "us-west-2";
@@ -56,15 +59,38 @@ pub const RUNNER_CLUSTER: &str = "terraform-ecs-cluster-dev";
 pub const PUBLISHER: &str = "publisher";
 /// Password of every user the harness signs in.
 const PASSWORD: &str = "Harness-Passw0rd!";
-/// Image the harness builds the internal-api Lambda into.
+/// Images the harness builds, tagged with the run id.
 const INTERNAL_API_IMAGE: &str = "infraweave-test/internal-api";
+const RUNNER_IMAGE: &str = "infraweave-test/runner";
 
-/// Statement added to the API role's trust policy so the harness can act as the
-/// Lambda; the role otherwise trusts only lambda.amazonaws.com.
-const HARNESS_TRUST_SID: &str = "AwsHarnessActsAsLambda";
+/// What becomes of the runner tasks the internal-api Lambda starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Runners {
+    /// floci records each task without starting a container: tests read what
+    /// was launched where, and stop a task to stand in for a runner that died.
+    Recorded,
+    /// The runner image built from this checkout runs, as on Fargate: with the
+    /// task role, logging to CloudWatch, against the central tables and buckets.
+    Real,
+}
+
+impl Runners {
+    /// The installation's name, one of `reaper::FLOCI_INSTALLS`.
+    fn install(self) -> &'static str {
+        match self {
+            Runners::Recorded => "e2e-aws",
+            Runners::Real => "e2e-aws-runners",
+        }
+    }
+}
+
+/// Statement added to a role's trust policy so the harness can act as the
+/// service the role trusts (lambda.amazonaws.com, ecs-tasks.amazonaws.com).
+const HARNESS_TRUST_SID: &str = "AwsHarnessActsAsService";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AwsHarness {
+    pub runners: Runners,
     /// Host-reachable floci endpoint.
     pub endpoint: String,
     pub central_account_id: String,
@@ -274,14 +300,26 @@ pub fn session_credentials(credentials: Option<&aws_sdk_sts::types::Credentials>
     )
 }
 
-/// The installation shared by this run's tests, installing it first if needed.
+/// The installation shared by this run's tests whose runner tasks are only
+/// recorded, installing it first if needed.
 pub async fn aws_harness() -> AwsHarness {
+    harness(Runners::Recorded).await
+}
+
+/// The installation shared by this run's tests whose runners really run. A
+/// second floci, so the recorded tasks of the other tests stay as they are.
+pub async fn aws_harness_with_real_runners() -> AwsHarness {
+    harness(Runners::Real).await
+}
+
+async fn harness(runners: Runners) -> AwsHarness {
     let dir = run_dir();
-    let state_path = dir.join("e2e-aws.json");
+    let name = runners.install();
+    let state_path = dir.join(format!("{name}.json"));
     // Attaching processes hold a reaper connection too, or the last test running
     // would see floci reaped under it.
     ensure_reaper().await;
-    let _lock = lock(&dir, "e2e-aws").await;
+    let _lock = lock(&dir, name).await;
 
     if let Some(harness) = read_state(&state_path) {
         if is_alive(&harness.endpoint) {
@@ -290,7 +328,7 @@ pub async fn aws_harness() -> AwsHarness {
         let _ = tokio::fs::remove_file(&state_path).await;
     }
 
-    let harness = install(&dir.join("e2e-aws")).await;
+    let harness = install(&dir.join(name), runners).await;
     write_state(&state_path, &harness);
     harness
 }
@@ -299,14 +337,15 @@ pub async fn aws_harness() -> AwsHarness {
 /// per run. Leaves the CLI in this process signed in as the publisher.
 pub async fn published_modules(harness: &AwsHarness) {
     let dir = run_dir();
-    let done = dir.join("e2e-aws-published");
-    let _lock = lock(&dir, "e2e-aws-publish").await;
+    let name = harness.runners.install();
+    let done = dir.join(format!("{name}-published"));
+    let _lock = lock(&dir, &format!("{name}-publish")).await;
     if done.exists() {
         return;
     }
 
     let publisher = harness.sign_in_new_user(PUBLISHER, None).await;
-    harness.use_cli_as(&publisher, &dir.join("cli-publisher"));
+    harness.use_cli_as(&publisher, &dir.join(format!("{name}-cli-publisher")));
     let handler = env_common::interface::GenericCloudHandler::workload("", REGION).await;
     let fixtures = integration_tests_dir();
     env_common::publish_provider(
@@ -332,12 +371,17 @@ pub async fn published_modules(harness: &AwsHarness) {
     std::fs::write(&done, "").expect("Failed to record the publish");
 }
 
-async fn install(work_dir: &Path) -> AwsHarness {
+async fn install(work_dir: &Path, runners: Runners) -> AwsHarness {
     // A failed attempt may have left state behind; nextest retries start over.
     let _ = tokio::fs::remove_dir_all(work_dir).await;
     tokio::fs::create_dir_all(work_dir).await.unwrap();
 
-    let internal_api_image = internal_api_image(work_dir).await;
+    let internal_api_image = shared_image(Image::InternalApi).await;
+    let runner_image = match runners {
+        Runners::Real => Some(shared_image(Image::Runner).await),
+        Runners::Recorded => None,
+    };
+    let namespace = floci_namespace(runners.install());
 
     let port = free_port();
     // Cognito puts <base url>/<pool id> in its tokens' iss. API Gateway fetches
@@ -345,11 +389,11 @@ async fn install(work_dir: &Path) -> AwsHarness {
     // refresh tokens. floci accepts a plain-HTTP issuer only at a literal
     // private address, so the issuer is floci's address on a network of its
     // own, which the containers floci starts join too.
-    let (network, floci_ip) = create_network().await;
+    let (network, floci_ip) = create_network(&namespace).await;
     let token_issuer_base_url = format!("http://{floci_ip}:{port}");
     let docker_socket = std::env::var("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
         .unwrap_or_else(|_| "/var/run/docker.sock".to_string());
-    let (image, tag) = get_image_name(FLOCI_IMAGE, FLOCI_E2E_TAG);
+    let (image, tag) = floci_image();
     let container = GenericImage::new(&image, &tag)
         .with_exposed_port(port.tcp())
         .with_wait_for(WaitFor::message_on_stdout(format!(
@@ -367,13 +411,24 @@ async fn install(work_dir: &Path) -> AwsHarness {
         .with_env_var("FLOCI_STORAGE_MODE", "memory")
         .with_env_var("FLOCI_SERVICES_UI_ENABLED", "false")
         .with_env_var("FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED", "true")
-        // RunTask is still authorized (PassRole included); the task just doesn't
-        // start a container.
-        .with_env_var("FLOCI_SERVICES_ECS_MOCK", "true")
-        // Lambda functions run as containers floci starts; the reaper removes
-        // them by this namespace.
+        // Bucket names are global, as in AWS: a runner in a workload account
+        // reaches the central buckets, and their bucket policies decide.
+        .with_env_var("FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE", "true")
+        // Recorded: RunTask is still authorized (PassRole included); the task
+        // just doesn't start a container.
+        .with_env_var(
+            "FLOCI_SERVICES_ECS_MOCK",
+            (runners == Runners::Recorded).to_string(),
+        )
+        // Real runner tasks get their task role's credentials from floci's
+        // stand-in for 169.254.170.2, as on Fargate.
+        .with_env_var("FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED", "true")
+        // The runner image is local; there is nothing to pull.
+        .with_env_var("FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR", "prefer-cached")
+        // Lambda functions and runner tasks run as containers floci starts; the
+        // reaper removes them by this namespace.
         .with_mount(Mount::bind_mount(docker_socket, "/var/run/docker.sock"))
-        .with_env_var("FLOCI_DOCKER_RESOURCE_NAMESPACE", floci_namespace())
+        .with_env_var("FLOCI_DOCKER_RESOURCE_NAMESPACE", &namespace)
         .with_env_var("FLOCI_SERVICES_DOCKER_NETWORK", &network)
         .start()
         .await
@@ -418,12 +473,23 @@ async fn install(work_dir: &Path) -> AwsHarness {
         serde_json::to_string(&workload_accounts).unwrap(),
     ));
     platform_vars.push(("internal_api_image_uri", internal_api_image));
+    if let Some(runner_image) = runner_image {
+        platform_vars.push(("runner_image_uri", runner_image));
+        // floci starts the task for the platform its definition names.
+        let architecture = match docker_arch().await.as_str() {
+            "arm64" => "ARM64",
+            "amd64" => "X86_64",
+            other => panic!("No runner for Docker architecture {other}"),
+        };
+        platform_vars.push(("runner_cpu_architecture", architecture.to_string()));
+    }
     platform_vars.push(("token_issuer_base_url", token_issuer_base_url));
     platform.apply(&platform_vars).await;
     let output =
         |raw: String| -> String { serde_json::from_str(&raw).expect("Unexpected platform output") };
 
     let harness = AwsHarness {
+        runners,
         endpoint,
         central_account_id: CENTRAL_ACCOUNT_ID.to_string(),
         workload_a: workload_accounts["a"].clone(),
@@ -432,68 +498,214 @@ async fn install(work_dir: &Path) -> AwsHarness {
         user_pool_id: output(platform.output("user_pool_id").await),
         user_pool_client_id: output(platform.output("user_pool_client_id").await),
     };
-    trust_harness_as_lambda(&harness).await;
+    trust_harness_as(&harness, CENTRAL_ACCOUNT_ID, API_ROLE).await;
 
     // Keep floci running for the other test processes.
     std::mem::forget(container);
     harness
 }
 
-/// The internal-api Lambda image, as the release builds it: the static musl
-/// binary in `internal-api/Dockerfile.lambda.debian`. For the Docker host's
-/// architecture, whatever the central module declares; floci runs the image as is.
-///
-/// `INFRAWEAVE_INTERNAL_API_IMAGE` names a ready image instead;
-/// `INFRAWEAVE_INTERNAL_API_BINARY` a ready binary. Otherwise the binary is
-/// built with `cross`, as the release does (incremental after the first time).
-async fn internal_api_image(work_dir: &Path) -> String {
-    if let Ok(image) = std::env::var("INFRAWEAVE_INTERNAL_API_IMAGE") {
-        return image;
+/// An image the harness builds from this checkout.
+#[derive(Clone, Copy)]
+enum Image {
+    /// The internal-api Lambda, as the release builds it: the static musl
+    /// binary in `internal-api/Dockerfile.lambda.debian`.
+    InternalApi,
+    /// The runner, as the release builds it: the static musl binary, OpenTofu,
+    /// OPA and fasttime in `terraform_runner/Dockerfile.runner.alpine`.
+    Runner,
+}
+
+impl Image {
+    fn name(self) -> &'static str {
+        match self {
+            Image::InternalApi => "internal-api",
+            Image::Runner => "runner",
+        }
     }
+
+    fn binary(self) -> &'static str {
+        match self {
+            Image::InternalApi => "internal-api-aws-unified",
+            Image::Runner => "terraform_runner",
+        }
+    }
+
+    /// Environment variables naming a ready image, or a ready binary for it.
+    fn ready_image_var(self) -> &'static str {
+        match self {
+            Image::InternalApi => "INFRAWEAVE_INTERNAL_API_IMAGE",
+            Image::Runner => "INFRAWEAVE_RUNNER_IMAGE",
+        }
+    }
+
+    fn ready_binary_var(self) -> &'static str {
+        match self {
+            Image::InternalApi => "INFRAWEAVE_INTERNAL_API_BINARY",
+            Image::Runner => "INFRAWEAVE_RUNNER_BINARY",
+        }
+    }
+}
+
+/// `image`, built once per run for the Docker host's architecture, whatever
+/// the Terraform declares: floci runs images as they are.
+///
+/// `INFRAWEAVE_INTERNAL_API_IMAGE` / `INFRAWEAVE_RUNNER_IMAGE` name a ready
+/// image instead; `INFRAWEAVE_INTERNAL_API_BINARY` / `INFRAWEAVE_RUNNER_BINARY`
+/// a ready binary. Otherwise the binary is built with `cross`, as the release
+/// does (incremental after the first time).
+async fn shared_image(image: Image) -> String {
+    if let Ok(ready) = std::env::var(image.ready_image_var()) {
+        return ready;
+    }
+    let dir = run_dir();
+    let done = dir.join(format!("e2e-aws-image-{}", image.name()));
+    let _lock = lock(&dir, &format!("e2e-aws-image-{}", image.name())).await;
+    if let Ok(tag) = std::fs::read_to_string(&done) {
+        return tag;
+    }
+
+    let work_dir = dir.join(format!("e2e-aws-image-{}-build", image.name()));
+    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+    tokio::fs::create_dir_all(&work_dir).await.unwrap();
     let arch = docker_arch().await;
-    let binary = match std::env::var_os("INFRAWEAVE_INTERNAL_API_BINARY") {
+    let binary = match std::env::var_os(image.ready_binary_var()) {
         Some(path) => PathBuf::from(path),
-        None => cross_build_internal_api(&arch, work_dir).await,
+        None => cross_build(image, &arch, &work_dir).await,
     };
 
-    // The Dockerfile copies binaries/internal-api-aws-unified-<os>-<arch>-musl.
-    let context = work_dir.join("internal-api-image");
+    // The Dockerfiles copy binaries/<binary>-<os>-<arch>-musl.
+    let context = work_dir.join("context");
     let binaries = context.join("binaries");
     tokio::fs::create_dir_all(&binaries).await.unwrap();
     tokio::fs::copy(
         &binary,
-        binaries.join(format!("internal-api-aws-unified-linux-{arch}-musl")),
+        binaries.join(format!("{}-linux-{arch}-musl", image.binary())),
     )
     .await
     .unwrap_or_else(|e| panic!("Failed to copy {}: {e}", binary.display()));
 
-    let image = format!("{INTERNAL_API_IMAGE}:{}", run_id().to_lowercase());
-    let dockerfile = workspace_dir().join("internal-api/Dockerfile.lambda.debian");
-    run_logged(
-        tokio::process::Command::new("docker")
-            .arg("build")
-            .arg("--platform")
-            .arg(format!("linux/{arch}"))
-            .arg("--file")
-            .arg(&dockerfile)
-            // The reaper removes the image with the run's containers.
-            .arg("--label")
-            .arg(format!("{RUN_LABEL}={}", run_id()))
-            .arg("--tag")
-            .arg(&image)
-            .arg(&context),
-        &work_dir.join("internal-api-image.log"),
-        "docker build of the internal-api image",
-    )
-    .await;
-    image
+    let tag = match image {
+        Image::InternalApi => {
+            let tag = run_tag(INTERNAL_API_IMAGE);
+            docker_build(
+                &arch,
+                "internal-api/Dockerfile.lambda.debian",
+                None,
+                &[],
+                &tag,
+                &context,
+                &work_dir,
+            )
+            .await;
+            tag
+        }
+        Image::Runner => runner_image(&arch, &context, &work_dir).await,
+    };
+    std::fs::write(&done, &tag).expect("Failed to record the image");
+    tag
 }
 
-async fn cross_build_internal_api(arch: &str, work_dir: &Path) -> PathBuf {
+/// The runner image: the release's tofu, OPA and fasttime stages, then the
+/// runner stage on top of them.
+async fn runner_image(arch: &str, context: &Path, work_dir: &Path) -> String {
+    let tofu_version = std::fs::read_to_string(workspace_dir().join(".tofu-version"))
+        .expect("Failed to read .tofu-version");
+    // The tofu and OPA stages download their binaries; they need no files.
+    let empty = work_dir.join("empty");
+    tokio::fs::create_dir_all(&empty).await.unwrap();
+    let tofu = run_tag("infraweave-test/runner-tofu");
+    docker_build(
+        arch,
+        "terraform_runner/Dockerfile.tofu.alpine",
+        Some("tofu"),
+        &[format!("--build-arg=TOFU_VERSION={}", tofu_version.trim())],
+        &tofu,
+        &empty,
+        work_dir,
+    )
+    .await;
+    let opa = run_tag("infraweave-test/runner-opa");
+    docker_build(
+        arch,
+        "terraform_runner/Dockerfile.opa.alpine",
+        Some("opa"),
+        &[],
+        &opa,
+        &empty,
+        work_dir,
+    )
+    .await;
+    // Built from its sources in the workspace.
+    let fasttime = run_tag("infraweave-test/runner-fasttime");
+    docker_build(
+        arch,
+        "terraform_runner/Dockerfile.fasttime.alpine",
+        Some("fasttime"),
+        &[],
+        &fasttime,
+        &workspace_dir(),
+        work_dir,
+    )
+    .await;
+    let runner = run_tag(RUNNER_IMAGE);
+    docker_build(
+        arch,
+        "terraform_runner/Dockerfile.runner.alpine",
+        None,
+        &[
+            format!("--build-context=tofu=docker-image://{tofu}"),
+            format!("--build-context=opa=docker-image://{opa}"),
+            format!("--build-context=fasttime=docker-image://{fasttime}"),
+        ],
+        &runner,
+        context,
+        work_dir,
+    )
+    .await;
+    runner
+}
+
+fn run_tag(repository: &str) -> String {
+    format!("{repository}:{}", run_id().to_lowercase())
+}
+
+async fn docker_build(
+    arch: &str,
+    dockerfile: &str,
+    target: Option<&str>,
+    args: &[String],
+    tag: &str,
+    context: &Path,
+    work_dir: &Path,
+) {
+    let mut command = tokio::process::Command::new("docker");
+    command
+        .arg("build")
+        .arg("--platform")
+        .arg(format!("linux/{arch}"))
+        .arg("--file")
+        .arg(workspace_dir().join(dockerfile))
+        .args(args)
+        // The reaper removes the image with the run's containers.
+        .arg("--label")
+        .arg(format!("{RUN_LABEL}={}", run_id()))
+        .arg("--tag")
+        .arg(tag);
+    if let Some(target) = target {
+        command.arg("--target").arg(target);
+    }
+    command.arg(context);
+    let name = tag.rsplit_once(':').map_or(tag, |(repo, _)| repo);
+    let log = work_dir.join(format!("{}.log", name.replace('/', "-")));
+    run_logged(&mut command, &log, &format!("docker build of {name}")).await;
+}
+
+async fn cross_build(image: Image, arch: &str, work_dir: &Path) -> PathBuf {
     let target = match arch {
         "arm64" => "aarch64-unknown-linux-musl",
         "amd64" => "x86_64-unknown-linux-musl",
-        other => panic!("No internal-api build for Docker architecture {other}"),
+        other => panic!("No build for Docker architecture {other}"),
     };
     let workspace = workspace_dir();
     // No -p: building the package alone drops the workspace's vendored OpenSSL.
@@ -501,16 +713,21 @@ async fn cross_build_internal_api(arch: &str, work_dir: &Path) -> PathBuf {
         tokio::process::Command::new("cross")
             .current_dir(&workspace)
             .args(["build", "--release", "--locked", "--target", target])
-            .args(["--bin", "internal-api-aws-unified"]),
-        &work_dir.join("internal-api-build.log"),
-        "cross build of internal-api (set INFRAWEAVE_INTERNAL_API_BINARY to skip it)",
+            .args(["--bin", image.binary()]),
+        &work_dir.join("build.log"),
+        &format!(
+            "cross build of {} (set {} to skip it)",
+            image.binary(),
+            image.ready_binary_var()
+        ),
     )
     .await;
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace.join("target"))
         .join(target)
-        .join("release/internal-api-aws-unified")
+        .join("release")
+        .join(image.binary())
 }
 
 async fn docker_arch() -> String {
@@ -545,12 +762,27 @@ async fn run_logged(command: &mut tokio::process::Command, log: &Path, what: &st
     }
 }
 
+/// The floci image: `INFRAWEAVE_FLOCI_IMAGE` (`image:tag`, such as a local
+/// build) if set, else the pinned one.
+fn floci_image() -> (String, String) {
+    match std::env::var("INFRAWEAVE_FLOCI_IMAGE") {
+        Ok(image) if !image.is_empty() => {
+            let (name, tag) = image
+                .rsplit_once(':')
+                .filter(|(_, tag)| !tag.contains('/'))
+                .expect("INFRAWEAVE_FLOCI_IMAGE must be image:tag");
+            (name.to_string(), tag.to_string())
+        }
+        _ => get_image_name(FLOCI_E2E_IMAGE, FLOCI_E2E_TAG),
+    }
+}
+
 /// A Docker network of this run, with a subnet of its own, and the address its
 /// first container (floci) gets: Docker hands out addresses in order.
-async fn create_network() -> (String, String) {
+async fn create_network(namespace: &str) -> (String, String) {
     // A name per attempt: a failed install leaves its network behind until the
     // reaper removes it, and Docker refuses a second one with the same name.
-    let name = format!("{}-{:08x}", floci_namespace(), rand::random::<u32>());
+    let name = format!("{namespace}-{:08x}", rand::random::<u32>());
     let mut last_error = String::new();
     for _ in 0..20 {
         let (x, y) = (rand::random::<u8>(), rand::random::<u8>());
@@ -600,41 +832,48 @@ fn free_port() -> u16 {
         .expect("Failed to find a free port")
 }
 
-/// Lets the central account's root assume [`API_ROLE`], keeping its other statements.
-async fn trust_harness_as_lambda(harness: &AwsHarness) {
-    let iam = aws_sdk_iam::Client::new(&harness.root_config(&harness.central_account_id));
+/// Lets the root of `account` assume its role `role_name`, keeping the role's
+/// other trust statements: the harness stands in for the service the role
+/// trusts (Lambda, ECS tasks).
+async fn trust_harness_as(harness: &AwsHarness, account: &str, role_name: &str) {
+    let iam = aws_sdk_iam::Client::new(&harness.root_config(account));
     let role = iam
         .get_role()
-        .role_name(API_ROLE)
+        .role_name(role_name)
         .send()
         .await
-        .expect("API role missing after install");
+        .unwrap_or_else(|e| panic!("Role {role_name} missing in {account}: {e:?}"));
     let document = role
         .role()
         .and_then(|role| role.assume_role_policy_document())
-        .expect("API role has no trust policy");
+        .expect("Role has no trust policy");
     // IAM returns policy documents URL-encoded; decoding plain JSON is a no-op.
     let document = percent_encoding::percent_decode_str(document)
         .decode_utf8()
-        .expect("API role trust policy is not UTF-8");
+        .expect("Trust policy is not UTF-8");
     let mut policy: serde_json::Value =
-        serde_json::from_str(&document).expect("API role trust policy is not JSON");
+        serde_json::from_str(&document).expect("Trust policy is not JSON");
     let statements = policy["Statement"]
         .as_array_mut()
-        .expect("API role trust policy has no Statement list");
-    statements.retain(|statement| statement["Sid"] != HARNESS_TRUST_SID);
+        .expect("Trust policy has no Statement list");
+    if statements
+        .iter()
+        .any(|statement| statement["Sid"] == HARNESS_TRUST_SID)
+    {
+        return;
+    }
     statements.push(serde_json::json!({
         "Sid": HARNESS_TRUST_SID,
         "Effect": "Allow",
-        "Principal": { "AWS": format!("arn:aws:iam::{}:root", harness.central_account_id) },
+        "Principal": { "AWS": format!("arn:aws:iam::{account}:root") },
         "Action": "sts:AssumeRole",
     }));
     iam.update_assume_role_policy()
-        .role_name(API_ROLE)
+        .role_name(role_name)
         .policy_document(policy.to_string())
         .send()
         .await
-        .expect("Failed to let the harness assume the API role");
+        .unwrap_or_else(|e| panic!("Failed to let the harness assume {role_name}: {e:?}"));
 }
 
 /// One Terraform root of the harness, with its state and `.terraform` in the

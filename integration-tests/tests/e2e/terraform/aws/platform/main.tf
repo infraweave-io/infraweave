@@ -27,6 +27,18 @@ variable "internal_api_image_uri" {
   type        = string
 }
 
+variable "runner_image_uri" {
+  description = "Image of the runner task, built by the harness from this checkout; null when runner tasks are only recorded."
+  type        = string
+  default     = null
+}
+
+variable "runner_cpu_architecture" {
+  description = "CPU architecture of runner_image_uri."
+  type        = string
+  default     = "ARM64"
+}
+
 variable "token_issuer_base_url" {
   description = "floci's FLOCI_BASE_URL: Cognito tokens carry <this>/<user pool id> as iss."
   type        = string
@@ -183,6 +195,9 @@ module "workload_a" {
   create_github_oidc_provider = false
   all_workload_projects       = local.projects
   central_output              = module.central.central_output
+  runner_image_uri            = var.runner_image_uri
+  runner_cpu_architecture     = var.runner_cpu_architecture
+  runner_telemetry_exporter   = "none"
 }
 
 module "workload_b" {
@@ -197,4 +212,7 @@ module "workload_b" {
   create_github_oidc_provider = false
   all_workload_projects       = local.projects
   central_output              = module.central.central_output
+  runner_image_uri            = var.runner_image_uri
+  runner_cpu_architecture     = var.runner_cpu_architecture
+  runner_telemetry_exporter   = "none"
 }
