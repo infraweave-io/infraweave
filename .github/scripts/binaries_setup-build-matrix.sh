@@ -20,8 +20,7 @@ matrix=$(echo 'null' | jq -c '
       name: .key,
       rust_target: .value.rust_target,
       runner: .value.runner,
-      bins: [$binaries[] | select(.targets | index($target_name)) | .bin],
-      cross: (if (.value | has("cross")) then .value.cross else true end)
+      bins: [$binaries[] | select(.targets | index($target_name)) | .bin]
     }) | map(select((.bins | length) > 0)))
   }
 ' --argjson targets "$TARGETS" --argjson binaries "$BINARIES")

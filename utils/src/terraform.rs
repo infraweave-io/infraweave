@@ -514,8 +514,15 @@ mod provider_tests {
     use env_defs::TfLockProvider;
     use pretty_assertions::assert_eq;
 
+    /// Chooses the rustls crypto provider, as every binary does in `main`.
+    /// reqwest panics when it builds a client without one.
+    fn install_crypto_provider() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+
     #[tokio::test]
     async fn test_get_provider_url_key_aws_provider_binary() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/hashicorp/aws".to_string(),
             version: "5.0.0".to_string(),
@@ -566,6 +573,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_aws_shasum() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/hashicorp/aws".to_string(),
             version: "5.0.0".to_string(),
@@ -593,6 +601,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_aws_signature() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/hashicorp/aws".to_string(),
             version: "5.0.0".to_string(),
@@ -620,6 +629,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_docker_provider() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/kreuzwerker/docker".to_string(),
             version: "3.0.2".to_string(),
@@ -674,6 +684,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_docker_different_targets() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/kreuzwerker/docker".to_string(),
             version: "3.0.2".to_string(),
@@ -698,6 +709,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_invalid_target() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/hashicorp/aws".to_string(),
             version: "5.0.0".to_string(),
@@ -718,6 +730,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_invalid_category() {
+        install_crypto_provider();
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/hashicorp/aws".to_string(),
             version: "5.0.0".to_string(),
@@ -738,6 +751,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn test_get_provider_url_key_nonexistent_version() {
+        install_crypto_provider();
         // Test with a version that doesn't exist (should fail at API level)
         let tf_lock_provider = TfLockProvider {
             source: "registry.opentofu.org/hashicorp/aws".to_string(),

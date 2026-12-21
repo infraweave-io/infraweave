@@ -6,7 +6,7 @@ use infraweave_chat::{
     llm::{LlmContent, LlmMessage, LlmResponse, Role},
     system_prompt::SYSTEM_PROMPT,
 };
-use infraweave_tools::{ApiClient, ToolContext};
+use infraweave_tools::ToolContext;
 
 use super::fake_llm::{FakeLlm, RecordedCall};
 use super::stub_api::StubApi;
@@ -100,7 +100,7 @@ impl Scenario {
         let allow_unused_script = self.allow_unused_script;
         let allow_unmatched_requests = self.allow_unmatched_requests;
         let stub = StubApi::start_with_tokens(self.routes, self.next_tokens).await;
-        let api = ApiClient::new(stub.endpoint(), "test-token").expect("api client builds");
+        let api = super::api_client(stub.endpoint());
 
         let mut ctx = ToolContext::new(api);
         if let Some(p) = self.project {

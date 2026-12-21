@@ -138,14 +138,13 @@ jobs:
       # The manylinux container installs its own Rust. Name the version, so it
       # does not install from rust-toolchain.toml with the developer profile.
       - name: Build wheels (linux)
-        if: matrix.runner == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           rust-toolchain: ${{ steps.rust.outputs.toolchain }}
           target: ${{ matrix.rust_target }}
           args: --release --out dist -i ${{ env.PY_VERSIONS }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
           manylinux: ${{ endsWith(matrix.rust_target, 'musl') && 'musllinux_1_2' || '2_28' }}
-          before-script-linux: which yum &> /dev/null && yum install -y perl-core
       
       - name: Build wheels (windows)
         if: matrix.runner == 'windows-latest'

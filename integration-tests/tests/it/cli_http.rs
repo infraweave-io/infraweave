@@ -20,6 +20,8 @@ mod cli_http_tests {
     }
 
     async fn start_server() -> TestServer {
+        integration_tests::scaffold::install_crypto_provider();
+
         // Set CWD to workspace root so relative paths in bootstrap work.
         let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()

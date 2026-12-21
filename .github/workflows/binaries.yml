@@ -81,20 +81,23 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "deps-${{ matrix.rust_target }}"
+          # "native": do not restore C objects that were built in cross containers.
+          shared-key: "deps-native-${{ matrix.rust_target }}"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           cache-bin: ${{ runner.os != 'macOS' }}
 
-      - name: Install cross
-        if: ${{ matrix.cross == true }}
-        run: cargo install cross --git https://github.com/cross-rs/cross --rev 49cd054de9b832dfc11a4895c72b0aef533b5c6a
+      # Name the compiler: on arm64 the cc crate looks for aarch64-linux-musl-gcc,
+      # which musl-tools does not ship.
+      - name: Install musl-tools
+        if: ${{ endsWith(matrix.rust_target, '-linux-musl') }}
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          echo "CC_${RUST_TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
 
-      - name: Build with cross
-        if: ${{ matrix.cross == true }}
-        run: cross build --release --locked --target ${{ matrix.rust_target }} --bin ${{ join(matrix.bins, ' --bin ') }}
-
-      - name: Build with cargo
-        if: ${{ matrix.cross == false }}
+      - name: Build
         run: cargo build --release --locked --target ${{ matrix.rust_target }} --bin ${{ join(matrix.bins, ' --bin ') }}
 
       - name: Prepare artifact (Windows)
@@ -113,6 +116,20 @@ jobs:
           mkdir -p release
           for bin in ${{ join(matrix.bins, ' ') }}; do
             cp "target/${{ matrix.rust_target }}/release/$bin" "release/$bin-${{ matrix.name }}"
+          done
+
+      # The images copy these into distroless and Alpine, so they must not need a
+      # dynamic loader.
+      - name: Check that musl binaries are static
+        if: ${{ endsWith(matrix.rust_target, '-linux-musl') }}
+        run: |
+          for bin in release/*; do
+            headers=$(readelf --program-headers --wide "$bin")
+            if [[ "$headers" == *INTERP* ]]; then
+              echo "::error::$bin is dynamically linked"
+              exit 1
+            fi
+            echo "$bin is static"
           done
 
       - name: Upload artifact

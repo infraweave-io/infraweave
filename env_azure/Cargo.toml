@@ -25,3 +25,5 @@ urlencoding = { workspace = true }
 env_defs = { path = "../defs" }
 env_utils = { path = "../utils" }
 
+[dev-dependencies]
+rustls = { workspace = true }

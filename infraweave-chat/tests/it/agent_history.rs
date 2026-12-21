@@ -1,9 +1,10 @@
+use crate::support::api_client;
 use async_trait::async_trait;
 use infraweave_chat::agent::{self, AgentEvent, AgentRequest};
 use infraweave_chat::llm::{
     LlmClient, LlmContent, LlmMessage, LlmResponse, LlmUsage, Role, StopReason, ToolDef,
 };
-use infraweave_tools::{ApiClient, ToolContext};
+use infraweave_tools::ToolContext;
 use std::sync::Mutex;
 use tokio::sync::mpsc;
 
@@ -39,7 +40,7 @@ async fn emits_assistant_turn_as_history_append() {
             usage: LlmUsage::default(),
         }]),
     };
-    let ctx = ToolContext::new(ApiClient::new("http://127.0.0.1:1", "t").expect("client"));
+    let ctx = ToolContext::new(api_client("http://127.0.0.1:1"));
     let (tx, mut rx) = mpsc::channel(32);
 
     agent::run(

@@ -23,6 +23,7 @@ futures = { workspace = true }
 sha2 = { workspace = true }
 testcontainers-modules = { workspace = true, features = ["k3s"] }
 bollard = { workspace = true }
+rustls = { workspace = true }
 
 env_defs = { path = "../defs" }
 env_azure = { path = "../env_azure" }
@@ -40,7 +41,6 @@ internal-api-local = { path = "../internal-api-local" }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 kube-runtime = { version = "5.2.0" }
-rustls = { workspace = true }
 dirs = "4.0"
 operator = { path = "../operator" }
 axum = { workspace = true }

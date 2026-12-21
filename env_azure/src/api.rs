@@ -849,6 +849,9 @@ mod tests {
 
     #[tokio::test]
     async fn function_client_times_out_on_unresponsive_endpoint() {
+        // reqwest panics when it builds a client without a crypto provider.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
         // Accepts the connection but never answers, like a stuck function host.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

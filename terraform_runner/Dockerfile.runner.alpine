@@ -16,7 +16,7 @@ COPY --chmod=+x binaries/terraform_runner-${TARGETOS}-${TARGETARCH}-musl /usr/lo
 WORKDIR /app
 
 RUN apk --no-cache update && \
-    apk --no-cache add git libcrypto3 libssl3 aws-cli && \
+    apk --no-cache add git ca-certificates aws-cli && \
     adduser -u 1000 -D -h /home/runner runner && \
     chown runner:runner /app && \
     chown -R 1000:1000 /app
