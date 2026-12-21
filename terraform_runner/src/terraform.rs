@@ -946,6 +946,18 @@ fn set_cli_config_file(exec: &mut tokio::process::Command) {
     }
 }
 
+/// The provider platform of this runner, e.g. `linux_arm64`: the mirror must
+/// hold providers the tofu here can run. Publishing caches `linux_arm64`, the
+/// release runner's; others fall back to the registry.
+pub fn runner_provider_target() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        other => other,
+    };
+    format!("{}_{}", std::env::consts::OS, arch)
+}
+
 #[tracing::instrument(skip_all)]
 pub async fn set_up_provider_mirror(
     handler: &GenericCloudHandler,
@@ -988,6 +1000,16 @@ provider_installation {{
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_target_names_os_and_arch_as_providers_do() {
+        let target = runner_provider_target();
+        let (os, arch) = target.split_once('_').expect("os_arch");
+        assert_eq!(os, std::env::consts::OS);
+        assert!(!arch.is_empty());
+        assert_ne!(arch, "aarch64");
+        assert_ne!(arch, "x86_64");
+    }
 
     #[test]
     fn test_sanitize_terraform_output() {

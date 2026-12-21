@@ -177,7 +177,7 @@ async fn run_claim_action_from_body(
     let reference_fallback = optional_body_string_param(&body, &["reference"])
         .unwrap_or_else(|| format!("api-{}", command));
 
-    let (_, payload_with_variables) = match validate_and_prepare_claim(
+    let (_, mut payload_with_variables) = match validate_and_prepare_claim(
         &handler,
         &claim,
         &environment,
@@ -195,6 +195,7 @@ async fn run_claim_action_from_body(
                 .into_response()
         }
     };
+    sanitize_prepared_payload(&mut payload_with_variables.payload, &headers);
 
     let payload_value = match serde_json::to_value(&payload_with_variables.payload) {
         Ok(value) => value,
@@ -392,10 +393,11 @@ async fn deployment_action_from_existing_authorized(
         extra_data: ExtraData::None,
     };
 
-    let payload_with_variables = ApiInfraPayloadWithVariables {
+    let mut payload_with_variables = ApiInfraPayloadWithVariables {
         payload,
         variables: deployment.variables.clone(),
     };
+    sanitize_prepared_payload(&mut payload_with_variables.payload, &headers);
     let payload_value = match serde_json::to_value(&payload_with_variables.payload) {
         Ok(value) => value,
         Err(e) => {
@@ -495,7 +497,7 @@ async fn reapply_deployment_authorized(
         &deployment.reference
     };
 
-    let (_, payload_with_variables) = match validate_and_prepare_claim(
+    let (_, mut payload_with_variables) = match validate_and_prepare_claim(
         &handler,
         &yaml,
         &deployment.environment,
@@ -509,6 +511,7 @@ async fn reapply_deployment_authorized(
         Ok(prepared) => prepared,
         Err(e) => return handle_result(Err(e)).await.into_response(),
     };
+    sanitize_prepared_payload(&mut payload_with_variables.payload, &headers);
 
     let payload_value = match serde_json::to_value(&payload_with_variables.payload) {
         Ok(value) => value,
@@ -606,8 +609,7 @@ async fn run_prepared_deployment_action(
     .await
 }
 
-/// Overwrite the fields of a caller-built payload that the caller must not
-/// choose.
+/// Overwrite the fields of a payload that the caller must not choose.
 ///
 /// * `initiated_by` is the authenticated caller, as `username (sub)` when the
 ///   verified token carries a username. Left to the client, a payload

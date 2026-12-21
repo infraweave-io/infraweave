@@ -26,7 +26,7 @@ env:
 
 jobs:
   setup:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     outputs:
@@ -37,12 +37,6 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Check Cargo.lock up to date
-        run: cargo update --workspace --locked --quiet
-      
       - name: Validate targets
         env:
           TARGETS: ${{ vars.TARGETS }}

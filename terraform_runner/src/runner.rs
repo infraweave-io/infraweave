@@ -222,7 +222,13 @@ async fn publish_runner_notification(
                 status: completion.status.to_string(),
             }
         }
-        ExtraData::None => {}
+        // Only a run from GitHub, GitLab or CI has someone to tell: the
+        // webhook processor reports to them, and is the topic's only
+        // subscriber. Without it the topic doesn't exist.
+        ExtraData::None => {
+            info!("No CI context to report the run to; not publishing a runner event");
+            return Ok(());
+        }
     }
 
     let notification = NotificationData {
@@ -290,7 +296,8 @@ async fn terraform_flow<'a>(
     let module = get_module(handler, payload, status_handler).await?;
     log_used_module(&module);
 
-    match set_up_provider_mirror(handler, &module.tf_lock_providers, "linux_arm64").await {
+    let target = crate::terraform::runner_provider_target();
+    match set_up_provider_mirror(handler, &module.tf_lock_providers, &target).await {
         Ok(_) => {
             log::info!("Pre-downloaded all providers from storage");
         }

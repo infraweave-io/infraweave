@@ -275,31 +275,6 @@ pub(crate) fn get_env_var(var_name: &str) -> Result<String> {
     std::env::var(var_name).map_err(|_| anyhow!("Environment variable {} not set", var_name))
 }
 
-async fn get_ecs_client(region_opt: Option<&str>) -> aws_sdk_ecs::Client {
-    use aws_sdk_ecs::config::{Credentials, Region};
-
-    let credentials = Credentials::new(
-        std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "dummy".to_string()),
-        std::env::var("AWS_SECRET_ACCESS_KEY").unwrap_or_else(|_| "dummy".to_string()),
-        None,
-        None,
-        "local",
-    );
-
-    let region_name = region_opt.map(|s| s.to_string()).unwrap_or_else(|| {
-        std::env::var("AWS_REGION").expect("AWS_REGION environment variable must be set")
-    });
-    let region = Region::new(region_name);
-
-    let config = aws_sdk_ecs::Config::builder()
-        .behavior_version(aws_sdk_ecs::config::BehaviorVersion::latest())
-        .credentials_provider(credentials)
-        .region(region)
-        .build();
-
-    aws_sdk_ecs::Client::from_conf(config)
-}
-
 async fn get_cloudwatch_logs_client(region_opt: Option<&str>) -> aws_sdk_cloudwatchlogs::Client {
     use aws_sdk_cloudwatchlogs::config::{Credentials, Region};
 
@@ -325,7 +300,12 @@ async fn get_cloudwatch_logs_client(region_opt: Option<&str>) -> aws_sdk_cloudwa
     aws_sdk_cloudwatchlogs::Client::from_conf(config)
 }
 
-pub async fn get_job_status_direct(job_id: &str, region_opt: Option<&str>) -> Result<Value> {
+/// The status of a runner task, read with the role that launches runners in
+/// `project_id` (see [`start_runner_cross_account`]): whoever may start a runner
+/// there may see whether the previous one still runs. ECS forgets a stopped
+/// task about an hour after it stops; such a task is reported as `MISSING`,
+/// which is not running.
+pub async fn get_runner_job_status(job_id: &str, project_id: &str, region: &str) -> Result<Value> {
     if env_utils::runtime_env::has_local_provider_endpoints() {
         return Ok(json!({
             "is_running": job_id.starts_with("running-"),
@@ -342,28 +322,51 @@ pub async fn get_job_status_direct(job_id: &str, region_opt: Option<&str>) -> Re
         }));
     }
 
-    let cluster = get_env_var("ECS_CLUSTER")?;
-    let client = get_ecs_client(region_opt).await;
+    let environment = get_env_var("ENVIRONMENT")?;
+    let assumed_config = assume_role_config(
+        project_id,
+        RUNNER_LAUNCH_ROLE,
+        RUNNER_LAUNCH_SESSION,
+        region,
+    )
+    .await?;
 
-    let result = client
+    let cluster = read_ssm_parameter(
+        &aws_sdk_ssm::Client::new(&assumed_config),
+        &format!(
+            "/infraweave/{}/{}/workload_ecs_cluster_name",
+            region, environment
+        ),
+    )
+    .await?;
+
+    let result = aws_sdk_ecs::Client::new(&assumed_config)
         .describe_tasks()
         .cluster(&cluster)
         .tasks(job_id)
         .send()
         .await?;
 
-    let task = result
-        .tasks()
-        .first()
-        .ok_or_else(|| anyhow!("Task not found"))?;
-
-    let status = task.last_status().unwrap_or("UNKNOWN");
-    let stopped_reason = task.stopped_reason().unwrap_or("");
-
-    Ok(json!({
-        "status": status,
-        "stopped_reason": stopped_reason
-    }))
+    if let Some(task) = result.tasks().first() {
+        return Ok(json!({
+            "status": task.last_status().unwrap_or("UNKNOWN"),
+            "stopped_reason": task.stopped_reason().unwrap_or("")
+        }));
+    }
+    if result
+        .failures()
+        .iter()
+        .any(|failure| failure.reason() == Some("MISSING"))
+    {
+        return Ok(json!({
+            "status": "MISSING",
+            "stopped_reason": "ECS no longer knows this task"
+        }));
+    }
+    Err(anyhow!(
+        "ECS returned neither task {} nor a failure for it",
+        job_id
+    ))
 }
 
 pub async fn read_logs_direct(
@@ -1051,6 +1054,11 @@ async fn assume_role_uncached(
     Ok(CachedAssumedRole { config, expires_at })
 }
 
+/// The workload account's role for starting runners, and the session name every
+/// use of it shares (assumed roles are cached per session name).
+const RUNNER_LAUNCH_ROLE: &str = "infraweave_api_execute_runner";
+const RUNNER_LAUNCH_SESSION: &str = "CentralApiLaunchRunnerSession";
+
 pub async fn start_runner_cross_account(data: &Value) -> Result<Value> {
     let project_id = data
         .get("project_id")
@@ -1075,8 +1083,8 @@ pub async fn start_runner_cross_account(data: &Value) -> Result<Value> {
 
     let assumed_config = assume_role_config(
         project_id,
-        "infraweave_api_execute_runner",
-        "CentralApiLaunchRunnerSession",
+        RUNNER_LAUNCH_ROLE,
+        RUNNER_LAUNCH_SESSION,
         region,
     )
     .await?;

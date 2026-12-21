@@ -152,7 +152,7 @@ pub async fn run_function(
     region: &str,
 ) -> Result<GenericFunctionResponse, CloudHandlerError> {
     use crate::direct_impl::{
-        get_environment_variables_direct, get_job_status_direct, insert_db_direct,
+        get_environment_variables_direct, get_runner_job_status, insert_db_direct,
         publish_notification_direct, read_db_direct, read_logs_direct, start_runner_cross_account,
         transact_write_direct,
     };
@@ -206,7 +206,7 @@ pub async fn run_function(
                 });
             }
 
-            match get_job_status_direct(job_id, Some(region)).await {
+            match get_runner_job_status(job_id, project_id, region).await {
                 Ok(data) => {
                     let status = data
                         .get("status")
