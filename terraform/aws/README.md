@@ -1,0 +1,15 @@
+# InfraWeave AWS infrastructure
+
+Terraform modules that install InfraWeave on AWS:
+
+- [`central`](central): the central account (API, catalog tables and buckets, the roles the
+  API assumes per request).
+- [`workload`](workload): each workload account (ECS cluster and runner task, the roles the
+  central API chains into, the reconciler).
+
+They were copied from
+[terraform-aws-infraweave-central](https://github.com/infraweave-io/terraform-aws-infraweave-central)
+at `b93b8afb` and
+[terraform-aws-infraweave-workload](https://github.com/infraweave-io/terraform-aws-infraweave-workload)
+at `26f169d0`, both on branch `feat/prepare-for-new-api`, which matches this repository's code.
+Their `main` branches do not.
