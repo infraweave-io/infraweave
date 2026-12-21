@@ -442,7 +442,13 @@ async fn bootstrap_resources() -> anyhow::Result<()> {
 pub fn start_test_server() -> u16 {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().expect("Failed to create server runtime");
+        // Debug builds of the deployment routes overflow tokio's default 2 MiB
+        // worker stack.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(8 * 1024 * 1024)
+            .build()
+            .expect("Failed to create server runtime");
         rt.block_on(async {
             let app = internal_api::http_router::create_router_with_auth(crate::LOCAL_BYPASS);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

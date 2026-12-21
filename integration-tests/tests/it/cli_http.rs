@@ -156,13 +156,20 @@ mod cli_http_tests {
         );
     }
 
+    /// The region the local server runs in: `AWS_REGION`, else the default
+    /// `start_local_infrastructure` sets. Never hard-code one here, or the
+    /// tests break wherever the env names another region.
+    fn region() -> String {
+        std::env::var("AWS_REGION").unwrap_or_else(|_| "us-west-2".to_string())
+    }
+
     // ── Deployment tests (protected routes) ─────────────────────────────
 
     #[tokio::test]
     async fn test_http_list_deployments_empty() {
         let _server = start_server().await;
 
-        let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-west-2".to_string());
+        let region = region();
         // No deployments have been created, so the list should be empty
         let deployments = http_client::http_get_deployments("000000000000", &region)
             .await
@@ -179,7 +186,7 @@ mod cli_http_tests {
     async fn test_http_describe_deployment_not_found() {
         let _server = start_server().await;
 
-        let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-west-2".to_string());
+        let region = region();
         let result = http_client::http_describe_deployment(
             "000000000000",
             &region,
@@ -215,5 +222,166 @@ mod cli_http_tests {
             policies.is_empty(),
             "Expected no policies in fresh scaffold"
         );
+    }
+
+    // ── Initiator on server-built payloads ─────────────────────────────
+    //
+    // /reapply, /apply with a raw claim, and /destroy by deployment id build
+    // the deployment payload on the server. The record must name the
+    // authenticated caller, not the server's own placeholder identity.
+
+    const PROJECT: &str = "000000000000";
+    const ENVIRONMENT: &str = "playground/initiator";
+    const CALLER: &str = "initiator-test-sub";
+    const PLACEHOLDER: &str = "arn:aws:iam::000000000000:user/local-user";
+
+    /// POST as an authenticated person allowed into PROJECT, the way the API
+    /// Gateway hands requests to the router: `x-auth-user` plus the verified
+    /// claims. No `username` claim, so the caller is recorded as the sub.
+    async fn post_as_caller(path: &str, body: serde_json::Value) -> (u16, String) {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let claims = serde_json::json!({ "sub": CALLER, "custom:allowed_projects": PROJECT });
+        let endpoint = std::env::var("INFRAWEAVE_API_ENDPOINT").unwrap();
+        let response = reqwest::Client::new()
+            .post(format!("{}{}", endpoint, path))
+            .header("content-type", "application/json")
+            .header("x-auth-user", CALLER)
+            .header(
+                "x-infraweave-verified-claims",
+                URL_SAFE_NO_PAD.encode(claims.to_string()),
+            )
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("request failed");
+        let status = response.status().as_u16();
+        (status, response.text().await.unwrap_or_default())
+    }
+
+    async fn workload_handler() -> env_common::interface::GenericCloudHandler {
+        env_common::interface::GenericCloudHandler::workload(PROJECT, &region()).await
+    }
+
+    /// A finished deployment of the bootstrap module, started by someone else.
+    async fn insert_finished_deployment(deployment_id: &str, name: &str) {
+        use env_defs::{CloudProviderCommon, DeploymentResp, DeploymentStatus, Initiator};
+        let deployment = DeploymentResp {
+            epoch: 0,
+            deployment_id: deployment_id.to_string(),
+            status: DeploymentStatus::Successful,
+            job_id: "finished-job-id".to_string(),
+            environment: ENVIRONMENT.to_string(),
+            project_id: PROJECT.to_string(),
+            region: region(),
+            module: "s3bucketsimple".to_string(),
+            module_version: "1.0.0".to_string(),
+            module_type: "module".to_string(),
+            module_track: "stable".to_string(),
+            drift_detection: Default::default(),
+            next_drift_check_epoch: -1,
+            has_drifted: false,
+            variables: serde_json::json!({ "bucket_name": name, "enable_acl": false }),
+            output: serde_json::json!({}),
+            policy_results: vec![],
+            error_text: String::new(),
+            deleted: false,
+            dependencies: vec![],
+            initiated_by: Initiator::User("someone-earlier".to_string()),
+            cpu: "1024".to_string(),
+            memory: "4096".to_string(),
+            reference: "https://example.com/claim.yaml".to_string(),
+            tf_resources: None,
+            runtime_context: vec![],
+            extra_data: Default::default(),
+        };
+        workload_handler()
+            .await
+            .set_deployment(&deployment, false)
+            .await
+            .expect("set_deployment failed");
+    }
+
+    async fn recorded_initiator(deployment_id: &str) -> String {
+        use env_defs::CloudProvider;
+        workload_handler()
+            .await
+            .get_deployment(deployment_id, ENVIRONMENT, false)
+            .await
+            .expect("get_deployment failed")
+            .expect("deployment not found")
+            .initiated_by
+            .to_string()
+    }
+
+    fn assert_recorded_caller(initiated_by: &str) {
+        assert_ne!(initiated_by, format!("User | {}", PLACEHOLDER));
+        assert_eq!(initiated_by, format!("User | {}", CALLER));
+    }
+
+    #[tokio::test]
+    async fn test_http_reapply_records_the_caller() {
+        let _server = start_server().await;
+        let deployment_id = "s3bucketsimple/reapply-bucket";
+        insert_finished_deployment(deployment_id, "reapply-bucket").await;
+
+        let (status, body) = post_as_caller(
+            "/api/v1/reapply",
+            serde_json::json!({
+                "project": PROJECT,
+                "region": region(),
+                "environment": ENVIRONMENT,
+                "deployment_id": deployment_id,
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "reapply failed: {}", body);
+
+        assert_recorded_caller(&recorded_initiator(deployment_id).await);
+    }
+
+    #[tokio::test]
+    async fn test_http_apply_raw_claim_records_the_caller() {
+        let _server = start_server().await;
+        let claim = format!(
+            "apiVersion: infraweave.io/v1\n\
+             kind: S3BucketSimple\n\
+             metadata:\n  name: raw-claim-bucket\n\
+             spec:\n  moduleVersion: 1.0.0\n  region: {}\n  variables:\n    bucketName: raw-claim-bucket\n",
+            region()
+        );
+
+        let (status, body) = post_as_caller(
+            "/api/v1/apply",
+            serde_json::json!({
+                "project": PROJECT,
+                "environment": ENVIRONMENT,
+                "claim": claim,
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "apply failed: {}", body);
+
+        assert_recorded_caller(&recorded_initiator("s3bucketsimple/raw-claim-bucket").await);
+    }
+
+    #[tokio::test]
+    async fn test_http_destroy_by_id_records_the_caller() {
+        let _server = start_server().await;
+        let deployment_id = "s3bucketsimple/destroy-bucket";
+        insert_finished_deployment(deployment_id, "destroy-bucket").await;
+
+        let (status, body) = post_as_caller(
+            "/api/v1/destroy",
+            serde_json::json!({
+                "project": PROJECT,
+                "region": region(),
+                "environment": ENVIRONMENT,
+                "deployment_id": deployment_id,
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "destroy failed: {}", body);
+
+        assert_recorded_caller(&recorded_initiator(deployment_id).await);
     }
 }
