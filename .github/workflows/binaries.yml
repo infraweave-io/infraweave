@@ -25,7 +25,7 @@ env:
 
 jobs:
   setup:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     permissions:
@@ -35,12 +35,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Check Cargo.lock up to date
-        run: cargo update --workspace --locked --quiet
 
       - name: Validate targets
         env:

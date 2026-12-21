@@ -28,15 +28,12 @@ permissions: {}
 jobs:
   cli-release:
     name: GitHub Release (CLI binaries)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Download Binary Artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -100,6 +97,8 @@ jobs:
         env:
           ASSETS: ${{ steps.assets.outputs.list }}
           GITHUB_TOKEN: ${{ github.token }}
+          # No checkout in this job, so gh can't infer the repo from a git remote.
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version) }}"
           PRERELEASE_FLAG="${{ inputs.pre_release && '--prerelease' || '' }}"

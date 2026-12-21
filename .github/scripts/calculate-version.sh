@@ -28,15 +28,10 @@ echo "✅ Found base tag: $BASE_TAG"
 echo "::endgroup::"
 
 echo "::group::📊 Analyzing commits"
-# Get all commit messages since last tag (subject and body)
 if [[ "$BASE_TAG" = "v0.0.0" ]]; then
-  # If no tags exist, get all commits
   echo "📝 Retrieving all commits (no previous tag found)"
-  COMMITS=$(git log --pretty=format:"%s%n%b" --no-merges)
 else
-  # Get commits since last tag
   echo "📝 Retrieving commits since $BASE_TAG"
-  COMMITS=$(git log ${BASE_TAG}..HEAD --pretty=format:"%s%n%b" --no-merges)
 fi
 
 # Count commits (handle empty case)
@@ -46,7 +41,7 @@ if [[ "$BASE_TAG" = "v0.0.0" ]]; then
   COMMIT_COUNT=$(git rev-list --count HEAD --no-merges 2>/dev/null || echo "0")
 else
   # Count commits since last tag
-  COMMIT_COUNT=$(git rev-list --count ${BASE_TAG}..HEAD --no-merges 2>/dev/null || echo "0")
+  COMMIT_COUNT=$(git rev-list --count "${BASE_TAG}..HEAD" --no-merges 2>/dev/null || echo "0")
 fi
 
 echo "📈 Total commits since ${BASE_TAG}: $COMMIT_COUNT"
@@ -54,9 +49,11 @@ echo "::endgroup::"
 
 # If no commits, return the same version
 if [[ "$COMMIT_COUNT" -eq 0 ]]; then
-  echo "commit_count=$COMMIT_COUNT" >> $GITHUB_OUTPUT
-  echo "base_tag=$BASE_TAG" >> $GITHUB_OUTPUT
-  echo "version=${BASE_TAG#v}" >> $GITHUB_OUTPUT
+  {
+    echo "commit_count=$COMMIT_COUNT"
+    echo "base_tag=$BASE_TAG"
+    echo "version=${BASE_TAG#v}"
+  } >> "$GITHUB_OUTPUT"
   echo ""
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo "📌 VERSION CALCULATION SUMMARY"
@@ -122,9 +119,9 @@ echo "::group::🔎 Analyzing commit types"
 # Check for breaking changes and features
 # Conventional commits: "BREAKING CHANGE:" or "!" in type/scope (e.g., "feat!: ..." or "feat(scope)!: ...")
 # Match patterns like: "feat!:", "feat(scope)!:", or "BREAKING CHANGE:" anywhere in the message
-# Use a temporary file to avoid issues with large COMMITS variable and ensure compatibility with older bash
+# Use a temporary file to avoid holding all commit messages in a variable and ensure compatibility with older bash
 TEMP_COMMITS=$(mktemp)
-trap "rm -f '$TEMP_COMMITS'" EXIT
+trap 'rm -f "$TEMP_COMMITS"' EXIT
 
 HAS_BREAKING=0
 HAS_FEAT=0
@@ -139,7 +136,7 @@ if [[ "$COMMIT_COUNT" -gt 0 ]]; then
   if [[ "$BASE_TAG" = "v0.0.0" ]]; then
     git log --no-merges --pretty=format:"%H%x00%s%x00%B%x00" > "$TEMP_COMMITS"
   else
-    git log ${BASE_TAG}..HEAD --no-merges --pretty=format:"%H%x00%s%x00%B%x00" > "$TEMP_COMMITS"
+    git log "${BASE_TAG}..HEAD" --no-merges --pretty=format:"%H%x00%s%x00%B%x00" > "$TEMP_COMMITS"
   fi
   
   # Process commits, splitting on null bytes
@@ -153,7 +150,10 @@ if [[ "$COMMIT_COUNT" -gt 0 ]]; then
     
     # Strip newlines and get first line of subject
     COMMIT_HASH=$(echo -n "$COMMIT_HASH" | tr -d '\n\r')
-    COMMIT_SUBJECT=$(echo "$COMMIT_SUBJECT" | head -n1 | tr -d '\n\r')
+    # No `| head` here or below: with pipefail, head exiting early can make the
+    # writer fail with SIGPIPE/EPIPE (seen on the 1-CPU ubuntu-slim runner).
+    COMMIT_SUBJECT="${COMMIT_SUBJECT%%$'\n'*}"
+    COMMIT_SUBJECT="${COMMIT_SUBJECT//$'\r'/}"
     # Use hash as fallback if subject is empty
     if [[ -z "$COMMIT_SUBJECT" ]]; then
       COMMIT_SUBJECT="(no subject)"
@@ -168,8 +168,9 @@ if [[ "$COMMIT_COUNT" -gt 0 ]]; then
     # Remove subject from body if it appears at the start (to avoid duplication)
     if [[ -n "$BODY" ]] && [[ -n "$COMMIT_SUBJECT" ]]; then
       # Check if body starts with subject (case-insensitive, allowing for whitespace)
-      BODY_FIRST_LINE=$(echo "$BODY" | head -n1 | sed 's/^[[:space:]]*//')
-      SUBJECT_CLEAN=$(echo "$COMMIT_SUBJECT" | sed 's/^[[:space:]]*//')
+      # BODY's lines are already trimmed above
+      BODY_FIRST_LINE="${BODY%%$'\n'*}"
+      SUBJECT_CLEAN="${COMMIT_SUBJECT#"${COMMIT_SUBJECT%%[![:space:]]*}"}"
       if [[ "$BODY_FIRST_LINE" = "$SUBJECT_CLEAN" ]]; then
         # Remove first line from body
         BODY=$(echo "$BODY" | sed '1d' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -184,22 +185,24 @@ if [[ "$COMMIT_COUNT" -gt 0 ]]; then
     
     # Check for breaking changes (COMMIT_MSG can be multi-line)
     IS_BREAKING=0
-    if echo "$COMMIT_MSG" | grep -qiE "(BREAKING CHANGE:|^[a-z]+(\([^)]+\))?!:)" 2>/dev/null; then
+    # Here-strings, not `echo | grep -q`: grep -q exits on the first match, and
+    # with pipefail an EPIPE from echo would turn a match into "no match".
+    if grep -qiE "(BREAKING CHANGE:|^[a-z]+(\([^)]+\))?!:)" <<< "$COMMIT_MSG" 2>/dev/null; then
       IS_BREAKING=1
       HAS_BREAKING=1
       printf "🔴 %s - Breaking change\n" "$SHORT_HASH"
       echo ""
-      echo "$FULL_MSG" | sed 's/^/    /'
+      printf '    %s\n' "${FULL_MSG//$'\n'/$'\n'    }"
       echo ""
     fi
     
     # Check for features (only if not already marked as breaking)
     if [[ "$IS_BREAKING" -eq 0 ]]; then
-      if echo "$COMMIT_MSG" | grep -qiE "^feat" 2>/dev/null; then
+      if grep -qiE "^feat" <<< "$COMMIT_MSG" 2>/dev/null; then
         HAS_FEAT=1
         printf "🟢 %s - Feature\n" "$SHORT_HASH"
         echo ""
-        echo "$FULL_MSG" | sed 's/^/    /'
+        printf '    %s\n' "${FULL_MSG//$'\n'/$'\n'    }"
         echo ""
       fi
     fi
@@ -334,9 +337,11 @@ else
 fi
 echo "::endgroup::"
 
-echo "commit_count=$COMMIT_COUNT" >> $GITHUB_OUTPUT
-echo "base_tag=$BASE_TAG" >> $GITHUB_OUTPUT
-echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
+{
+  echo "commit_count=$COMMIT_COUNT"
+  echo "base_tag=$BASE_TAG"
+  echo "version=$NEW_VERSION"
+} >> "$GITHUB_OUTPUT"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
