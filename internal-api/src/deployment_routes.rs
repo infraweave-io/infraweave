@@ -657,6 +657,10 @@ async fn run_claim_authorized(
         return e.into_response();
     }
 
+    if let Err(e) = crate::runtime::before_run(&payload).await {
+        return handle_result(Err(e)).await.into_response();
+    }
+
     let handler = GenericCloudHandler::workload(&payload.project_id, &payload.region).await;
     let (in_progress, job_id, _, _) = is_deployment_in_progress(
         &handler,

@@ -6,5 +6,6 @@
 
 pub mod local_setup;
 pub mod policy;
+pub mod registry_proxy;
 
 pub use policy::LOCAL_BYPASS;

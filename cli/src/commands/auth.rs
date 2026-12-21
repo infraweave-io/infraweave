@@ -580,7 +580,7 @@ pub async fn execute_logout() -> Result<()> {
 }
 
 /// Store tokens for local/unauthenticated mode
-fn store_local_tokens(api_endpoint: &str) -> Result<()> {
+pub(crate) fn store_local_tokens(api_endpoint: &str) -> Result<()> {
     println!(
         "{}",
         "No cloud credentials needed for local endpoint. Storing API endpoint for local mode."

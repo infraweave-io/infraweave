@@ -18,7 +18,7 @@ pub use client::{
     http_get_policy_version, http_get_stack_version, http_is_deployment_plan_in_progress,
     http_post, http_promote_module, http_promote_stack, http_publish_module, http_publish_policy,
     http_publish_provider, http_publish_stack, http_submit_claim_job, is_http_mode_enabled,
-    is_not_found_error, ForwardedResponse, LogLine, LogPage, LOCAL_TOKEN,
+    is_not_found_error, ForwardedResponse, LogLine, LogPage, CI_HEADER_ENV, LOCAL_TOKEN,
 };
 
 pub use access::{http_get_auth_access, CallerAccess};

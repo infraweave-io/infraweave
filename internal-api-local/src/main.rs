@@ -1,7 +1,7 @@
 use env_common::interface::initialize_project_id_and_region;
 use env_common::telemetry;
 use internal_api::http_router;
-use internal_api_local::{local_setup, LOCAL_BYPASS};
+use internal_api_local::{local_setup, registry_proxy, LOCAL_BYPASS};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -44,7 +44,16 @@ async fn main() -> std::io::Result<()> {
         .parse::<u16>()
         .expect("Invalid port number");
 
-    let app = http_router::create_router_with_auth(LOCAL_BYPASS).layer(TraceLayer::new_for_http());
+    // `local up --registry-proxy`: a module or stack version that only the
+    // real registry has is copied in before a run, as the runner reads it
+    // locally (a no-op unless enabled).
+    internal_api::set_before_run_hook(registry_proxy::ensure_deployable_hook);
+
+    let app = http_router::create_router_with_auth(LOCAL_BYPASS)
+        // `local up --registry-proxy`: registry reads the local store can't
+        // answer go to the real API (a no-op unless enabled).
+        .layer(axum::middleware::from_fn(registry_proxy::middleware))
+        .layer(TraceLayer::new_for_http());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = TcpListener::bind(&addr).await?;

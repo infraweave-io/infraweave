@@ -22,4 +22,7 @@ mod route_scopes;
 mod token_exchange;
 
 pub use common::CloudRuntime;
-pub use runtime::{missing_user, AuthMode, AuthRejection, MissingUserPolicy, Strict};
+pub use runtime::{
+    missing_user, set_before_run_hook, AuthMode, AuthRejection, BeforeRunHook, MissingUserPolicy,
+    Strict,
+};

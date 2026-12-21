@@ -137,6 +137,8 @@ mod python_sdk_tests {
         // joins the same default bridge).
         let floci_ip = infra
             .floci
+            .as_ref()
+            .expect("local_setup starts floci when FLOCI_ENDPOINT is unset")
             .get_bridge_ip_address()
             .await
             .expect("floci bridge ip");

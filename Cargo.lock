@@ -441,6 +441,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-ec2"
+version = "1.286.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "044a94c5abdb80490f7b7646c19a83908ad8c5d1266a57bd990a5e0d1737e8b8"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-ecs"
 version = "1.162.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -459,6 +485,32 @@ dependencies = [
  "aws-smithy-types",
  "aws-types",
  "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-iam"
+version = "1.142.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd7a3fdc889c73123db1e377302bb68367ba39d73309c8e0a5d464d90c0b894d"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http",
  "regex-lite",
  "tracing",
 ]
@@ -3948,10 +4000,20 @@ name = "internal-api-local"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-config",
+ "aws-sdk-cloudwatchlogs",
+ "aws-sdk-ec2",
+ "aws-sdk-ecs",
+ "aws-sdk-iam",
+ "aws-sdk-sns",
+ "aws-sdk-ssm",
  "axum",
+ "base64 0.22.1",
  "env_aws_direct",
  "env_common",
+ "env_defs",
  "env_logger",
+ "http_client",
  "internal-api",
  "log",
  "rustls",
@@ -3959,6 +4021,7 @@ dependencies = [
  "testcontainers",
  "tokio",
  "tower-http 0.6.11",
+ "urlencoding",
 ]
 
 [[package]]
