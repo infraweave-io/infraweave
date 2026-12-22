@@ -273,3 +273,38 @@ pub async fn update_drift_check(
         ))
     }
 }
+
+/// Set only when the deployment is next due for a drift check, keeping the rest as stored.
+pub async fn set_next_drift_check_epoch(
+    handler: &GenericCloudHandler,
+    deployment_id: &str,
+    environment: &str,
+    next_drift_check_epoch: i128,
+) -> Result<(), anyhow::Error> {
+    let mut deployment = handler
+        .get_deployment(deployment_id, environment, false)
+        .await?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Failed to find deployment: {}/{}",
+                environment,
+                deployment_id
+            )
+        })?;
+    deployment.next_drift_check_epoch = next_drift_check_epoch;
+
+    let payload = serde_json::json!({
+        "event": "transact_write",
+        "items": [{
+            "Put": {
+                "TableName": "deployments",
+                "Item": get_payload(&deployment, false)
+            }
+        }],
+    });
+    handler
+        .run_function(&payload)
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to update deployment: {}", e))?;
+    Ok(())
+}

@@ -32,7 +32,7 @@ pub use api_stack::{
     server_publish_stack,
 };
 
-pub use api_deployment::{set_deployment, update_drift_check};
+pub use api_deployment::{set_deployment, set_next_drift_check_epoch, update_drift_check};
 
 pub use api_event::insert_event;
 
