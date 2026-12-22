@@ -60,11 +60,9 @@ variable "notification_topic_arn" {
 
 // variable "is_primary_region" removed
 
-
 // variable "identity_center_enabled" removed
 
 // variable "identity_center_metadata_url" removed
-
 
 variable "auth_issuer_url" {
   description = "OIDC issuer URL for JWT validation (e.g., https://cognito-idp.us-west-2.amazonaws.com/us-west-2_xxx)"
@@ -76,12 +74,35 @@ variable "auth_client_id" {
   type        = string
 }
 
+variable "m2m_bridge_client_id" {
+  description = "App client id of the Cognito CI bridge client. When set, it is added to the JWT authorizer's audience. Empty (the default) adds nothing. Set it together with enable_auth_exchange."
+  type        = string
+  default     = ""
+}
+
+variable "enable_auth_exchange" {
+  description = "Create the unauthenticated POST /api/v1/auth/exchange route. A separate flag rather than derived from m2m_bridge_client_id, which is unknown at plan time while the bridge client is being created and so cannot drive count."
+  type        = bool
+  default     = false
+}
+
+variable "auth_exchange_throttle_burst_limit" {
+  description = "Burst limit for POST /api/v1/auth/exchange, shared by all callers. Only used when enable_auth_exchange is true."
+  type        = number
+  default     = 20
+}
+
+variable "auth_exchange_throttle_rate_limit" {
+  description = "Steady-state requests per second for POST /api/v1/auth/exchange, shared by all callers. Only used when enable_auth_exchange is true."
+  type        = number
+  default     = 10
+}
+
 variable "auth_domain" {
   description = "Auth domain for frontend login redirects"
   type        = string
   default     = ""
 }
-
 
 variable "cors_allow_origins" {
   description = "List of allowed origins for CORS. Must be explicit origins; \"*\" is rejected because it is unsafe combined with the Authorization header."
@@ -125,6 +146,48 @@ variable "user_pool_domain" {
   description = "Deprecated: Use auth_domain instead."
   type        = string
   default     = ""
+}
+
+variable "enable_write_routes" {
+  description = "Create the API's write routes: publish (module, stack, provider, policy), deprecate (module, stack) and deployment operations (apply, plan, destroy, reapply). When false they are not created and API Gateway returns 404 for them; reads, chat, auth/token and provider download are unaffected."
+  type        = bool
+  default     = false
+}
+
+variable "throttle_rate_limit" {
+  description = "Steady-state requests per second for the whole API stage, shared by all callers. Lower it so the API Lambda cannot use up the account's shared Lambda concurrency."
+  type        = number
+  default     = 10000
+}
+
+variable "throttle_burst_limit" {
+  description = "Burst limit for the whole API stage, shared by all callers."
+  type        = number
+  default     = 5000
+}
+
+variable "custom_domain_name" {
+  description = "Optional custom domain for the API. Set it to the frontend's domain to let the CloudFront /api/* proxy forward the Host header, which IAM (SigV4) requests through CloudFront need. DNS stays pointed at CloudFront."
+  type        = string
+  default     = null
+}
+
+variable "custom_domain_certificate_arn" {
+  description = "ACM certificate ARN for custom_domain_name, in the API's region. When null, the module creates one, validated by the domain's existing ACM DNS validation record."
+  type        = string
+  default     = null
+}
+
+variable "enable_chat" {
+  description = "Create the POST /api/v1/chat route to the Chat Lambda. Turn off in regions without the Chat Lambda."
+  type        = bool
+  default     = true
+}
+
+variable "enforce_route_scopes" {
+  description = "Set authorization_scopes on every JWT route (one scope per route, e.g. iw/read, iw/changes, iw/apply or iw/module:publish; see the route_scopes local). A token then needs the route's scope, so this locks out every caller whose token has no scope claim, which includes Cognito ID tokens. Enable only once human callers send tokens with scopes."
+  type        = bool
+  default     = false
 }
 
 variable "enable_waf" {

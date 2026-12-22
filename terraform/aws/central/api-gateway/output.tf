@@ -34,3 +34,13 @@ output "frontend_config" {
     REACT_APP_API_GATEWAY_URL = aws_apigatewayv2_stage.default.invoke_url
   }
 }
+
+output "custom_domain_origin_url" {
+  description = "https:// URL of the custom domain's regional endpoint, for a CloudFront origin that forwards the Host header. Null without custom_domain_name."
+  value       = var.custom_domain_name != null ? "https://${aws_apigatewayv2_domain_name.main[0].domain_name_configuration[0].target_domain_name}" : null
+}
+
+output "custom_domain_target_domain_name" {
+  description = "Regional endpoint host name of the custom domain (d-....execute-api.<region>.amazonaws.com), for DNS records pointing at it. Null without custom_domain_name."
+  value       = var.custom_domain_name != null ? aws_apigatewayv2_domain_name.main[0].domain_name_configuration[0].target_domain_name : null
+}

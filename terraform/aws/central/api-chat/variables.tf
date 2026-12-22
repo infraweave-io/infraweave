@@ -47,3 +47,9 @@ variable "telemetry_environment" {
   type        = string
   default     = ""
 }
+
+variable "bedrock_model_id" {
+  type        = string
+  description = "Bedrock model ID or inference profile ID passed to the Chat Lambda as BEDROCK_MODEL_ID."
+  default     = "us.amazon.nova-pro-v1:0"
+}
