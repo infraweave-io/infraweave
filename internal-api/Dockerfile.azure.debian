@@ -1,5 +1,4 @@
-ARG AZURE_FUNCTIONS_IMAGE=mcr.microsoft.com/azure-functions/python:4-python3.13
-FROM ${AZURE_FUNCTIONS_IMAGE}
+FROM mcr.microsoft.com/azure-functions/python:4-python3.13
 ARG TARGETOS
 ARG TARGETARCH
 
