@@ -8,6 +8,14 @@ resource "aws_vpc" "main" {
   region = var.region
 }
 
+# Take over the VPC's default security group and strip all its rules. Nothing
+# here uses it (runners use ecs_sg).
+resource "aws_default_security_group" "default" {
+  vpc_id = aws_vpc.main.id
+
+  region = var.region
+}
+
 resource "aws_flow_log" "main" {
   log_destination      = aws_s3_bucket.flow_logs.arn
   log_destination_type = "s3"
@@ -47,6 +55,55 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "flow_logs" {
       sse_algorithm = "AES256"
     }
   }
+
+  region = var.region
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "flow_logs" {
+  bucket = aws_s3_bucket.flow_logs.id
+
+  rule {
+    id     = "flow-logs-retention"
+    status = "Enabled"
+
+    filter {}
+
+    transition {
+      days          = 30
+      storage_class = "STANDARD_IA"
+    }
+
+    transition {
+      days          = 90
+      storage_class = "GLACIER_IR"
+    }
+
+    expiration {
+      days = var.flow_logs_retention_days
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  # Lifecycle rules on a versioned bucket must be applied after versioning is configured
+  depends_on = [aws_s3_bucket_versioning.flow_logs]
 
   region = var.region
 }

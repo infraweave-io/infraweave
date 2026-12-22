@@ -32,6 +32,21 @@ variable "all_workload_projects" {
   default = []
 }
 
+variable "oidc_repo_claims" {
+  description = <<-EOT
+    Extra GitHub OIDC token claims required for specific repos to assume this
+    account's deploy role, keyed by repo (or `repo:...:*` sub wildcard). Each
+    value is a claim map keyed by the bare claim name (a repository custom
+    property arrives as `repo_property_<name>`, so the property "team" is the
+    claim "repo_property_team"), matched with StringEquals. Such a repo is
+    removed from the claim-free base allow, so the property must be set or
+    access is denied. Custom-property claims are only exposed to AWS on GitHub
+    Enterprise.
+  EOT
+  type        = map(map(string))
+  default     = {}
+}
+
 variable "create_github_oidc_provider" {
   type    = bool
   default = true
@@ -41,6 +56,12 @@ variable "vpc_id" {
   type        = string
   default     = null
   description = "Vpc id to be used when spawning runner instances, if not set, a vpc will be created"
+}
+
+variable "flow_logs_retention_days" {
+  type        = number
+  default     = 365
+  description = "Days to keep the flow logs of the VPC this module creates before they expire. Must be over 90: they move to Glacier Instant Retrieval at 90 days. Has no effect when vpc_id is set."
 }
 
 variable "subnet_ids" {
@@ -156,4 +177,16 @@ variable "telemetry_environment" {
   description = "Value for the deployment.environment resource attribute, e.g. project1-prod. Application Signals builds a service identity from name, type and environment; unset, every account shares the platform default (lambda:default / ecs:default) and its services become indistinguishable in the console and in dashboard series labels."
   type        = string
   default     = ""
+}
+
+variable "permissions_boundary_policy_name" {
+  type        = string
+  default     = null
+  description = "Name of an IAM policy in the workload account to set as the permissions boundary of the runner's task role. Null sets none."
+}
+
+variable "oidc_permissions_boundary_policy_name" {
+  type        = string
+  default     = null
+  description = "Name of an IAM policy in the workload account to set as the permissions boundary of the GitHub OIDC role. Null sets none."
 }

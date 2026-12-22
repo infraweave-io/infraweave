@@ -9,7 +9,8 @@
 |------|-------------|------|---------|:--------:|
 | <a name="input_create_github_oidc_provider"></a> [create\_github\_oidc\_provider](#input\_create\_github\_oidc\_provider) | n/a | `bool` | `true` | no |
 | <a name="input_infraweave_env"></a> [infraweave\_env](#input\_infraweave\_env) | n/a | `string` | `"prod"` | no |
-| <a name="input_oidc_allowed_github_repos"></a> [oidc\_allowed\_github\_repos](#input\_oidc\_allowed\_github\_repos) | n/a | `list(string)` | `[]` | no |
+| <a name="input_oidc_allowed_github_repos"></a> [oidc\_allowed\_github\_repos](#input\_oidc\_allowed\_github\_repos) | n/a | <pre>list(object({<br/>    repo   = string<br/>    claims = optional(map(string), {})<br/>  }))</pre> | `[]` | no |
+| <a name="input_permissions_boundary"></a> [permissions\_boundary](#input\_permissions\_boundary) | n/a | `string` | `null` | no |
 
 ## Outputs
 

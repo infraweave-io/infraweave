@@ -28,31 +28,38 @@ data "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
 }
 
+locals {
+  oidc_provider_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
+
+  # All claim-free repos share one base statement; each claim-gated repo gets its
+  # own (folding it into the base would let it in without the claim). A gated repo
+  # whose claim is absent matches no statement -> denied (fail closed).
+  oidc_statements = concat(
+    [{ subs = [for r in var.oidc_allowed_github_repos : "repo:${r.repo}:*" if length(r.claims) == 0], claims = {} }],
+    [for r in var.oidc_allowed_github_repos : { subs = ["repo:${r.repo}:*"], claims = r.claims } if length(r.claims) > 0],
+  )
+}
+
 resource "aws_iam_role" "oidc_role" {
   name = "infraweave-oidc-role-${var.infraweave_env}"
+
+  permissions_boundary = var.permissions_boundary
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      {
-        Effect = "Allow"
-        Principal = {
-          Federated = [
-            var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn,
-          ]
-        }
-        Action = "sts:AssumeRoleWithWebIdentity"
+      for s in local.oidc_statements : {
+        Effect    = "Allow"
+        Principal = { Federated = [local.oidc_provider_arn] }
+        Action    = "sts:AssumeRoleWithWebIdentity"
         Condition = {
-          "StringLike" = {
-            "token.actions.githubusercontent.com:sub" = [
-              for repo in var.oidc_allowed_github_repos : "repo:${repo}:*"
-            ],
-          }
-          "StringEquals" = {
-            "token.actions.githubusercontent.com:aud" : "sts.amazonaws.com",
-          }
+          StringLike = { "token.actions.githubusercontent.com:sub" = s.subs }
+          StringEquals = merge(
+            { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" },
+            { for k, v in s.claims : "token.actions.githubusercontent.com:${k}" => v }
+          )
         }
-      }
+      } if length(s.subs) > 0
     ]
   })
 }

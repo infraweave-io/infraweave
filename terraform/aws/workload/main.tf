@@ -30,10 +30,15 @@ locals {
   reconciler_image     = "infraweave/reconciler-aws:${local.image_version}"
   reconciler_image_uri = "${var.central_account_id}.dkr.ecr.${var.region}.amazonaws.com/${local.pull_through_ecr}/${local.reconciler_image}"
 
-  oidc_allowed_github_repos = flatten([
-    for project in var.all_workload_projects : project.github_repos_oidc
-    if project.project_id == data.aws_caller_identity.current.account_id
-  ])
+  # `all_workload_projects.github_repos_oidc` is a plain string list; any extra
+  # claim requirements ride in on var.oidc_repo_claims and are merged onto the
+  # matching repo here before handing the OIDC module a single enriched list.
+  oidc_allowed_github_repos = [
+    for repo in flatten([
+      for project in var.all_workload_projects : project.github_repos_oidc
+      if project.project_id == data.aws_caller_identity.current.account_id
+    ]) : { repo = repo, claims = lookup(var.oidc_repo_claims, repo, {}) }
+  ]
 }
 
 module "api" {
@@ -95,6 +100,7 @@ module "oidc" {
   infraweave_env              = var.environment
   create_github_oidc_provider = var.create_github_oidc_provider
   oidc_allowed_github_repos   = local.oidc_allowed_github_repos
+  permissions_boundary        = var.oidc_permissions_boundary_policy_name != null ? "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/${var.oidc_permissions_boundary_policy_name}" : null
 
   providers = {
     aws = aws
@@ -119,6 +125,8 @@ resource "aws_iam_role" "ecs_service_role" {
       },
     ]
   })
+
+  permissions_boundary = var.permissions_boundary_policy_name != null ? "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/${var.permissions_boundary_policy_name}" : null
 }
 
 #trivy:ignore:aws-iam-no-policy-wildcards
@@ -148,8 +156,9 @@ module "vpc" {
   count  = var.vpc_id != null ? 0 : 1
   source = "./vpc"
 
-  environment = var.environment
-  region      = var.region
+  environment              = var.environment
+  region                   = var.region
+  flow_logs_retention_days = var.flow_logs_retention_days
 }
 
 resource "aws_ssm_parameter" "ecs_subnet_id" {
@@ -402,6 +411,12 @@ resource "aws_ecs_task_definition" "terraform_task" {
     ]
   }])
 
+  # A changed task definition is a new revision: register it before the old
+  # one is deregistered, so a job started during the apply still finds one.
+  lifecycle {
+    create_before_destroy = true
+  }
+
   region = var.region
 }
 
@@ -463,8 +478,16 @@ resource "aws_iam_role" "iam_for_lambda" {
         Action = [
           "sts:AssumeRole",
         ]
+        # Trust the central account and name the role in a condition rather
+        # than as the principal: a role principal must exist when this policy
+        # is written, and becomes a stale unique id if that role is recreated.
         Principal = {
-          AWS = "arn:aws:iam::${var.central_account_id}:role/infraweave_api_role-${var.environment}"
+          AWS = "arn:aws:iam::${var.central_account_id}:root"
+        }
+        Condition = {
+          ArnEquals = {
+            "aws:PrincipalArn" = "arn:aws:iam::${var.central_account_id}:role/infraweave_api_role-${var.environment}"
+          }
         }
         Effect = "Allow"
         Sid    = ""
@@ -521,6 +544,18 @@ data "aws_iam_policy_document" "lambda_policy_document" {
       "arn:aws:ssm:*:${data.aws_caller_identity.current.account_id}:parameter/infraweave/*/${var.environment}/*"
     ]
   }
+
+  # Deployment cost, filtered by the API on the INFRAWEAVE_DEPLOYMENT_ID cost
+  # allocation tag. Cost Explorer has no resource-level permissions for it.
+  statement {
+    sid = "ReadDeploymentCost"
+    actions = [
+      "ce:GetCostAndUsage",
+      "ce:GetCostAndUsageWithResources",
+      "ce:GetTags",
+    ]
+    resources = ["*"]
+  }
 }
 
 # IAM Role for Central API to execute runner tasks
@@ -536,8 +571,14 @@ resource "aws_iam_role" "api_execute_runner" {
           "sts:AssumeRole",
           "sts:TagSession",
         ]
+        # Same pattern as iam_for_lambda above.
         Principal = {
-          AWS = "arn:aws:iam::${var.central_account_id}:role/infraweave-${var.environment}-workload-assume-role-api"
+          AWS = "arn:aws:iam::${var.central_account_id}:root"
+        }
+        Condition = {
+          ArnEquals = {
+            "aws:PrincipalArn" = "arn:aws:iam::${var.central_account_id}:role/infraweave-${var.environment}-workload-assume-role-api"
+          }
         }
         Effect = "Allow"
       }
