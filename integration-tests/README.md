@@ -37,7 +37,8 @@ two workload accounts, the central module and a workload module in each. One ins
 of a run's tests and takes about a minute.
 
 - `iam::` tests follow the internal-api Lambda's credential chain through the real roles and
-  check what they allow, starting with the session tags the central workload role requires.
+  check what they allow, for example that a session for workload account A can't read B's
+  deployments or launch runners in B.
 
 It needs Docker, OpenTofu on the PATH and DNS for `localhost.floci.io`, floci's name that
 resolves every subdomain to 127.0.0.1 (S3 Control puts the account id in front of the host).
