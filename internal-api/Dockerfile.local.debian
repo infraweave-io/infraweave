@@ -1,6 +1,7 @@
 # Image for `infraweave local up`: the local development server
 # (internal-api-local), which bypasses JWT auth. Never deploy it.
-FROM gcr.io/distroless/cc-debian12
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:latest
+FROM ${DISTROLESS_IMAGE}
 ARG TARGETOS
 ARG TARGETARCH
 

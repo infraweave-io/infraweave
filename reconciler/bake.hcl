@@ -4,9 +4,30 @@ variable "PLATFORMS" {
   default = "linux/arm64"
 }
 
+# GHCR mirror to pull base images from, e.g. ghcr.io/infraweave-io/infraweave.
+# Empty: use the Dockerfile defaults (upstream registries). Pull only: images
+# built here are still tagged and pushed under REGISTRY.
+variable "IMAGE_MIRROR" {
+  default = ""
+}
+
+function "mirrored" {
+  params = [image]
+  result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
+}
+
+# SBOM attestation. BuildKit pulls its scanner from Docker Hub unless told otherwise.
+function "sbom" {
+  params = []
+  result = IMAGE_MIRROR != "" ? "type=sbom,generator=${IMAGE_MIRROR}/buildkit-syft-scanner:stable-1" : "type=sbom"
+}
+
 target "reconciler-generic-common" {
   context = "."
   dockerfile = "reconciler/Dockerfile.generic.debian"
+  args = {
+    DISTROLESS_IMAGE = mirrored("cc-debian12:latest")
+  }
 }
 
 target "reconciler-generic-multiarch" {
@@ -15,7 +36,7 @@ target "reconciler-generic-multiarch" {
   tags = ["${REGISTRY}/reconciler-generic:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 
@@ -40,6 +61,9 @@ group "reconciler-generic" {
 target "reconciler-aws-common" {
   context = "."
   dockerfile = "reconciler/Dockerfile.lambda.debian"
+  args = {
+    DISTROLESS_IMAGE = mirrored("cc-debian12:latest")
+  }
 }
 
 target "reconciler-aws-multiarch" {
@@ -48,7 +72,7 @@ target "reconciler-aws-multiarch" {
   tags = ["${REGISTRY}/reconciler-aws:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 

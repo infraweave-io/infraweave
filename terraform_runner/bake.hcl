@@ -6,12 +6,31 @@ variable "PLATFORMS" {
   default = "linux/arm64"
 }
 
+# GHCR mirror to pull base images from, e.g. ghcr.io/infraweave-io/infraweave.
+# Empty: use the Dockerfile defaults (upstream registries). Pull only: images
+# built here are still tagged and pushed under REGISTRY.
+variable "IMAGE_MIRROR" {
+  default = ""
+}
+
+function "mirrored" {
+  params = [image]
+  result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
+}
+
+# SBOM attestation. BuildKit pulls its scanner from Docker Hub unless told otherwise.
+function "sbom" {
+  params = []
+  result = IMAGE_MIRROR != "" ? "type=sbom,generator=${IMAGE_MIRROR}/buildkit-syft-scanner:stable-1" : "type=sbom"
+}
+
 target "tofu-stage" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.tofu.alpine"
   target = "tofu"
   args = {
     TOFU_VERSION = TOFU_VERSION
+    ALPINE_IMAGE = mirrored("alpine:3.20")
   }
   platforms = ["linux/arm64", "linux/amd64"]
 }
@@ -19,6 +38,9 @@ target "tofu-stage" {
 target "opa-stage" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.opa.alpine"
+  args = {
+    ALPINE_IMAGE = mirrored("alpine:3.20")
+  }
   target = "opa"
   platforms = ["linux/arm64", "linux/amd64"]
 }
@@ -26,6 +48,9 @@ target "opa-stage" {
 target "runner-common" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.runner.alpine"
+  args = {
+    ALPINE_IMAGE = mirrored("alpine:3.20")
+  }
   contexts = {
     tofu = "target:tofu-stage"
     opa = "target:opa-stage"
@@ -38,7 +63,7 @@ target "runner-multiarch" {
   tags = ["${REGISTRY}/runner:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 
