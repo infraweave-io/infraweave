@@ -1,0 +1,6 @@
+# Built by data.archive_file on every plan.
+pre_token_generation.zip
+__pycache__/
+
+# Local dev virtualenv.
+.venv/
