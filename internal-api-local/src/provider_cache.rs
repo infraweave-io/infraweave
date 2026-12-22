@@ -8,17 +8,32 @@
 //! the bucket, from a cache directory that outlives the setup
 //! (PROVIDER_CACHE_DIR, a host directory `local up` mounts), downloading only
 //! what the cache doesn't have yet.
+//!
+//! This runs inside the apply request, which the CLI gives up on after 30s.
+//! A cold cache (a fresh CI runner) can need minutes for a module with many
+//! providers, so files download in parallel and a run waits at most
+//! [`BUDGET`] for them. Past that the run starts anyway, its runner downloads
+//! what the bucket still lacks, and the downloads carry on in the background
+//! to fill the cache for the next run.
 
 use anyhow::{anyhow, Context, Result};
 use env_common::interface::GenericCloudHandler;
 use env_defs::{ApiInfraPayload, CloudProvider, TfLockProvider};
+use futures::stream::{self, StreamExt};
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 /// The files the runner looks for per provider.
 const CATEGORIES: &[&str] = &["provider_binary", "shasum", "signature"];
 const DOWNLOAD_ATTEMPTS: u32 = 3;
+/// Files fetched at the same time.
+const PARALLEL_DOWNLOADS: usize = 8;
+/// How long a run waits for its providers: well inside the CLI's 30s request
+/// timeout, leaving room for the rest of the apply request.
+const BUDGET: Duration = Duration::from_secs(15);
 
 /// Bucket keys uploaded by this process: the bucket lives as long as it does.
 static UPLOADED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -33,11 +48,43 @@ fn target() -> String {
 }
 
 /// Puts the providers of the module or stack version `payload` deploys into
-/// the `providers` bucket. A no-op unless PROVIDER_CACHE_DIR is set.
+/// the `providers` bucket, waiting at most [`BUDGET`] for them. A no-op unless
+/// PROVIDER_CACHE_DIR is set.
 pub async fn ensure_providers(payload: &ApiInfraPayload) -> Result<()> {
     let Some(dir) = cache_dir() else {
         return Ok(());
     };
+    let payload = payload.clone();
+    run_within(BUDGET, async move { fill(&payload, dir).await }).await
+}
+
+/// Runs `work` in a task of its own and waits at most `budget` for it. An
+/// error `work` returns in time is returned; past the budget this returns Ok
+/// and `work` carries on in the background.
+async fn run_within<F>(budget: Duration, work: F) -> Result<()>
+where
+    F: Future<Output = Result<()>> + Send + 'static,
+{
+    let mut task = tokio::spawn(work);
+    match tokio::time::timeout(budget, &mut task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => {
+            // A panic in the cache is no reason to refuse the run.
+            log::warn!("provider cache: task failed: {}", e);
+            Ok(())
+        }
+        Err(_) => {
+            log::warn!(
+                "provider cache: still downloading after {}s; starting the run, \
+                 which downloads what the bucket lacks itself",
+                budget.as_secs()
+            );
+            Ok(())
+        }
+    }
+}
+
+async fn fill(payload: &ApiInfraPayload, dir: PathBuf) -> Result<()> {
     let handler = GenericCloudHandler::default().await;
     let (name, track, version) = (
         payload.module.as_str(),
@@ -52,21 +99,35 @@ pub async fn ensure_providers(payload: &ApiInfraPayload) -> Result<()> {
     let Some(module) = module else {
         return Ok(()); // the run fails on its own, with a better message
     };
+    let mut files = Vec::new();
     for provider in &module.tf_lock_providers {
         for category in CATEGORIES {
-            if let Err(e) = ensure_file(&handler, &dir, provider, category).await {
-                // The runner falls back to downloading it itself.
-                log::warn!(
-                    "provider cache: {} {} ({}): {:#}",
-                    provider.source,
-                    provider.version,
-                    category,
-                    e
-                );
-            }
+            files.push(ensure_file_or_warn(&handler, &dir, provider, category));
         }
     }
+    stream::iter(files)
+        .buffer_unordered(PARALLEL_DOWNLOADS)
+        .collect::<Vec<()>>()
+        .await;
     Ok(())
+}
+
+async fn ensure_file_or_warn(
+    handler: &GenericCloudHandler,
+    dir: &std::path::Path,
+    provider: &TfLockProvider,
+    category: &str,
+) {
+    if let Err(e) = ensure_file(handler, dir, provider, category).await {
+        // The runner falls back to downloading it itself.
+        log::warn!(
+            "provider cache: {} {} ({}): {:#}",
+            provider.source,
+            provider.version,
+            category,
+            e
+        );
+    }
 }
 
 async fn ensure_file(
@@ -126,4 +187,46 @@ async fn download(url: &str) -> Result<Vec<u8>> {
         }
     }
     Err(last_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn run_within_returns_an_error_raised_in_time() {
+        let result = run_within(Duration::from_secs(5), async { Err(anyhow!("no module")) }).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn run_within_stops_waiting_at_the_budget_and_work_carries_on() {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let started = Instant::now();
+        let result = run_within(Duration::from_millis(50), async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert!(result.is_ok());
+        assert!(started.elapsed() < Duration::from_millis(250));
+        assert!(!done.load(Ordering::SeqCst));
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            done.load(Ordering::SeqCst),
+            "the work stopped at the budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_within_does_not_refuse_the_run_on_a_panic() {
+        let result = run_within(Duration::from_secs(5), async { panic!("boom") }).await;
+        assert!(result.is_ok());
+    }
 }
