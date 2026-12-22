@@ -1291,6 +1291,31 @@ resource "aws_dynamodb_resource_policy" "config" {
   region = var.region
 }
 
+locals {
+  # The central buckets refuse requests that don't use TLS, unless
+  # deny_insecure_transport is false.
+  deny_insecure_transport = {
+    for name, arn in {
+      modules         = aws_s3_bucket.modules_bucket.arn
+      policies        = aws_s3_bucket.policies_bucket.arn
+      change_records  = aws_s3_bucket.change_records_bucket.arn
+      terraform_state = aws_s3_bucket.terraform_state.arn
+      providers       = aws_s3_bucket.providers_bucket.arn
+      } : name => [for enabled in [var.deny_insecure_transport] : {
+        Sid       = "DenyInsecureTransport",
+        Effect    = "Deny",
+        Principal = "*",
+        Action    = "s3:*",
+        Resource  = [arn, "${arn}/*"],
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+    } if enabled]
+  }
+}
+
 #trivy:ignore:aws-s3-enable-bucket-logging
 resource "aws_s3_bucket" "modules_bucket" { # NOSONAR: no access logging (see the trivy:ignore above)
   # bucket_prefix = "modules-bucket-${var.region}-${var.environment}"
@@ -1344,22 +1369,7 @@ resource "aws_s3_bucket_policy" "modules_bucket" {
 
   policy = jsonencode({
     Version = "2012-10-17",
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport",
-        Effect    = "Deny",
-        Principal = "*",
-        Action    = "s3:*",
-        Resource = [
-          aws_s3_bucket.modules_bucket.arn,
-          "${aws_s3_bucket.modules_bucket.arn}/*"
-        ],
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
-        }
-      },
+    Statement = concat(local.deny_insecure_transport.modules, [
       {
         Sid       = "AllowReadModulesForEveryone",
         Effect    = "Allow",
@@ -1428,7 +1438,7 @@ resource "aws_s3_bucket_policy" "modules_bucket" {
           }
         }
       }
-    ]
+    ])
   })
 
   region = var.region
@@ -1487,22 +1497,7 @@ resource "aws_s3_bucket_policy" "policies_bucket" {
 
   policy = jsonencode({
     Version = "2012-10-17",
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport",
-        Effect    = "Deny",
-        Principal = "*",
-        Action    = "s3:*",
-        Resource = [
-          aws_s3_bucket.policies_bucket.arn,
-          "${aws_s3_bucket.policies_bucket.arn}/*"
-        ],
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
-        }
-      },
+    Statement = concat(local.deny_insecure_transport.policies, [
       {
         Sid       = "AllowReadPolicyForEveryone",
         Effect    = "Allow",
@@ -1571,7 +1566,7 @@ resource "aws_s3_bucket_policy" "policies_bucket" {
           }
         }
       }
-    ]
+    ])
   })
 
   region = var.region
@@ -1630,22 +1625,7 @@ resource "aws_s3_bucket_policy" "change_records_bucket" {
 
   policy = jsonencode({
     Version = "2012-10-17",
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport",
-        Effect    = "Deny",
-        Principal = "*",
-        Action    = "s3:*",
-        Resource = [
-          aws_s3_bucket.change_records_bucket.arn,
-          "${aws_s3_bucket.change_records_bucket.arn}/*"
-        ],
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
-        }
-      },
+    Statement = concat(local.deny_insecure_transport.change_records, [
       {
         Effect    = "Allow",
         Principal = "*",
@@ -1691,7 +1671,7 @@ resource "aws_s3_bucket_policy" "change_records_bucket" {
           }
         }
       }
-    ]
+    ])
   })
 
   region = var.region
@@ -1776,22 +1756,7 @@ resource "aws_s3_bucket_policy" "terraform_state" {
 
   policy = jsonencode({
     Version = "2012-10-17",
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport",
-        Effect    = "Deny",
-        Principal = "*",
-        Action    = "s3:*",
-        Resource = [
-          aws_s3_bucket.terraform_state.arn,
-          "${aws_s3_bucket.terraform_state.arn}/*"
-        ],
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
-        }
-      },
+    Statement = concat(local.deny_insecure_transport.terraform_state, [
       {
         # Bucket-level actions
         Effect    = "Allow",
@@ -1831,7 +1796,7 @@ resource "aws_s3_bucket_policy" "terraform_state" {
           },
         }
       }
-    ]
+    ])
   })
 
   region = var.region
@@ -1928,22 +1893,7 @@ resource "aws_s3_bucket_policy" "providers_bucket" {
 
   policy = jsonencode({
     Version = "2012-10-17",
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport",
-        Effect    = "Deny",
-        Principal = "*",
-        Action    = "s3:*",
-        Resource = [
-          aws_s3_bucket.providers_bucket.arn,
-          "${aws_s3_bucket.providers_bucket.arn}/*"
-        ],
-        Condition = {
-          Bool = {
-            "aws:SecureTransport" = "false"
-          }
-        }
-      },
+    Statement = concat(local.deny_insecure_transport.providers, [
       {
         Sid       = "AllowReadProvidersForEveryone",
         Effect    = "Allow",
@@ -2012,7 +1962,7 @@ resource "aws_s3_bucket_policy" "providers_bucket" {
           }
         }
       }
-    ]
+    ])
   })
 
   region = var.region
