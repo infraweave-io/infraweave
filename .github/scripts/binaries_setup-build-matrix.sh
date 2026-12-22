@@ -14,17 +14,29 @@ if [[ -z "${BINARIES:-}" ]]; then
   BINARIES=$(cat .github/vars/default.binaries.json)
 fi
 
+# Runner overrides (see "Runners" in .github/CI.md):
+# RUNNERS["binaries:<target>"] wins, then RUNNER_DEFAULT replaces ubuntu-latest.
+if [[ -z "${RUNNERS:-}" ]]; then
+  RUNNERS="{}"
+fi
+if ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$RUNNERS"; then
+  echo "::error::RUNNERS must be a JSON object, e.g. {\"binaries:linux-amd64\":\"my-runner\"}"
+  exit 1
+fi
+
 matrix=$(echo 'null' | jq -c '
   {
     include: ($targets | to_entries | map(.key as $target_name | {
       name: .key,
       rust_target: .value.rust_target,
-      runner: .value.runner,
+      runner: ($runners["binaries:" + $target_name]
+        // (if .value.runner == "ubuntu-latest" and $runner_default != "" then $runner_default else .value.runner end)),
       bins: [$binaries[] | select(.targets | index($target_name)) | .bin],
       cross: (if (.value | has("cross")) then .value.cross else true end)
     }) | map(select((.bins | length) > 0)))
   }
-' --argjson targets "$TARGETS" --argjson binaries "$BINARIES")
+' --argjson targets "$TARGETS" --argjson binaries "$BINARIES" \
+  --argjson runners "$RUNNERS" --arg runner_default "${RUNNER_DEFAULT:-}")
 
 echo "matrix=$matrix" >> $GITHUB_OUTPUT
 
