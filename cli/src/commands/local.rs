@@ -54,6 +54,7 @@ pub async fn up(
     landing_zone: Option<PathBuf>,
     registry_proxy: bool,
     registry_map: Vec<String>,
+    pull_through: Vec<String>,
     runner_vpc: Option<String>,
 ) -> Result<()> {
     if port == FLOCI_PORT {
@@ -62,6 +63,7 @@ pub async fn up(
     // Checked before anything starts, so a typo doesn't cost a full startup.
     let landing_zone = landing_zone.map(|dir| landing_zone_dir(&dir)).transpose()?;
     let registry_map = parse_registry_map(&registry_map)?;
+    let pull_through = parse_pull_through(&pull_through)?;
     let floci_overrides = parse_floci_env(&floci_env)?;
     let (floci_env, floci_warnings) = resolve_floci_env(&floci_overrides);
     for warning in &floci_warnings {
@@ -92,6 +94,7 @@ pub async fn up(
         &floci_env,
         registry_proxy.as_ref(),
         &registry_map,
+        &pull_through,
         &endpoint,
         &mut created,
     );
@@ -157,6 +160,9 @@ pub async fn up(
     for (from, to) in &registry_map {
         println!("  images: {} -> {}", from, to);
     }
+    for (prefix, upstream) in &pull_through {
+        println!("  pull-through: {}/ -> {}", prefix, upstream);
+    }
     println!("\nTry:");
     println!("  infraweave provider list");
     println!("  infraweave module publish dev <path-to-module>");
@@ -180,6 +186,7 @@ async fn start(
     floci_env: &BTreeMap<String, String>,
     registry_proxy: Option<&RegistryProxy>,
     registry_map: &[(String, String)],
+    pull_through: &[(String, String)],
     endpoint: &str,
     created: &mut Vec<&'static str>,
 ) -> Result<()> {
@@ -217,7 +224,7 @@ async fn start(
     )
     .await?;
 
-    start_image_proxy(registry_map, created)?;
+    start_image_proxy(registry_map, pull_through, created)?;
 
     println!("Starting local API ({})...", image);
     let mut args = vec![
@@ -498,41 +505,187 @@ fn parse_registry_map(values: &[String]) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// Parses `--pull-through PREFIX=UPSTREAM` values.
+fn parse_pull_through(values: &[String]) -> Result<Vec<(String, String)>> {
+    let mut rules: Vec<(String, String)> = Vec::new();
+    for value in values {
+        let (prefix, upstream) = value
+            .split_once('=')
+            .map(|(prefix, upstream)| {
+                (
+                    prefix.trim().trim_matches('/'),
+                    upstream
+                        .trim()
+                        .trim_start_matches("https://")
+                        .trim_end_matches('/'),
+                )
+            })
+            .filter(|(prefix, upstream)| {
+                !prefix.is_empty()
+                    && prefix
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._/-".contains(c))
+                    && is_registry_host(upstream)
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--pull-through expects PREFIX=REGISTRY (e.g. ghcr=ghcr.io), got '{}'",
+                    value
+                )
+            })?;
+        if rules.iter().any(|(seen, _)| seen == prefix) {
+            bail!("--pull-through names the prefix {} twice", prefix);
+        }
+        rules.push((prefix.to_string(), upstream.to_string()));
+    }
+    Ok(rules)
+}
+
+/// Whether `host` is a registry host name, optionally with a port. It goes
+/// into the nginx configuration, so nothing else is let through.
+fn is_registry_host(host: &str) -> bool {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+        && port.is_none_or(|p| {
+            p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|port| port > 0)
+        })
+}
+
+/// nginx directives that set the `Authorization` header to `scheme credential`.
+/// An ECR login is several KB, and nginx takes at most 4 KB per parameter: set
+/// it in parts and join them in the header.
+fn authorization_directives(scheme: &str, credential: &str) -> String {
+    let mut lines = String::new();
+    let mut joined = String::new();
+    for (i, part) in credential.as_bytes().chunks(2000).enumerate() {
+        lines.push_str(&format!(
+            "set $auth{} \"{}\";\n      ",
+            i,
+            String::from_utf8_lossy(part)
+        ));
+        joined.push_str(&format!("$auth{}", i));
+    }
+    format!(
+        "{}proxy_set_header Authorization \"{} {}\";",
+        lines, scheme, joined
+    )
+}
+
+/// The `Authorization` scheme and credential `registry` takes for a Docker
+/// login `basic` (base64 of `user:secret`). ghcr.io takes the secret alone as
+/// a Bearer token, not Basic. The login itself is found under the registry as
+/// written in the rule, so `ghcr.io:443` needs a login stored under that name.
+fn registry_authorization(registry: &str, basic: &str) -> (&'static str, String) {
+    use base64::Engine as _;
+    // by host name: ghcr.io:443 is the same registry
+    let host = registry.split_once(':').map_or(registry, |(host, _)| host);
+    if host == "ghcr.io" {
+        let secret = base64::engine::general_purpose::STANDARD
+            .decode(basic)
+            .ok()
+            .and_then(|decoded| String::from_utf8(decoded).ok())
+            .and_then(|login| login.split_once(':').map(|(_, secret)| secret.to_string()));
+        if let Some(secret) = secret {
+            return (
+                "Bearer",
+                base64::engine::general_purpose::STANDARD.encode(secret),
+            );
+        }
+    }
+    ("Basic", basic.to_string())
+}
+
+/// The nginx `map` (http level) `pull_through_locations` needs: the client's
+/// `Authorization` when it is a Bearer token, nothing otherwise.
+fn pull_through_map(rules: &[(String, String)]) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    "  map $http_authorization $pt_auth {\n    \"~*^Bearer \" $http_authorization;\n    default \"\";\n  }\n".to_string()
+}
+
+/// The nginx locations that serve each `--pull-through` rule: a request for
+/// `/v2/<prefix>/<path>` on a registry host becomes `/v2/<path>` on the
+/// upstream, as a pull-through cache rule of a cloud's registry does. With a
+/// Docker login for the upstream the proxy sends it. Without one, only a
+/// Bearer token of the client goes through (see [`pull_through_map`]), so the
+/// client can answer the upstream's token challenge itself while the login it
+/// holds for the registry host here (floci's ECR) never reaches the upstream.
+fn pull_through_locations(
+    rules: &[(String, String)],
+    login: impl Fn(&str) -> Option<String>,
+) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    // nginx takes the first location that matches: the longest prefix first.
+    let mut rules: Vec<&(String, String)> = rules.iter().collect();
+    rules.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+    let mut locations = String::new();
+    for (prefix, upstream) in rules {
+        let authorization = match login(upstream) {
+            Some(basic) => {
+                let (scheme, credential) = registry_authorization(upstream, &basic);
+                authorization_directives(scheme, &credential)
+            }
+            None => "proxy_set_header Authorization $pt_auth;".to_string(),
+        };
+        locations.push_str(&format!(
+            r#"
+    location ~ ^/v2/{prefix_pattern}/(?<pt_path>.+)$ {{
+      # a pull cache only reads: a push to the local registry must not reach
+      # the upstream, whatever its login may write
+      limit_except GET {{ deny all; }}
+      proxy_pass https://{upstream}/v2/$pt_path$is_args$args;
+      proxy_set_header Host {upstream};
+      {authorization}
+      proxy_intercept_errors on;
+      error_page 301 302 303 307 308 = @pull_through_redirect;
+    }}
+"#,
+            prefix_pattern = prefix.replace('.', "\\."),
+        ));
+    }
+    // Layers are served from a CDN the registry redirects to. Followed here:
+    // floci's DNS would send the CDN's name to floci.
+    locations.push_str(
+        r#"
+    location @pull_through_redirect {
+      set $target $upstream_http_location;
+      proxy_pass $target;
+      proxy_set_header Authorization "";
+    }
+"#,
+    );
+    locations
+}
+
 /// Starts nginx in floci's network namespace, on port 443, where floci's DNS
 /// sends every AWS name. It answers as:
 /// - each `--registry-map` FROM: forwarded to TO with the Docker login for TO,
 ///   following TO's redirects itself (ECR sends layers to S3, whose names
 ///   floci's DNS would otherwise send to floci);
+/// - each `--pull-through` PREFIX, under a registry host floci serves:
+///   forwarded to the upstream registry (see [`pull_through_locations`]);
 /// - any other `<account>.dkr.ecr.<region>.amazonaws.com`: floci's ECR, which
 ///   floci only serves under its own names;
 /// - everything else: floci, as without it.
 fn start_image_proxy(
     registry_map: &[(String, String)],
+    pull_through: &[(String, String)],
     created: &mut Vec<&'static str>,
 ) -> Result<()> {
     println!("Starting the registry proxy...");
     let mut mapped = String::new();
     for (from, to) in registry_map {
         let authorization = match registry_auth(to) {
-            // An ECR login is several KB, and nginx takes at most 4 KB per
-            // parameter: set it in parts and join them in the header.
-            Some(auth) => {
-                let parts: Vec<String> = auth
-                    .as_bytes()
-                    .chunks(2000)
-                    .map(|part| String::from_utf8_lossy(part).into_owned())
-                    .collect();
-                let mut lines = String::new();
-                let mut joined = String::new();
-                for (i, part) in parts.iter().enumerate() {
-                    lines.push_str(&format!("set $auth{} \"{}\";\n      ", i, part));
-                    joined.push_str(&format!("$auth{}", i));
-                }
-                format!(
-                    "{}proxy_set_header Authorization \"Basic {}\";",
-                    lines, joined
-                )
-            }
+            Some(auth) => authorization_directives("Basic", &auth),
             None => {
                 eprintln!(
                     "{}",
@@ -567,6 +720,27 @@ fn start_image_proxy(
         ));
     }
 
+    let logins: HashMap<&str, Option<String>> = pull_through
+        .iter()
+        .map(|(_, upstream)| (upstream.as_str(), registry_auth(upstream)))
+        .collect();
+    for (upstream, login) in &logins {
+        if login.is_none() {
+            eprintln!(
+                "{}",
+                format!(
+                    "No Docker login for {}; pulls through it are anonymous (run `docker login {}` for a private registry).",
+                    upstream, upstream
+                )
+                .yellow()
+            );
+        }
+    }
+    let pull_through_map = pull_through_map(pull_through);
+    let pull_through = pull_through_locations(pull_through, |registry| {
+        logins.get(registry).cloned().flatten()
+    });
+
     let nginx_config = format!(
         r#"events {{}}
 http {{
@@ -580,10 +754,10 @@ http {{
   resolver 127.0.0.11 ipv6=off;
   ssl_certificate     /floci-data/tls/floci-server.crt;
   ssl_certificate_key /floci-data/tls/floci-server.key;
-{mapped}
+{pull_through_map}{mapped}
   server {{
     listen 443 ssl;
-    server_name ~^(?<acct>[0-9]+)\.dkr\.ecr\.(?<reg>[a-z0-9-]+)\.amazonaws\.com$;
+    server_name ~^(?<acct>[0-9]+)\.dkr\.ecr\.(?<reg>[a-z0-9-]+)\.amazonaws\.com$;{pull_through}
     location / {{
       proxy_pass http://127.0.0.1:{port};
       proxy_set_header Host $acct.dkr.ecr.$reg.localhost:{port};
@@ -1147,5 +1321,144 @@ mod tests {
     #[test]
     fn floci_env_rejects_a_name_given_twice() {
         assert!(parse_floci_env(&strings(&["FLOCI_X=1", "FLOCI_X=2"])).is_err());
+    }
+
+    #[test]
+    fn pull_through_parses_prefix_and_registry() {
+        let rules = parse_pull_through(&strings(&[
+            "ghcr=ghcr.io",
+            " docker-hub/ = https://registry-1.docker.io/",
+        ]))
+        .unwrap();
+        assert_eq!(
+            rules,
+            vec![
+                ("ghcr".to_string(), "ghcr.io".to_string()),
+                ("docker-hub".to_string(), "registry-1.docker.io".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn pull_through_rejects_malformed_rules() {
+        for bad in [
+            "ghcr",
+            "=ghcr.io",
+            "ghcr=",
+            "ghcr=ghcr.io/org",
+            "GHCR=ghcr.io",
+            "a b=ghcr.io",
+            "a;b=ghcr.io",
+        ] {
+            assert!(parse_pull_through(&strings(&[bad])).is_err(), "{bad:?}");
+        }
+        assert!(parse_pull_through(&strings(&["ghcr=ghcr.io", "ghcr=quay.io"])).is_err());
+    }
+
+    #[test]
+    fn ghcr_login_becomes_a_bearer_token_of_the_secret() {
+        use base64::Engine as _;
+        let basic = base64::engine::general_purpose::STANDARD.encode("someone:s3cret");
+        let (scheme, credential) = registry_authorization("ghcr.io", &basic);
+        assert_eq!(scheme, "Bearer");
+        assert_eq!(
+            credential,
+            base64::engine::general_purpose::STANDARD.encode("s3cret")
+        );
+        // An explicit port is the same registry.
+        assert_eq!(registry_authorization("ghcr.io:443", &basic).0, "Bearer");
+        // Another registry keeps the Docker login as it is.
+        assert_eq!(
+            registry_authorization("quay.io", &basic),
+            ("Basic", basic.clone())
+        );
+    }
+
+    #[test]
+    fn pull_through_locations_forward_the_prefix_to_the_upstream() {
+        let rules = parse_pull_through(&strings(&[
+            "ghcr=ghcr.io",
+            "docker.hub=registry-1.docker.io",
+        ]))
+        .unwrap();
+        let config = pull_through_locations(&rules, |registry| {
+            (registry == "ghcr.io").then(|| "dXNlcjpzZWNyZXQ=".to_string())
+        });
+        assert!(config.contains("location ~ ^/v2/ghcr/(?<pt_path>.+)$"));
+        assert!(config.contains("proxy_pass https://ghcr.io/v2/$pt_path$is_args$args;"));
+        assert!(config.contains("proxy_set_header Host registry-1.docker.io;"));
+        // The prefix is a regex: its dot is escaped.
+        assert!(config.contains("location ~ ^/v2/docker\\.hub/"));
+        // Only the upstream with a login gets an Authorization header set.
+        assert_eq!(
+            config
+                .matches("proxy_set_header Authorization \"Bearer")
+                .count(),
+            1
+        );
+        assert!(config.contains("location @pull_through_redirect"));
+    }
+
+    #[test]
+    fn no_pull_through_rules_add_nothing() {
+        assert_eq!(pull_through_locations(&[], |_| None), "");
+    }
+
+    #[test]
+    fn pull_through_rejects_a_registry_that_is_not_a_host() {
+        for bad in [
+            "a=x;y",
+            "a=x y",
+            "a=x\"y",
+            "a=x{y}",
+            "a=$host",
+            "a=GHCR.io",
+            "a=ghcr.io:",
+            "a=ghcr.io:80a",
+            "a=ghcr.io:0",
+            "a=ghcr.io:65536",
+            "a=@x",
+        ] {
+            assert!(parse_pull_through(&strings(&[bad])).is_err(), "{bad:?}");
+        }
+        assert!(parse_pull_through(&strings(&["a=localhost:5000"])).is_ok());
+        assert!(parse_pull_through(&strings(&["a=ghcr.io:65535"])).is_ok());
+        assert!(parse_pull_through(&strings(&["a=ghcr.io:0000"])).is_err());
+    }
+
+    #[test]
+    fn pull_through_puts_the_longest_prefix_first() {
+        let rules = parse_pull_through(&strings(&["a=one.io", "a/b=two.io"])).unwrap();
+        let config = pull_through_locations(&rules, |_| None);
+        assert!(config.find("^/v2/a/b/").unwrap() < config.find("^/v2/a/(").unwrap());
+    }
+
+    #[test]
+    fn a_pull_through_location_only_reads() {
+        let rules = parse_pull_through(&strings(&["ghcr=ghcr.io"])).unwrap();
+        for login in [None, Some("dXNlcjpzZWNyZXQ=".to_string())] {
+            let config = pull_through_locations(&rules, |_| login.clone());
+            assert!(config.contains("limit_except GET { deny all; }"));
+        }
+    }
+
+    #[test]
+    fn every_pull_through_location_only_reads() {
+        let rules = parse_pull_through(&strings(&["ghcr=ghcr.io", "quay=quay.io"])).unwrap();
+        let config = pull_through_locations(&rules, |_| None);
+        assert_eq!(config.matches("location ~ ^/v2/").count(), 2);
+        assert_eq!(config.matches("limit_except GET { deny all; }").count(), 2);
+    }
+
+    #[test]
+    fn without_a_login_only_a_bearer_token_of_the_client_goes_upstream() {
+        let rules = parse_pull_through(&strings(&["ghcr=ghcr.io"])).unwrap();
+        let config = pull_through_locations(&rules, |_| None);
+        assert!(config.contains("proxy_set_header Authorization $pt_auth;"));
+        let map = pull_through_map(&rules);
+        // the scheme is case-insensitive
+        assert!(map.contains("\"~*^Bearer \" $http_authorization;"));
+        assert!(map.contains("default \"\";"));
+        assert_eq!(pull_through_map(&[]), "");
     }
 }

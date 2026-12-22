@@ -379,6 +379,16 @@ enum LocalCommands {
         /// Repeatable. Account registries not mapped are floci's ECR.
         #[arg(long = "registry-map", value_name = "FROM=TO")]
         registry_map: Vec<String>,
+        /// Serve what is asked from a registry floci serves (the account's
+        /// ECR host) under /PREFIX/PATH from REGISTRY/PATH, as a pull-through
+        /// cache rule of a cloud's registry does, e.g. ghcr=ghcr.io for
+        /// <account>.dkr.ecr.<region>.amazonaws.com/ghcr/... Images and Helm
+        /// charts alike. With a Docker login for REGISTRY the proxy sends it;
+        /// without one the pull is anonymous (a Bearer token of the client
+        /// still passes, for the registry's token flow). REGISTRY is a host,
+        /// so Docker Hub's library/ namespace must be in the name. Repeatable.
+        #[arg(long = "pull-through", value_name = "PREFIX=REGISTRY")]
+        pull_through: Vec<String>,
         /// Run the runners in this VPC (by Name tag; from the landing zone),
         /// as the workload module's subnet_ids do when deployed: its private
         /// subnets and default security group. A runner then reaches what
@@ -1380,6 +1390,7 @@ async fn main() {
                     landing_zone,
                     registry_proxy,
                     registry_map,
+                    pull_through,
                     runner_vpc,
                 } => {
                     commands::local::up(
@@ -1391,6 +1402,7 @@ async fn main() {
                         landing_zone,
                         registry_proxy,
                         registry_map,
+                        pull_through,
                         runner_vpc,
                     )
                     .await
