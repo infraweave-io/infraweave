@@ -46,7 +46,62 @@ locals {
   chat_image_uri    = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com/${local.pull_through_ecr}/${local.chat_image}"
 
   chat_lambda_function_name = "infraweave-chat-${var.environment}"
+
+  # One secret for every region: CloudFront sends a single value to whichever
+  # regional API answers. Generated in the primary region, read from SSM elsewhere.
+  api_origin_verify_shared = var.api_origin_verify != "off"
+  api_origin_verify_secret = !local.api_origin_verify_shared ? "" : (
+    var.is_primary_region ? random_password.api_origin_verify[0].result : data.aws_ssm_parameter.api_origin_verify[0].value
+  )
+  api_origin_verify_parameter_name = "/infraweave/${var.environment}/api-origin-verify-secret"
+
+  api_origin_verify_enforce = var.api_origin_verify == "enforce"
+
+  # One access table for every region (policies and user entitlements), in
+  # the primary region only, so the region is explicit everywhere it is used.
+  access_table_name   = "infraweave-access-${var.environment}"
+  access_table_region = var.is_primary_region ? var.region : (var.primary_region == null ? "" : var.primary_region)
 }
+
+# Sent by the frontend CloudFront proxy, required by the API Lambda, so requests
+# that skip CloudFront and its WAF are rejected.
+# Rotate by going back to api_origin_verify = "send" before replacing it.
+resource "random_password" "api_origin_verify" {
+  count = local.api_origin_verify_shared && var.is_primary_region ? 1 : 0
+
+  length  = 48
+  special = false
+}
+
+# Shares the primary region's secret with the other regions' APIs.
+resource "aws_ssm_parameter" "api_origin_verify" {
+  count = local.api_origin_verify_shared && var.is_primary_region ? 1 : 0
+
+  name        = local.api_origin_verify_parameter_name
+  description = "Secret the frontend CloudFront proxy sends to the InfraWeave web API (x-origin-verify)"
+  type        = "SecureString"
+  value       = random_password.api_origin_verify[0].result
+
+  region = var.region
+}
+
+# Requires the primary region to have been applied first.
+data "aws_ssm_parameter" "api_origin_verify" {
+  count = local.api_origin_verify_shared && !var.is_primary_region ? 1 : 0
+
+  name            = local.api_origin_verify_parameter_name
+  with_decryption = true
+
+  region = var.primary_region
+
+  lifecycle {
+    precondition {
+      condition     = var.primary_region != null
+      error_message = "primary_region must be set when the web API runs outside the primary region with api_origin_verify enabled."
+    }
+  }
+}
+
 
 data "aws_organizations_organization" "current_org" {}
 
@@ -88,6 +143,35 @@ output "oidc_role_arn" {
   value = var.create_github_oidc_provider ? module.oidc[0].oidc_role_arn : null
 }
 
+# ── Frontend hosting (opt-in) ────────────────────────────────────────────────
+# S3 + CloudFront for the web frontend, optionally proxying /api/* to the API
+# Gateway of this region. Create it in one region only (the primary one).
+module "frontend_hosting" {
+  count  = var.enable_frontend_hosting ? 1 : 0
+  source = "./frontend-hosting"
+
+  environment                 = var.environment
+  region                      = var.region
+  account_id                  = local.central_account_id
+  domain_name                 = var.frontend_domain_name
+  acm_certificate_arn         = var.frontend_acm_certificate_arn
+  oidc_allowed_github_repos   = var.frontend_github_repos
+  create_github_oidc_provider = var.create_github_oidc_provider
+  enable_waf                  = var.frontend_enable_waf
+  waf_allowed_ip_cidrs        = var.frontend_waf_allowed_ip_cidrs
+  enable_api_proxy            = var.frontend_enable_api_proxy
+  api_gateway_url             = try(coalesce(module.api_gw[0].custom_domain_origin_url, module.api_gw[0].api_gateway_url), null)
+  api_forward_host_header     = var.api_custom_domain_name != null
+  api_origin_verify_secret    = local.api_origin_verify_secret == "" ? null : local.api_origin_verify_secret
+  waf_rate_limit              = var.frontend_waf_rate_limit
+  waf_ci_allowed_ip_cidrs     = var.frontend_waf_ci_allowed_ip_cidrs
+  waf_ci_header_values        = var.frontend_waf_ci_header_values
+
+  providers = {
+    aws = aws
+  }
+}
+
 module "api" {
   source = "./api"
 
@@ -100,7 +184,8 @@ module "api" {
   policies_table_name              = resource.aws_dynamodb_table.policies.name
   change_records_table_name        = resource.aws_dynamodb_table.change_records.name
   config_table_name                = resource.aws_dynamodb_table.config.name
-  access_table_name                = resource.aws_dynamodb_table.access.name
+  access_table_name                = local.access_table_name
+  access_table_region              = local.access_table_region
   modules_s3_bucket                = resource.aws_s3_bucket.modules_bucket.bucket
   policies_s3_bucket               = resource.aws_s3_bucket.policies_bucket.bucket
   change_records_s3_bucket         = resource.aws_s3_bucket.change_records_bucket.bucket
@@ -115,6 +200,16 @@ module "api" {
   workload_runner_launch_role_arns = local.workload_runner_launch_role_arns
   telemetry_exporter               = var.internal_api_telemetry_exporter
   telemetry_environment            = var.telemetry_environment
+  scope_enforcement                = var.api_scope_enforcement
+  project_access                   = var.api_project_access
+  webserver_memory_size            = var.api_lambda_memory_size
+
+  # Only once enforced; until then the API does not check it.
+  api_origin_verify_secret = local.api_origin_verify_enforce ? local.api_origin_verify_secret : ""
+
+  m2m_bridge_client_id                    = var.m2m_bridge_client_id
+  m2m_bridge_client_secret_parameter_name = var.m2m_bridge_client_secret_parameter_name
+  auth_exchange_trusted_issuers           = var.auth_exchange_trusted_issuers
 
   user_pool_id      = try(local.resolved_auth_config.user_pool_id, "")
   cognito_client_id = try(local.resolved_auth_config.client_id, "")
@@ -125,6 +220,8 @@ module "api" {
 module "api_chat" {
   source = "./api-chat"
 
+  count = var.enable_chat ? 1 : 0
+
   environment               = var.environment
   region                    = var.region
   account_id                = local.central_account_id
@@ -133,8 +230,14 @@ module "api_chat" {
   api_gateway_execution_arn = var.enable_api_gw ? module.api_gw[0].api_gateway_execution_arn : ""
   allow_api_gateway_invoke  = var.enable_api_gw
   chat_image_uri            = local.chat_image_uri
+  bedrock_model_id          = var.chat_bedrock_model_id
   telemetry_exporter        = var.telemetry_exporter
   telemetry_environment     = var.telemetry_environment
+}
+
+moved {
+  from = module.api_chat
+  to   = module.api_chat[0]
 }
 
 module "api_gw" {
@@ -165,7 +268,22 @@ module "api_gw" {
   auth_client_id  = local.resolved_auth_config.client_id
   auth_domain     = local.resolved_auth_config.domain != null ? local.resolved_auth_config.domain : ""
 
-  cors_allow_origins = var.cors_allow_origins
+  m2m_bridge_client_id = var.m2m_bridge_client_id
+  # From the secret parameter name, which validation requires alongside the id:
+  # unlike the id, it is known at plan time while the bridge client is created.
+  enable_auth_exchange               = var.m2m_bridge_client_secret_parameter_name != ""
+  auth_exchange_throttle_burst_limit = var.auth_exchange_throttle_burst_limit
+  auth_exchange_throttle_rate_limit  = var.auth_exchange_throttle_rate_limit
+
+  cors_allow_origins   = var.cors_allow_origins
+  enable_write_routes  = var.enable_api_write_routes
+  enforce_route_scopes = var.api_scope_enforcement == "all"
+
+  throttle_rate_limit           = var.api_throttle_rate_limit
+  throttle_burst_limit          = var.api_throttle_burst_limit
+  custom_domain_name            = var.api_custom_domain_name
+  custom_domain_certificate_arn = var.api_custom_domain_certificate_arn
+  enable_chat                   = var.enable_chat
 
   enable_waf            = var.enable_waf
   waf_rate_limit_per_ip = var.waf_rate_limit_per_ip
@@ -1063,82 +1181,6 @@ resource "aws_dynamodb_table" "config" {
   server_side_encryption {
     enabled     = true
     kms_key_arn = aws_kms_key.central.arn
-  }
-
-  region = var.region
-}
-
-# The web API's authorization policies (Rego), read by the API from this
-# table: who may publish (AUTHZ#publish), use a project (AUTHZ#access) and
-# exchange a CI token (AUTHZ#exchange). See internal-api/src/access/README.md.
-resource "aws_dynamodb_table" "access" {
-  name         = "infraweave-access-${var.environment}"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK"
-  range_key    = "SK"
-
-  point_in_time_recovery {
-    enabled = true
-  }
-
-  attribute {
-    name = "PK"
-    type = "S"
-  }
-
-  attribute {
-    name = "SK"
-    type = "S"
-  }
-
-  ttl {
-    attribute_name = "expires_at"
-    enabled        = true
-  }
-
-  server_side_encryption {
-    enabled     = true
-    kms_key_arn = aws_kms_key.central.arn
-  }
-
-  region = var.region
-}
-
-locals {
-  access_authz = merge(
-    {
-      publish = var.publish_auth_rego_policy
-      access  = coalesce(var.api_access_rego_policy, file("${path.module}/access.rego"))
-    },
-    var.api_exchange_rego_policy == null ? {} : { exchange = var.api_exchange_rego_policy },
-  )
-}
-
-# Changes with the policy text, so its item is rewritten, with a new
-# updated_at, only when the text changes.
-resource "terraform_data" "access_authz" {
-  for_each = local.access_authz
-
-  input = sha256(each.value)
-}
-
-resource "aws_dynamodb_table_item" "access_authz" {
-  for_each = local.access_authz
-
-  table_name = aws_dynamodb_table.access.name
-  hash_key   = aws_dynamodb_table.access.hash_key
-  range_key  = aws_dynamodb_table.access.range_key
-
-  item = jsonencode({
-    PK         = { S = "AUTHZ#${each.key}" }
-    SK         = { S = "CURRENT" }
-    rego       = { S = each.value }
-    updated_at = { S = plantimestamp() }
-  })
-
-  lifecycle {
-    ignore_changes       = [item]
-    replace_triggered_by = [terraform_data.access_authz[each.key]]
   }
 
   region = var.region

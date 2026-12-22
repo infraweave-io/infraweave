@@ -44,3 +44,64 @@ output "central_output" {
     notification_topic_arn             = local.notification_topic_arn
   }
 }
+
+output "webserver_api_custom_domain_target" {
+  description = "Regional endpoint host name of the API's custom domain (d-....execute-api.<region>.amazonaws.com), for a latency-based DNS record that the frontend CloudFront uses as origin"
+  value       = var.enable_api_gw ? try(module.api_gw[0].custom_domain_target_domain_name, null) : null
+}
+
+output "webserver_api_custom_domain_origin_url" {
+  description = "Origin URL for the API's custom domain (api_custom_domain_name); pass as api_gateway_url to frontend-hosting together with api_forward_host_header = true"
+  value       = var.enable_api_gw ? try(module.api_gw[0].custom_domain_origin_url, null) : null
+}
+
+output "api_origin_verify_secret" {
+  description = "Secret the frontend CloudFront proxy must send to the web API (api_origin_verify); pass as api_origin_verify_secret to frontend-hosting"
+  value       = local.api_origin_verify_secret == "" ? null : local.api_origin_verify_secret
+  sensitive   = true
+}
+
+output "access_table_name" {
+  description = "Name of the web API access table (policies and user entitlements), primary region only; pass as access_table_name to a sign-in trigger that records entitlements. Null outside the primary region."
+  value       = var.is_primary_region ? aws_dynamodb_table.access[0].name : null
+}
+
+output "access_table_arn" {
+  description = "ARN of the web API access table, primary region only. Null outside the primary region."
+  value       = var.is_primary_region ? aws_dynamodb_table.access[0].arn : null
+}
+
+output "access_table_kms_key_arn" {
+  description = "ARN of the KMS key the access table is encrypted with (the central key), primary region only. Null outside the primary region."
+  value       = var.is_primary_region ? aws_kms_key.central.arn : null
+}
+
+output "frontend_deploy_role_arn" {
+  description = "IAM role ARN for the frontend GitHub Actions deploy workflows (set as the AWS_ROLE_ARN repo variable)"
+  value       = var.enable_frontend_hosting ? module.frontend_hosting[0].deploy_role_arn : null
+}
+
+output "frontend_bucket_name" {
+  description = "S3 bucket hosting the frontend assets (set as the S3_BUCKET repo variable)"
+  value       = var.enable_frontend_hosting ? module.frontend_hosting[0].bucket_name : null
+}
+
+output "frontend_cloudfront_distribution_id" {
+  description = "CloudFront distribution ID (set as the CLOUDFRONT_DISTRIBUTION_ID repo variable)"
+  value       = var.enable_frontend_hosting ? module.frontend_hosting[0].cloudfront_distribution_id : null
+}
+
+output "frontend_cloudfront_domain_name" {
+  description = "CloudFront distribution domain — point frontend_domain_name's DNS at this"
+  value       = var.enable_frontend_hosting ? module.frontend_hosting[0].cloudfront_domain_name : null
+}
+
+output "frontend_site_url" {
+  description = "Public URL of the production frontend"
+  value       = var.enable_frontend_hosting ? module.frontend_hosting[0].site_url : null
+}
+
+output "frontend_cognito_callback_url" {
+  description = "Callback URL to register on the Cognito app client for production login"
+  value       = var.enable_frontend_hosting ? module.frontend_hosting[0].cognito_callback_url : null
+}

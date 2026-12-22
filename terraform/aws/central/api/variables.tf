@@ -86,6 +86,11 @@ variable "access_table_name" {
   type        = string
 }
 
+variable "access_table_region" {
+  description = "Region of the access table: the primary region."
+  type        = string
+}
+
 variable "is_primary_region" {
   type = bool
 }
@@ -124,4 +129,50 @@ variable "telemetry_environment" {
   description = "Value for the deployment.environment resource attribute, e.g. project1-prod. Application Signals builds a service identity from name, type and environment; unset, every account shares the platform default (lambda:default / ecs:default) and its services become indistinguishable in the console and in dashboard series labels."
   type        = string
   default     = ""
+}
+
+variable "scope_enforcement" {
+  description = "AUTH_SCOPE_ENFORCEMENT of the web API Lambda: \"bridge\" checks the route scopes of CI tokens from the token bridge only, \"all\" of every JWT caller."
+  type        = string
+  default     = "bridge"
+}
+
+variable "m2m_bridge_client_id" {
+  description = "App client id of the Cognito CI bridge client. Empty disables minting CI tokens."
+  type        = string
+  default     = ""
+}
+
+variable "m2m_bridge_client_secret_parameter_name" {
+  description = "Name of the SSM SecureString holding the CI bridge client secret."
+  type        = string
+  default     = ""
+}
+
+variable "auth_exchange_trusted_issuers" {
+  description = "OIDC issuers whose tokens POST /api/v1/auth/exchange accepts, keyed by issuer URL."
+  type = map(object({
+    audience   = string
+    algorithms = optional(list(string), ["RS256"])
+  }))
+  default = {}
+}
+
+variable "api_origin_verify_secret" {
+  description = "Secret the frontend CloudFront proxy adds in the x-origin-verify header. When set, the web API Lambda rejects HTTP requests without it. Empty disables the check."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "project_access" {
+  description = "AUTH_PROJECT_ACCESS of the web API Lambda: \"claim\" or \"entitlements\"."
+  type        = string
+  default     = "claim"
+}
+
+variable "webserver_memory_size" {
+  description = "Memory of the web API Lambda in MB."
+  type        = number
+  default     = 256
 }

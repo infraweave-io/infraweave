@@ -1,6 +1,22 @@
 locals {
   function_name               = "infraweave-api-${var.environment}"
   webserver_api_function_name = "infraweave-central-api-${var.environment}"
+
+  # CI workload login (POST /api/v1/auth/exchange). Opt-in: with the defaults
+  # nothing below is added to the web API Lambda or its role. Its Rego policy
+  # is the "exchange" item in the access table.
+  auth_exchange_environment = merge(
+    var.m2m_bridge_client_id == "" ? {} : {
+      M2M_CLIENT_ID               = var.m2m_bridge_client_id
+      M2M_CLIENT_SECRET_PARAMETER = var.m2m_bridge_client_secret_parameter_name
+    },
+    length(var.auth_exchange_trusted_issuers) == 0 ? {} : {
+      AUTH_EXCHANGE_TRUSTED_ISSUERS = jsonencode(var.auth_exchange_trusted_issuers)
+    },
+  )
+
+  # Parameter paths start with "/", hence no separator after "parameter".
+  auth_exchange_ssm_parameter_arns = var.m2m_bridge_client_secret_parameter_name == "" ? [] : ["arn:aws:ssm:*:${var.account_id}:parameter${var.m2m_bridge_client_secret_parameter_name}"]
 }
 
 resource "aws_lambda_function" "api" {
@@ -52,14 +68,16 @@ resource "aws_lambda_function" "webserver-api" {
     mode = "Active"
   }
 
-  memory_size = 256
+  # CPU scales with memory (about 7 % of a vCPU at 128 MB), and cold starts and
+  # first connections are CPU-bound.
+  memory_size = var.webserver_memory_size
 
   timeout = 35
 
   role = "arn:aws:iam::${var.account_id}:role/infraweave_api_role-${var.environment}"
 
   environment {
-    variables = {
+    variables = merge({
       DYNAMODB_EVENTS_TABLE_NAME          = var.events_table_name
       DYNAMODB_MODULES_TABLE_NAME         = var.modules_table_name
       DYNAMODB_DEPLOYMENTS_TABLE_NAME     = var.deployments_table_name
@@ -80,7 +98,12 @@ resource "aws_lambda_function" "webserver-api" {
       AWS_XRAY_CONTEXT_MISSING            = "LOG_ERROR"
       RUST_LOG                            = "info"
       AUTH_ACCESS_TABLE_NAME              = var.access_table_name
-      AUTH_ACCESS_TABLE_REGION            = var.region
+      AUTH_ACCESS_TABLE_REGION            = var.access_table_region
+      # Which callers the per-route OAuth scope check applies to: "bridge" (CI
+      # tokens from the token bridge only) or "all" (every JWT caller).
+      AUTH_SCOPE_ENFORCEMENT = var.scope_enforcement
+      # Where a human's project access comes from: "claim" or "entitlements".
+      AUTH_PROJECT_ACCESS = var.project_access
 
       LOG_FORMAT            = "plain"
       ECS_CLUSTER           = "terraform-ecs-cluster-${var.environment}"
@@ -89,6 +112,16 @@ resource "aws_lambda_function" "webserver-api" {
       TELEMETRY_EXPORTER    = var.telemetry_exporter
       TELEMETRY_AWS_REGION  = var.region
       TELEMETRY_ENVIRONMENT = var.telemetry_environment
+      # When set, reject HTTP requests that did not come through the frontend
+      # CloudFront proxy.
+      API_ORIGIN_VERIFY_SECRET = var.api_origin_verify_secret
+    }, local.auth_exchange_environment)
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.access_table_region != ""
+      error_message = "The web API reads its policies from the access table in the primary region: set primary_region in the other regions."
     }
   }
 
@@ -388,6 +421,18 @@ data "aws_iam_policy_document" "webserver_lambda_policy_document" {
       "sts:AssumeRole",
     ]
     resources = var.workload_runner_launch_role_arns
+  }
+
+  # The CI bridge client secret, to mint tokens for POST /api/v1/auth/exchange.
+  # The secret is a SecureString under the AWS-managed aws/ssm key, which
+  # DecryptCentralKmsKeys above already covers.
+  dynamic "statement" {
+    for_each = length(local.auth_exchange_ssm_parameter_arns) > 0 ? [1] : []
+    content {
+      sid       = "ReadM2MBridgeSecret"
+      actions   = ["ssm:GetParameter"]
+      resources = local.auth_exchange_ssm_parameter_arns
+    }
   }
 }
 
