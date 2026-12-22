@@ -126,6 +126,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
+  - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
 - **Default JSON configs** under `.github/vars/`:
   - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
@@ -139,6 +140,35 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 - `test.yml` – `setup-opentofu` in the unit-test and integration-test jobs, and the `INFRAWEAVE_TF_IMAGE` tag.
 - `docker.yml` and `build_image.sh` – passed as `TOFU_VERSION` to `terraform_runner/bake.hcl`, which sets the build arg of `terraform_runner/Dockerfile.tofu.alpine` (the build fails if it is empty).
 - `image_mirror_list.sh` – mirrors `ghcr.io/opentofu/opentofu:<version>`.
+
+### Runners
+
+The build and test jobs default to `ubuntu-latest`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+
+- **`RUNNER_DEFAULT`**: a runner label that replaces `ubuntu-latest` on every job listed below, including the build-matrix targets whose runner is `ubuntu-latest`. It never replaces other runners such as `macos-latest`.
+- **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
+
+  | Key | Job |
+  |-----|-----|
+  | `lint` | `test.yml` lint (fmt, clippy) |
+  | `build-tests` | `test.yml` build-tests (cargo deny, nextest archive) |
+  | `unit-tests` | `test.yml` unit-tests |
+  | `integration-test` | `test.yml` integration-test (every provider and shard) |
+  | `binaries:<target>` | `binaries.yml` build for one target from `TARGETS`, e.g. `binaries:linux-amd64` |
+  | `wheels:<target>` | `wheels-maturin-action.yml` build for one target, e.g. `wheels:linux-amd64` |
+
+  Keys that match no job are ignored.
+
+Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (only where the default is `ubuntu-latest`), then the default (`ubuntu-latest`, or the target's `runner` in `TARGETS`).
+
+Example: 4-vCPU runners everywhere, but keep lint on the standard runner and build linux-arm64 natively:
+
+```
+RUNNER_DEFAULT = ubuntu-latest-4core
+RUNNERS        = {"lint":"ubuntu-latest","binaries:linux-arm64":"ubuntu-24.04-arm-4core"}
+```
+
+The integration tests are tuned to the vCPU count (see **Integration-test shards** below). If the runners you choose have a different number of vCPU, set `TEST_JOBS` and `TEST_SHARDS` to match.
 
 ### Integration-test shards
 

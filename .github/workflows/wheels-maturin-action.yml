@@ -49,6 +49,8 @@ jobs:
         env:
           TARGETS: ${{ vars.TARGETS }}
           PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
+          RUNNERS: ${{ vars.RUNNERS }}
+          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
         run: .github/scripts/wheels_setup-build-matrix.sh
         shell: bash
   
@@ -138,7 +140,7 @@ jobs:
       # The manylinux container installs its own Rust. Name the version, so it
       # does not install from rust-toolchain.toml with the developer profile.
       - name: Build wheels (linux)
-        if: matrix.runner == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           rust-toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -148,14 +150,14 @@ jobs:
           before-script-linux: which yum &> /dev/null && yum install -y perl-core
       
       - name: Build wheels (windows)
-        if: matrix.runner == 'windows-latest'
+        if: runner.os == 'Windows'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           target: ${{ matrix.rust_target }}
           args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
       
       - name: Build wheels (macos)
-        if: matrix.runner == 'macos-latest'
+        if: runner.os == 'macOS'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           target: ${{ matrix.rust_target }}

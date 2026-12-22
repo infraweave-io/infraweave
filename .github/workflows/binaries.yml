@@ -48,6 +48,8 @@ jobs:
         env:
           TARGETS: ${{ vars.TARGETS }}
           BINARIES: ${{ vars.BINARIES }}
+          RUNNERS: ${{ vars.RUNNERS }}
+          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
         run: .github/scripts/binaries_setup-build-matrix.sh
         shell: bash
 
