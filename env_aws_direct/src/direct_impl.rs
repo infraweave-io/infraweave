@@ -931,11 +931,15 @@ fn denied_aws_config(region: Option<&str>) -> aws_config::SdkConfig {
         "InfraweaveDeniedCredentials",
     );
 
-    aws_config::SdkConfig::builder()
+    let mut builder = aws_config::SdkConfig::builder()
         .credentials_provider(aws_credential_types::provider::SharedCredentialsProvider::new(creds))
         .region(aws_config::Region::new(region_name))
-        .behavior_version(aws_config::BehaviorVersion::latest())
-        .build()
+        .behavior_version(aws_config::BehaviorVersion::latest());
+    // The refused call goes where every other call goes, not to AWS itself.
+    if let Ok(endpoint) = std::env::var("AWS_ENDPOINT_URL") {
+        builder = builder.endpoint_url(endpoint);
+    }
+    builder.build()
 }
 
 /// A role assumed in a project account, for the credentials the request runs under (its workload account or publish
@@ -1049,7 +1053,6 @@ async fn assume_role_uncached(
         .into_builder()
         .credentials_provider(aws_credential_types::provider::SharedCredentialsProvider::new(creds))
         .region(aws_config::Region::new(region.to_string()))
-        .behavior_version(aws_config::BehaviorVersion::latest())
         .build();
     Ok(CachedAssumedRole { config, expires_at })
 }
