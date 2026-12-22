@@ -16,6 +16,12 @@ function "mirrored" {
   result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
 }
 
+# SBOM attestation. BuildKit pulls its scanner from Docker Hub unless told otherwise.
+function "sbom" {
+  params = []
+  result = IMAGE_MIRROR != "" ? "type=sbom,generator=${IMAGE_MIRROR}/buildkit-syft-scanner:stable-1" : "type=sbom"
+}
+
 # Image for `infraweave local up`: the local development server
 # (internal-api-local, auth bypassed). Never deploy it.
 target "internal-api-local" {
@@ -28,7 +34,7 @@ target "internal-api-local" {
   platforms = split(",", PLATFORMS)
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 

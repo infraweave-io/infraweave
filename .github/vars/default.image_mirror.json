@@ -40,6 +40,10 @@
         "to": "syft:v1.44.0"
     },
     {
+        "from": "docker/buildkit-syft-scanner:stable-1",
+        "to": "buildkit-syft-scanner:stable-1"
+    },
+    {
         "from": "testcontainers/ryuk:0.11.0",
         "to": "ryuk:0.11.0"
     }

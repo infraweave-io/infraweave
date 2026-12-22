@@ -16,6 +16,12 @@ function "mirrored" {
   result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
 }
 
+# SBOM attestation. BuildKit pulls its scanner from Docker Hub unless told otherwise.
+function "sbom" {
+  params = []
+  result = IMAGE_MIRROR != "" ? "type=sbom,generator=${IMAGE_MIRROR}/buildkit-syft-scanner:stable-1" : "type=sbom"
+}
+
 target "operator-common" {
   context = "."
   dockerfile = "operator/Dockerfile.debian"
@@ -30,7 +36,7 @@ target "operator-multiarch" {
   tags = ["${REGISTRY}/operator:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 

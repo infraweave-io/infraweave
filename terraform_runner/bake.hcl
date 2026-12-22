@@ -18,6 +18,12 @@ function "mirrored" {
   result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
 }
 
+# SBOM attestation. BuildKit pulls its scanner from Docker Hub unless told otherwise.
+function "sbom" {
+  params = []
+  result = IMAGE_MIRROR != "" ? "type=sbom,generator=${IMAGE_MIRROR}/buildkit-syft-scanner:stable-1" : "type=sbom"
+}
+
 target "tofu-stage" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.tofu.alpine"
@@ -57,7 +63,7 @@ target "runner-multiarch" {
   tags = ["${REGISTRY}/runner:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 

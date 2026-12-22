@@ -16,6 +16,12 @@ function "mirrored" {
   result = IMAGE_MIRROR != "" ? "${IMAGE_MIRROR}/${image}" : null
 }
 
+# SBOM attestation. BuildKit pulls its scanner from Docker Hub unless told otherwise.
+function "sbom" {
+  params = []
+  result = IMAGE_MIRROR != "" ? "type=sbom,generator=${IMAGE_MIRROR}/buildkit-syft-scanner:stable-1" : "type=sbom"
+}
+
 target "gitops-generic-common" {
   context = "."
   dockerfile = "gitops/Dockerfile.generic.debian"
@@ -30,7 +36,7 @@ target "gitops-generic-multiarch" {
   tags = ["${REGISTRY}/gitops-generic:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 
@@ -66,7 +72,7 @@ target "gitops-aws-multiarch" {
   tags = ["${REGISTRY}/gitops-aws:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
-    "type=sbom"
+    sbom()
   ]
 }
 
