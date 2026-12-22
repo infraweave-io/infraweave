@@ -832,7 +832,7 @@ pub fn down() -> Result<()> {
     let existing = container_states()?;
     let networks = floci_networks()?;
     let launched = floci_containers(&networks)?;
-    if existing.is_empty() && launched.is_empty() && !network_exists()? {
+    if existing.is_empty() && launched.is_empty() && networks.is_empty() {
         println!("No local InfraWeave setup to stop.");
         return Ok(());
     }
@@ -848,14 +848,34 @@ pub fn down() -> Result<()> {
             docker(&["rm", "-f", name]).with_context(|| format!("Failed to remove {}", name))?;
         }
     }
+    // What is still attached to a network, and floci started without its
+    // labels (an EKS cluster's container, say), would keep the network from
+    // being removed. Everything on these networks is part of this setup. A
+    // container may be gone already (floci's children stop with it), so this
+    // is best effort: removing the network below is the check.
+    for network in &networks {
+        for name in network_members(network) {
+            let _ = docker(&["rm", "-f", &name]);
+        }
+    }
     // floci's per-VPC networks, then the shared one.
     for network in networks.iter().filter(|n| n.as_str() != NETWORK) {
-        docker(&["network", "rm", network])
-            .with_context(|| format!("Failed to remove network {}", network))?;
+        docker(&["network", "rm", network]).with_context(|| {
+            format!(
+                "Failed to remove network {}{}",
+                network,
+                attached_note(&network_members(network))
+            )
+        })?;
     }
     if network_exists()? {
-        docker(&["network", "rm", NETWORK])
-            .map_err(|e| anyhow::anyhow!("Failed to remove the local network: {:#}", e))?;
+        docker(&["network", "rm", NETWORK]).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to remove the local network{}: {:#}",
+                attached_note(&network_members(NETWORK)),
+                e
+            )
+        })?;
     }
     // floci keeps an EKS cluster's data and the ECR registry on volumes; a
     // cluster created again under the same name would start on the old data.
@@ -907,6 +927,33 @@ fn floci_containers(networks: &[String]) -> Result<Vec<String>> {
         }
     }
     Ok(ids)
+}
+
+/// Names of the containers with an endpoint on a network (the ones that keep
+/// it from being removed); none when the network is gone.
+fn network_members(network: &str) -> Vec<String> {
+    docker(&[
+        "network",
+        "inspect",
+        network,
+        "--format",
+        "{{range .Containers}}{{.Name}} {{end}}",
+    ])
+    .map(|out| parse_network_members(&out))
+    .unwrap_or_default()
+}
+
+fn parse_network_members(out: &str) -> Vec<String> {
+    out.split_whitespace().map(str::to_string).collect()
+}
+
+/// " (attached: a, b)" for an error message; nothing when none are known.
+fn attached_note(members: &[String]) -> String {
+    if members.is_empty() {
+        String::new()
+    } else {
+        format!(" (attached: {})", members.join(", "))
+    }
 }
 
 fn network_exists() -> Result<bool> {
@@ -1079,6 +1126,25 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn network_members_are_the_names_in_the_inspect_output() {
+        assert_eq!(
+            parse_network_members("floci-aws-eks-us-west-2.pipeline-eks-1 floci-aws-ec2-i-0abc \n"),
+            strings(&[
+                "floci-aws-eks-us-west-2.pipeline-eks-1",
+                "floci-aws-ec2-i-0abc"
+            ])
+        );
+        assert!(parse_network_members("").is_empty());
+        assert!(parse_network_members("  \n").is_empty());
+    }
+
+    #[test]
+    fn the_attached_note_names_the_containers_or_is_empty() {
+        assert_eq!(attached_note(&[]), "");
+        assert_eq!(attached_note(&strings(&["a", "b"])), " (attached: a, b)");
     }
 
     #[test]
