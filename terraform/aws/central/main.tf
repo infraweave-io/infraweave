@@ -200,6 +200,7 @@ module "api" {
   workload_runner_launch_role_arns = local.workload_runner_launch_role_arns
   telemetry_exporter               = var.internal_api_telemetry_exporter
   telemetry_environment            = var.telemetry_environment
+  internal_api_image_uri           = var.internal_api_image_uri
   scope_enforcement                = var.api_scope_enforcement
   project_access                   = var.api_project_access
   webserver_memory_size            = var.api_lambda_memory_size

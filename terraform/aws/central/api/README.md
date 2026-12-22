@@ -22,6 +22,7 @@
 | <a name="input_ecs_cluster"></a> [ecs\_cluster](#input\_ecs\_cluster) | The ECS cluster name | `string` | `""` | no |
 | <a name="input_environment"></a> [environment](#input\_environment) | n/a | `string` | n/a | yes |
 | <a name="input_events_table_name"></a> [events\_table\_name](#input\_events\_table\_name) | n/a | `string` | n/a | yes |
+| <a name="input_internal_api_image_uri"></a> [internal\_api\_image\_uri](#input\_internal\_api\_image\_uri) | Container image of the internal-api (webserver-api) Lambda. | `string` | n/a | yes |
 | <a name="input_is_primary_region"></a> [is\_primary\_region](#input\_is\_primary\_region) | n/a | `bool` | n/a | yes |
 | <a name="input_m2m_bridge_client_id"></a> [m2m\_bridge\_client\_id](#input\_m2m\_bridge\_client\_id) | App client id of the Cognito CI bridge client. Empty disables minting CI tokens. | `string` | `""` | no |
 | <a name="input_m2m_bridge_client_secret_parameter_name"></a> [m2m\_bridge\_client\_secret\_parameter\_name](#input\_m2m\_bridge\_client\_secret\_parameter\_name) | Name of the SSM SecureString holding the CI bridge client secret. | `string` | `""` | no |

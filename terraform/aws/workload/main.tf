@@ -276,13 +276,13 @@ resource "aws_ecs_task_definition" "terraform_task" {
   task_role_arn            = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ecs-infraweave-${var.environment}-service-role"
 
   runtime_platform {
-    cpu_architecture        = "ARM64"
+    cpu_architecture        = var.runner_cpu_architecture
     operating_system_family = "LINUX"
   }
 
   container_definitions = jsonencode([{
     name      = "runner"
-    image     = local.runner_image_uri
+    image     = coalesce(var.runner_image_uri, local.runner_image_uri)
     cpu       = 1024
     memory    = 2048
     essential = true

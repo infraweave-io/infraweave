@@ -115,6 +115,22 @@ variable "runner_telemetry_exporter" {
   }
 }
 
+variable "runner_image_uri" {
+  type        = string
+  default     = null
+  description = "Image of the ECS runner task. Defaults to the InfraWeave release image (infraweave/runner) from public.ecr.aws, through the central account's ECR pull-through cache: repository prefix infraweave-ecr-public, which aws-bootstrap's update_pull_through_cache.sh sets up."
+}
+
+variable "runner_cpu_architecture" {
+  type        = string
+  default     = "ARM64"
+  description = "CPU architecture of the ECS runner task: ARM64 or X86_64. Must match runner_image_uri."
+
+  validation {
+    condition     = contains(["ARM64", "X86_64"], var.runner_cpu_architecture)
+    error_message = "runner_cpu_architecture must be ARM64 or X86_64."
+  }
+}
 
 variable "central_observability_sink_arn" {
   type        = string

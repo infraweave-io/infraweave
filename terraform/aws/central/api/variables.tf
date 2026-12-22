@@ -119,6 +119,11 @@ variable "ecs_cluster" {
   default     = ""
 }
 
+variable "internal_api_image_uri" {
+  type        = string
+  description = "Container image of the internal-api (webserver-api) Lambda."
+}
+
 variable "telemetry_exporter" {
   type        = string
   description = "Telemetry exporter for Rust services. Use \"none\" or \"aws\"."
