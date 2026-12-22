@@ -100,6 +100,7 @@ module "api" {
   policies_table_name              = resource.aws_dynamodb_table.policies.name
   change_records_table_name        = resource.aws_dynamodb_table.change_records.name
   config_table_name                = resource.aws_dynamodb_table.config.name
+  access_table_name                = resource.aws_dynamodb_table.access.name
   modules_s3_bucket                = resource.aws_s3_bucket.modules_bucket.bucket
   policies_s3_bucket               = resource.aws_s3_bucket.policies_bucket.bucket
   change_records_s3_bucket         = resource.aws_s3_bucket.change_records_bucket.bucket
@@ -112,7 +113,6 @@ module "api" {
   workload_account_ids             = local.workload_account_ids
   workload_log_read_role_arns      = local.workload_log_read_role_arns
   workload_runner_launch_role_arns = local.workload_runner_launch_role_arns
-  publish_auth_rego_policy         = var.publish_auth_rego_policy
   telemetry_exporter               = var.internal_api_telemetry_exporter
   telemetry_environment            = var.telemetry_environment
 
@@ -1062,6 +1062,82 @@ resource "aws_dynamodb_table" "config" {
   server_side_encryption {
     enabled     = true
     kms_key_arn = aws_kms_key.central.arn
+  }
+
+  region = var.region
+}
+
+# The web API's authorization policies (Rego), read by the API from this
+# table: who may publish (AUTHZ#publish), use a project (AUTHZ#access) and
+# exchange a CI token (AUTHZ#exchange). See internal-api/src/access/README.md.
+resource "aws_dynamodb_table" "access" {
+  name         = "infraweave-access-${var.environment}"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "PK"
+  range_key    = "SK"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  attribute {
+    name = "PK"
+    type = "S"
+  }
+
+  attribute {
+    name = "SK"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled     = true
+    kms_key_arn = aws_kms_key.central.arn
+  }
+
+  region = var.region
+}
+
+locals {
+  access_authz = merge(
+    {
+      publish = var.publish_auth_rego_policy
+      access  = coalesce(var.api_access_rego_policy, file("${path.module}/access.rego"))
+    },
+    var.api_exchange_rego_policy == null ? {} : { exchange = var.api_exchange_rego_policy },
+  )
+}
+
+# Changes with the policy text, so its item is rewritten, with a new
+# updated_at, only when the text changes.
+resource "terraform_data" "access_authz" {
+  for_each = local.access_authz
+
+  input = sha256(each.value)
+}
+
+resource "aws_dynamodb_table_item" "access_authz" {
+  for_each = local.access_authz
+
+  table_name = aws_dynamodb_table.access.name
+  hash_key   = aws_dynamodb_table.access.hash_key
+  range_key  = aws_dynamodb_table.access.range_key
+
+  item = jsonencode({
+    PK         = { S = "AUTHZ#${each.key}" }
+    SK         = { S = "CURRENT" }
+    rego       = { S = each.value }
+    updated_at = { S = plantimestamp() }
+  })
+
+  lifecycle {
+    ignore_changes       = [item]
+    replace_triggered_by = [terraform_data.access_authz[each.key]]
   }
 
   region = var.region

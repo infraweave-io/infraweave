@@ -1767,3 +1767,13 @@ async fn exchange_authz_is_read_from_the_table() {
         .await
         .is_err());
 }
+
+/// The central Terraform module ships a copy of `access.rego` as its default
+/// authz; the two must stay byte-identical (see README.md).
+#[test]
+fn terraform_default_authz_is_the_shipped_example() {
+    assert_eq!(
+        ACCESS_REGO,
+        include_str!("../../../terraform/aws/central/access.rego")
+    );
+}
