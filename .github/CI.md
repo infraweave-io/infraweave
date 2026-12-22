@@ -6,19 +6,25 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 
 ## Workflows
 
-### Entry-point workflow: `ci_main.yml`
+### Entry-point workflow: `ci_main.yml` and its triggers
 
-**CI (main)** is the main entry point for this repository. It runs on:
+**CI (main)** (`ci_main.yml`) is the main entry point for this repository. It is a reusable workflow with one input, `mode` (`build`, `pre-release` or `release`), and no event triggers of its own. Each trigger is a small workflow that calls it, so each one can be disabled in the Actions UI or filtered on its own:
 
-- **Push** and **pull_request** to the `main` branch
-- **workflow_dispatch** with a mode: `build`, `pre-release`, or `release`
+| File | Workflow | Runs on |
+|------|----------|---------|
+| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` (`mode: build`) |
+| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` (`mode: build`) |
+| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
 
-It does two things:
+On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
+
+`ci_main.yml` does three things:
 
 1. **Run CI** – Calls the reusable `ci.yml` workflow with:
    - `release_branch: main`
    - `release` / `pre_release` according to the chosen mode
-2. **Release** (only on `main` when mode is `release` or `pre-release`) – Calls `release.yml` to create the GitHub release and optionally publish to PyPI.
+2. **Docs** – Calls `docs.yml`; it deploys to GitHub Pages only for a `release` run on `main`.
+3. **Release** (only on `main` when mode is `release` or `pre-release`) – Calls `release.yml` to create the GitHub release and optionally publish to PyPI.
 
 So for **this** repo, “the main branch” is `main`. In a fork, you would add a similar entry-point workflow that uses **your** default branch (see [Fork setup](#fork-setup)).
 
@@ -79,9 +85,9 @@ Run this workflow after changing the list or `.tofu-version` (or periodically) s
 
 ### Documentation: `docs.yml`
 
-**Build & Deploy Documentation** runs on push and pull_request to `main`. It builds the MkDocs site (Rust + Python, CLI reference, MkDocs Material), runs on the default branch only for deployment.
+**Build & Deploy Documentation** is called from `ci_main.yml` after CI. It builds the MkDocs site (Rust + Python, CLI reference, MkDocs Material).
 
-- **On push to `main`:** Builds the site, uploads the artifact, and deploys to **GitHub Pages**.
+- **On a `release` run on `main`:** Builds the site, uploads the artifact, and deploys to **GitHub Pages**.
 - **On pull requests (to `main`):** Builds the site and uploads a **docs-preview** artifact (7-day retention); if the PR is from the same repo, it comments on the PR with instructions to download and view the preview.
 - **Rust cache:** Uses `save-if` on the repository default branch (see [Caching](#caching)).
 
@@ -173,7 +179,7 @@ To run the same CI and (optionally) release flow on **your** fork with **your** 
 `ci_main.yml` is tied to **this** repo’s `main`. In a fork, add a workflow that triggers on **your** default branch and calls the same reusable workflows with that branch name.
 
 **Option A – Same branch name (`main`)**  
-If your fork’s default branch is also `main`, you can keep using `ci_main.yml` as-is (it will run on your fork’s `main`).
+If your fork’s default branch is also `main`, you can keep using `ci_main.yml` and its trigger files as-is (they will run on your fork’s `main`). Disable the trigger files you don't want in the Actions UI.
 
 **Option B – Different branch name (e.g. `master` or `trunk`)**  
 Create a new file, e.g. `.github/workflows/ci_fork_main.yml`, modeled on `ci_main.yml` but with your branch and name:

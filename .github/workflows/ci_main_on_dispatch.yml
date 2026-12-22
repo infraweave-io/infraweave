@@ -1,0 +1,33 @@
+name: CI (main) manual
+
+# Runs CI (main) by hand. pre-release and release publish only when run
+# from main.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode"
+        required: true
+        type: choice
+        options:
+          - build
+          - pre-release
+          - release
+        default: build
+
+permissions: {}
+
+jobs:
+  ci:
+    name: CI
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+      id-token: write
+      attestations: write
+      pages: write
+      pull-requests: write
+    uses: ./.github/workflows/ci_main.yml
+    with:
+      mode: ${{ inputs.mode }}

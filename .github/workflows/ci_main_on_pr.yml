@@ -1,0 +1,44 @@
+name: CI (main) on PR
+
+# Runs CI (main) for pull requests to main. Drafts are skipped (CI and
+# Ok to Auto-merge report as skipped); marking one ready for review runs it.
+# A newer run for the same pull request cancels the one in progress.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  ci:
+    name: CI
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      contents: write # ceiling for the release job, which never runs here
+      packages: write
+      actions: read
+      id-token: write
+      attestations: write
+      pages: write
+      pull-requests: write
+    uses: ./.github/workflows/ci_main.yml
+    with:
+      mode: build
+
+  merge-gate:
+    name: Ok to Auto-merge
+    needs: ci
+    if: ${{ always() && !github.event.pull_request.draft }}
+    permissions: {}
+    runs-on: ubuntu-slim
+    steps:
+      - name: Fail if any dependency failed, was cancelled, or was skipped
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+      - name: Auto-merge allowed
+        run: echo "Auto-merge allowed"
