@@ -131,6 +131,7 @@ module "api_chat" {
   is_primary_region         = var.is_primary_region
   api_gateway_invoke_url    = var.enable_api_gw ? module.api_gw[0].api_gateway_url : var.chat_api_endpoint
   api_gateway_execution_arn = var.enable_api_gw ? module.api_gw[0].api_gateway_execution_arn : ""
+  allow_api_gateway_invoke  = var.enable_api_gw
   chat_image_uri            = local.chat_image_uri
   telemetry_exporter        = var.telemetry_exporter
   telemetry_environment     = var.telemetry_environment

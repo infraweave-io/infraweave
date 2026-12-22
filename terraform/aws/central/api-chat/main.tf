@@ -105,7 +105,7 @@ resource "aws_iam_role_policy_attachment" "chat_xray_policy" {
 }
 
 resource "aws_lambda_permission" "api_gateway_chat" {
-  count = var.api_gateway_execution_arn != "" ? 1 : 0
+  count = var.allow_api_gateway_invoke ? 1 : 0
 
   statement_id  = "AllowAPIGatewayInvokeChat"
   action        = "lambda:InvokeFunction"
