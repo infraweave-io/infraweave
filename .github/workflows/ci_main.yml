@@ -1,25 +1,25 @@
 name: CI (main)
 
+# The CI body for main. It has no event triggers of its own: each trigger
+# lives in its own file and calls this one, so it can be disabled or
+# filtered on its own.
+#
+#   ci_main_on_pr.yml        pull requests to main
+#   ci_main_on_push.yml      pushes to main
+#   ci_main_on_dispatch.yml  manual runs (build, pre-release, release)
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
+    secrets: {}
     inputs:
       mode:
-        description: "Run mode"
-        required: true
-        type: choice
-        options:
-          - build
-          - pre-release
-          - release
+        description: "Run mode: build, pre-release or release"
+        required: false
+        type: string
         default: build
 
 jobs:
   run-ci:
-    name: Run CI (${{ inputs.mode || 'build' }})
+    name: Run CI (${{ inputs.mode }})
     permissions:
       contents: read
       packages: write
@@ -43,19 +43,6 @@ jobs:
     uses: ./.github/workflows/docs.yml
     with:
       publish: ${{ github.ref == 'refs/heads/main' && inputs.mode == 'release' }}
-
-  merge-gate:
-    name: Ok to Auto-merge
-    if: always()
-    needs: run-ci
-    permissions: {}
-    runs-on: ubuntu-slim
-    steps:
-      - name: Fail if any dependency failed, was cancelled, or was skipped
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        run: exit 1
-      - name: Auto-merge allowed
-        run: echo "Auto-merge allowed"
 
   release:
     name: Release (${{ needs.run-ci.outputs.version }})
