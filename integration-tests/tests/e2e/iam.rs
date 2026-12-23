@@ -303,6 +303,26 @@ mod iam_tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_workload_session_cannot_launch_runners_in_another_account() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let session = workload_session(&harness, &harness.workload_a).await;
+        expect_denied(
+            "A's session assumes B's runner launch role",
+            assume(
+                &harness,
+                &session,
+                &harness.role_arn(&harness.workload_b, LAUNCH_RUNNER_ROLE),
+                "CentralApiLaunchRunnerSession",
+                &[],
+            )
+            .await,
+        );
+    }
+
     /// `get_job_status_cross_account` assumes the log read role as the Lambda's
     /// own role, outside any workload session.
     #[tokio::test]

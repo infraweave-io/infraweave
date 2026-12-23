@@ -579,6 +579,10 @@ resource "aws_iam_role" "api_execute_runner" {
           ArnEquals = {
             "aws:PrincipalArn" = "arn:aws:iam::${var.central_account_id}:role/infraweave-${var.environment}-workload-assume-role-api"
           }
+          # Only a session tagged for this account may launch runners in it.
+          StringEquals = {
+            "aws:PrincipalTag/WorkloadAccount" = data.aws_caller_identity.current.account_id
+          }
         }
         Effect = "Allow"
       }
