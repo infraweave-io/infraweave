@@ -1,4 +1,4 @@
-.PHONY: integration-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+.PHONY: integration-tests e2e-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
 
 generate-cli-docs:
 	@echo "Generating CLI documentation..."
@@ -22,6 +22,10 @@ integration-tests: aws-integration-tests azure-integration-tests
 
 # Tests own their emulators (floci/floci-az), so they run in parallel via nextest.
 JOBS ?= 8
+# The end-to-end tests (e2e-tests) are the integration-tests crate's e2e
+# binary; the integration targets leave them out.
+E2E := binary(e2e)
+E2E_EXCLUDED := not $(E2E)
 # Provider binaries downloaded by the tests, kept between runs.
 DOWNLOAD_CACHE ?= $(CURDIR)/target/download-cache
 # Providers downloaded by terraform in the runner tests, kept between runs.
@@ -49,7 +53,18 @@ aws-integration-tests:
 	CONCURRENCY_LIMIT=1 \
 	INFRAWEAVE_DOWNLOAD_CACHE_DIR=$(DOWNLOAD_CACHE) \
 	TF_PLUGIN_CACHE_DIR=$(TF_PLUGIN_CACHE) \
-	cargo nextest run -p integration-tests -j $(JOBS) $(test) $(if $(test),--no-capture,)
+	cargo nextest run -p integration-tests -j $(JOBS) -E '$(E2E_EXCLUDED)' $(test) $(if $(test),--no-capture,)
+
+# End-to-end: InfraWeave's own Terraform (terraform/aws) installed into floci
+# with IAM enforcement on, and tested through what it sets up. Needs Docker,
+# OpenTofu and DNS (floci's localhost.floci.io name).
+# For specific tests: make e2e-tests test=iam::
+e2e-tests:
+	@echo "Running end-to-end tests..."
+	@mkdir -p $(TF_PLUGIN_CACHE)
+	PROVIDER=aws \
+	TF_PLUGIN_CACHE_DIR=$(TF_PLUGIN_CACHE) \
+	cargo nextest run -p integration-tests -j $(JOBS) -E '$(E2E)' $(test) $(if $(test),--no-capture,)
 
 azure-integration-tests:
 	@echo "Running Azure integration tests..."
@@ -65,7 +80,7 @@ azure-integration-tests:
 	CONCURRENCY_LIMIT=1 \
 	INFRAWEAVE_DOWNLOAD_CACHE_DIR=$(DOWNLOAD_CACHE) \
 	TF_PLUGIN_CACHE_DIR=$(TF_PLUGIN_CACHE) \
-	cargo nextest run -p integration-tests -j $(JOBS) $(test) $(if $(test),--no-capture,)
+	cargo nextest run -p integration-tests -j $(JOBS) -E '$(E2E_EXCLUDED)' $(test) $(if $(test),--no-capture,)
 
 # Self-contained: starts a local backend (floci via testcontainers,
 # seeded with a provider + module) and runs pytest against the real compiled
@@ -87,7 +102,7 @@ telemetry-integration-test:
 	cargo test -p integration-tests --test it -- telemetry:: --nocapture --test-threads=1
 	cargo test -p integration-tests --test it -- telemetry_shutdown:: --nocapture --test-threads=1
 
-test: unit-tests integration-tests
+test: unit-tests integration-tests e2e-tests
 
 clear-docker:
 	@echo "Clearing Docker images..."

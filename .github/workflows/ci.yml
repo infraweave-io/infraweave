@@ -93,3 +93,10 @@ jobs:
     uses: ./.github/workflows/wheels-maturin-action.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
+
+  e2e-test:
+    needs: [test]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/e2e-test.yml

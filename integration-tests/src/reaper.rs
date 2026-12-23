@@ -41,7 +41,7 @@ pub fn run_id() -> &'static str {
 }
 
 /// Directory for cross-process coordination files of the integration tests.
-pub(crate) fn state_dir() -> PathBuf {
+pub fn state_dir() -> PathBuf {
     let dir = std::env::temp_dir().join("infraweave-integration-tests");
     std::fs::create_dir_all(&dir).expect("Failed to create integration test state dir");
     dir
@@ -49,7 +49,7 @@ pub(crate) fn state_dir() -> PathBuf {
 
 /// Coordination files of the current run; a later run removes them once this
 /// one has finished (see `prune_finished_runs`).
-pub(crate) fn run_dir() -> PathBuf {
+pub fn run_dir() -> PathBuf {
     let dir = runs_dir().join(run_id());
     std::fs::create_dir_all(&dir).expect("Failed to create test run state dir");
     dir
@@ -61,7 +61,7 @@ fn runs_dir() -> PathBuf {
 
 /// Takes an exclusive lock on `dir/name.lock`, shared by all test processes;
 /// released on drop.
-pub(crate) async fn lock(dir: &Path, name: &str) -> File {
+pub async fn lock(dir: &Path, name: &str) -> File {
     let path = dir.join(format!("{name}.lock"));
     tokio::task::spawn_blocking(move || {
         let file = File::create(&path).expect("Failed to create lock file");
