@@ -83,6 +83,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate", "tim
 rustls = "0.23"
 aws-config = { version = "1.13.4", features = ["behavior-version-latest"] }
 aws-sdk-cloudwatchlogs = { version = "1.167.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-sdk-cognitoidentityprovider = { version = "1.153.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-sdk-dynamodb = { version = "1.141.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-sdk-costexplorer = { version = "1.144.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-sdk-ecs = { version = "1.162.0", default-features = false, features = ["rt-tokio", "default-https-client"] }

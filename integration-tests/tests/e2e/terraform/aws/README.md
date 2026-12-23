@@ -7,7 +7,10 @@ tests. An Azure harness will sit beside it in `../azure`. `integration-tests/tes
 1. `org/`: an AWS Organization in the central account with two member accounts. floci
    assigns member account ids at creation, so they are only known after this stage.
 2. `platform/`: the central module in the central account and the workload module in each
-   member account, with the member account ids from stage 1.
+   member account, with the member account ids from stage 1. Also a Cognito user pool whose
+   issuer and client the central module's web API trusts, the internal-api Lambda image the
+   harness built, and a publish policy: the user `publisher` may publish anything, users named
+   `s3-publisher-*` only the `s3bucket` module on the dev track.
 
 State and `.terraform` live in the test run's state directory, not here. Credentials are
 floci account ids: a 12-digit access key acts as that account's root and is not subject to

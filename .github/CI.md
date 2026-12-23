@@ -36,7 +36,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
 | **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
-| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml. |
+| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the binaries from binaries.yml. |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
 | **wheels-maturin-action.yml** | Builds Python wheels. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
