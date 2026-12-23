@@ -44,10 +44,18 @@ pub fn run_id() -> &'static str {
     })
 }
 
-/// The value for floci's `FLOCI_DOCKER_RESOURCE_NAMESPACE`, which puts the
-/// containers floci starts itself in this run's reaping.
-pub fn floci_namespace() -> String {
-    format!("iwtest-{}", run_id())
+/// The floci installations a run may start, each with its own namespace.
+pub const FLOCI_INSTALLS: [&str; 2] = ["e2e-aws", "e2e-aws-runners"];
+
+/// The value for floci's `FLOCI_DOCKER_RESOURCE_NAMESPACE` for `install` (one
+/// of [`FLOCI_INSTALLS`]), which puts the containers floci starts itself in
+/// this run's reaping.
+pub fn floci_namespace(install: &str) -> String {
+    debug_assert!(
+        FLOCI_INSTALLS.contains(&install),
+        "unknown install {install}"
+    );
+    format!("iwtest-{}-{install}", run_id())
 }
 
 /// Directory for cross-process coordination files of the integration tests.
@@ -167,10 +175,12 @@ async fn start_ryuk() -> u16 {
 
 /// Connects to Ryuk and registers this run's filters, retrying `attempts` times.
 fn register(port: u16, attempts: u32) -> Option<TcpStream> {
-    let filters = [
-        format!("label={RUN_LABEL}={}", run_id()),
-        format!("label={FLOCI_NAMESPACE_LABEL}={}", floci_namespace()),
-    ];
+    let filters: Vec<String> =
+        std::iter::once(format!("label={RUN_LABEL}={}", run_id()))
+            .chain(FLOCI_INSTALLS.iter().map(|install| {
+                format!("label={FLOCI_NAMESPACE_LABEL}={}", floci_namespace(install))
+            }))
+            .collect();
     for attempt in 0..attempts {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(250));

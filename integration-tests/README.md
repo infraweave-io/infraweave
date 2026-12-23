@@ -57,6 +57,17 @@ release builds, built from this checkout. One install serves all of a run's test
   through the API. floci's ECS records runner tasks without starting them. Where a read needs
   something the runner leaves behind (its log), the test writes it as the runner would. Running
   the runner itself is covered by the `runner::` tests.
+- `http_runner::` tests go on where `http::` stops: on a second install, whose ECS starts the
+  runner image built from this checkout as a task in workload account A, as on Fargate (task role
+  credentials, awslogs). The runner reaches the central tables, buckets and topic across accounts
+  through their resource policies, runs OpenTofu, and the test reads what it did through the web
+  API (status, events, log, change record) and checks the infrastructure in A, through apply and
+  destroy. floci 2.7.0 refuses a DynamoDB item call on another account's table whatever its
+  resource policy says, so the end-to-end tests use a floci build with that fixed, pinned as
+  `FLOCI_E2E_IMAGE` in `harness.rs`, until a floci release has it. `INFRAWEAVE_FLOCI_IMAGE`
+  (`image:tag`) names another, such as a local build.
+  `INFRAWEAVE_RUNNER_BINARY` or `INFRAWEAVE_RUNNER_IMAGE` skip building the runner, as for the
+  Lambda below.
 
 It needs Docker, OpenTofu on the PATH, [`cross`](https://github.com/cross-rs/cross) and DNS for
 `localhost.floci.io`, floci's name that resolves every subdomain to 127.0.0.1 (S3 Control puts the
@@ -65,8 +76,8 @@ incremental afterwards). To skip that, set `INFRAWEAVE_INTERNAL_API_BINARY` to a
 `internal-api-aws-unified` for the Docker host (`*-unknown-linux-musl`), or
 `INFRAWEAVE_INTERNAL_API_IMAGE` to a ready image. The Terraform roots are in
 [`tests/e2e/terraform/aws`](tests/e2e/terraform/aws); see [`tests/e2e/harness.rs`](tests/e2e/harness.rs)
-for how they are applied. In CI they run in `e2e-test.yml`, with the Lambda binary
-from `binaries.yml`; on Azure they skip.
+for how they are applied. In CI they run in `e2e-test.yml`, with the Lambda and runner
+binaries from `binaries.yml`. On Azure they skip.
 
 ## 🔋 What is included?
 

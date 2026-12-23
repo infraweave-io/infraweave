@@ -4,4 +4,5 @@
 // `binary(e2e)` picks them out whatever their modules are called.
 mod harness;
 mod http;
+mod http_runner;
 mod iam;
