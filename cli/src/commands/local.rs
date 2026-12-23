@@ -56,11 +56,13 @@ pub async fn up(
     registry_map: Vec<String>,
     pull_through: Vec<String>,
     runner_vpc: Option<String>,
+    speedup: Vec<String>,
 ) -> Result<()> {
     if port == FLOCI_PORT {
         bail!("Port {} is used by floci; pick another --port", FLOCI_PORT);
     }
     // Checked before anything starts, so a typo doesn't cost a full startup.
+    let speedup = resolve_speedup(&speedup, std::env::var(SPEEDUP_ENV).ok().as_deref())?;
     let landing_zone = landing_zone.map(|dir| landing_zone_dir(&dir)).transpose()?;
     let registry_map = parse_registry_map(&registry_map)?;
     let pull_through = parse_pull_through(&pull_through)?;
@@ -96,6 +98,7 @@ pub async fn up(
         &registry_map,
         &pull_through,
         &endpoint,
+        &speedup,
         &mut created,
     );
     if let Err(e) = started.await {
@@ -138,6 +141,13 @@ pub async fn up(
         FLOCI_PORT
     );
     println!("  runner: {}", runner_image);
+    if !speedup.is_empty() {
+        let providers: Vec<String> = speedup
+            .iter()
+            .map(|(name, n)| format!("{name} {n}x"))
+            .collect();
+        println!("  speedup: {}", providers.join(", "));
+    }
     if floci_image != FLOCI_IMAGE {
         println!("  floci image: {}", floci_image);
     }
@@ -188,6 +198,7 @@ async fn start(
     registry_map: &[(String, String)],
     pull_through: &[(String, String)],
     endpoint: &str,
+    speedup: &BTreeMap<String, u32>,
     created: &mut Vec<&'static str>,
 ) -> Result<()> {
     ensure_network()?;
@@ -237,6 +248,18 @@ async fn start(
         "-e".to_string(),
         format!("INFRAWEAVE_RUNNER_IMAGE={}", runner_image),
     ];
+    // The local API passes it on to the runners, which run tofu through
+    // fasttime when it is above 1 (see terraform_runner/fasttime/).
+    if !speedup.is_empty() {
+        let entries: Vec<String> = speedup
+            .iter()
+            .map(|(name, n)| format!("{name}={n}"))
+            .collect();
+        args.extend([
+            "-e".to_string(),
+            format!("{}={}", SPEEDUP_ENV, entries.join(",")),
+        ]);
+    }
     if let Some(proxy) = registry_proxy {
         args.extend(proxy.docker_args());
     }
@@ -434,6 +457,43 @@ const FLOCI_DEFAULT_ENV: &[(&str, &str)] = &[
     ("FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED", "true"),
     ("FLOCI_SERVICES_EC2_MOCK", "false"),
 ];
+
+/// Environment default for `--speedup`, in the same NAME=N form; also how the
+/// value reaches the local API, the runners and fasttime in them.
+const SPEEDUP_ENV: &str = "INFRAWEAVE_LOCAL_SPEEDUP";
+
+/// `--speedup NAME=N` values, else `INFRAWEAVE_LOCAL_SPEEDUP`'s: the factor
+/// of each provider sped up (above 1; a later value for a provider wins).
+fn resolve_speedup(flag: &[String], env: Option<&str>) -> Result<BTreeMap<String, u32>> {
+    let from_env = flag.is_empty();
+    let values: Vec<&str> = if from_env {
+        env.unwrap_or_default().split(',').collect()
+    } else {
+        flag.iter().map(String::as_str).collect()
+    };
+    let mut speedup = BTreeMap::new();
+    for value in values.into_iter().map(str::trim).filter(|v| !v.is_empty()) {
+        let parsed = value.split_once('=').and_then(|(name, n)| {
+            let name = name.trim();
+            let valid_name = !name.is_empty()
+                && (name.bytes())
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            let n = n
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=100).contains(n))?;
+            valid_name.then(|| (name.to_string(), n))
+        });
+        let Some((name, n)) = parsed else {
+            let source = if from_env { SPEEDUP_ENV } else { "--speedup" };
+            bail!("{source} takes NAME=N, a provider type and a whole number from 1 to 100 (e.g. aws=10), not {value:?}");
+        };
+        speedup.insert(name, n);
+    }
+    speedup.retain(|_, n| *n > 1);
+    Ok(speedup)
+}
 
 /// Parses `--floci-env NAME=VALUE` values. Any `FLOCI_*` name is accepted, so
 /// a setting of a floci service added later needs no change here.
@@ -1300,6 +1360,45 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn speedup_comes_from_the_flag_then_the_environment() {
+        let speedup = |flag: &[&str], env| resolve_speedup(&strings(flag), env).unwrap();
+        let expected = |pairs: &[(&str, u32)]| -> BTreeMap<String, u32> {
+            pairs
+                .iter()
+                .map(|(name, n)| (name.to_string(), *n))
+                .collect()
+        };
+        assert_eq!(
+            speedup(&["aws=30"], Some("aws=10")),
+            expected(&[("aws", 30)])
+        );
+        assert_eq!(
+            speedup(&[], Some(" aws=10, auth0 = 5 ,")),
+            expected(&[("auth0", 5), ("aws", 10)])
+        );
+        let repeated = speedup(&["aws=10", "google-beta=3", "aws=20"], None);
+        assert_eq!(repeated, expected(&[("aws", 20), ("google-beta", 3)]));
+        for none in [(&[][..], None), (&[][..], Some("")), (&["aws=1"][..], None)] {
+            assert!(speedup(none.0, none.1).is_empty());
+        }
+        for invalid in [
+            "aws",
+            "aws=0",
+            "aws=101",
+            "aws=fast",
+            "=10",
+            "AWS=10",
+            "terraform_provider=2",
+        ] {
+            assert!(
+                resolve_speedup(&strings(&[invalid]), None).is_err(),
+                "{invalid}"
+            );
+            assert!(resolve_speedup(&[], Some(invalid)).is_err(), "{invalid}");
+        }
     }
 
     #[test]

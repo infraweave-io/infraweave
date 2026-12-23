@@ -335,6 +335,8 @@ enum Commands {
     },
 }
 
+// Parsed once per run, so the size of `Up` costs nothing worth boxing for.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum LocalCommands {
     /// Start floci and a local API server in Docker, and point the CLI at it
@@ -396,6 +398,13 @@ enum LocalCommands {
         /// private endpoint.
         #[arg(long, value_name = "NAME")]
         runner_vpc: Option<String>,
+        /// Make a provider's sleeps, polling and retry backoff in the runners
+        /// N times shorter, e.g. aws=10 (its resource timeouts shrink by as
+        /// much). NAME is the provider's type: aws, azurerm, auth0, ...; N is
+        /// 1 to 100, 1 being normal speed. Repeatable, or comma-separated.
+        /// Defaults to $INFRAWEAVE_LOCAL_SPEEDUP (the same form); else none.
+        #[arg(long, value_name = "NAME=N", value_delimiter = ',')]
+        speedup: Vec<String>,
     },
     /// Stop and remove the local containers (all local data is lost)
     Down,
@@ -1392,6 +1401,7 @@ async fn main() {
                     registry_map,
                     pull_through,
                     runner_vpc,
+                    speedup,
                 } => {
                     commands::local::up(
                         port,
@@ -1404,6 +1414,7 @@ async fn main() {
                         registry_map,
                         pull_through,
                         runner_vpc,
+                        speedup,
                     )
                     .await
                 }
