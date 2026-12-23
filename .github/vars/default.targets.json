@@ -19,6 +19,7 @@
     "macos-arm64": {
         "rust_target": "aarch64-apple-darwin",
         "runner": "macos-latest",
-        "cross": false
+        "cross": false,
+        "skip_on_pull_request": true
     }
 }
