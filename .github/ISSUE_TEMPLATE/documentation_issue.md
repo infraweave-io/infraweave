@@ -1,7 +1,7 @@
 ---
 name: Documentation Issue
 about: Report an issue with the documentation
-title: "[DOCS] - "
+title: ""
 labels: documentation
 assignees: ""
 ---

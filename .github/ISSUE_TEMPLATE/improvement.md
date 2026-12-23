@@ -1,8 +1,8 @@
 ---
 name: Improvement
 about: Suggest an improvement, refactoring, or maintenance task
-title: "[IMPROVEMENT] - "
-labels: improvement
+title: ""
+labels: enhancement
 assignees: ""
 ---
 

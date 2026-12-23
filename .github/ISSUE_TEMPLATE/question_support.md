@@ -1,7 +1,7 @@
 ---
 name: Question / Support
 about: Ask a question or seek help
-title: "[QUESTION] - "
+title: ""
 labels: question
 assignees: ""
 ---
