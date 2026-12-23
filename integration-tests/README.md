@@ -42,13 +42,21 @@ release builds, built from this checkout. One install serves all of a run's test
   deployments or launch runners in B.
 - `http::` tests use HTTP mode as a signed-in user does: the CLI's code sends a Cognito ID token
   to API Gateway, whose JWT authorizer passes the request to the Lambda, which starts the runner
-  in the workload account. They check that apply, plan and destroy start the runner in the
-  project's account with the right payload, and not in the other tenant's, and that a project
-  outside the token and requests without a valid token are refused.
+  in the workload account. They cover:
+  - apply, plan, destroy, reapply and driftcheck (plain and remediating): where the runner
+    starts and with what;
+  - a second apply waiting for a running runner, and a dead runner not blocking the next apply;
+  - reads (deployments, projects, events, job status, runner logs), scoped to the projects in
+    the token;
+  - runs recorded as the user the gateway verified, whatever the client sends;
+  - the publish policy: who may publish, and the limits of a grant;
+  - tokens: missing, forged or tampered tokens refused, and an expired token refreshed through
+    `/api/v1/auth/token`.
 
   A user named `publisher`, allowed by the harness's publish policy, first publishes the module
-  through the API. floci's ECS records runner tasks without starting them. Running the runner
-  itself is covered by the `runner::` tests.
+  through the API. floci's ECS records runner tasks without starting them. Where a read needs
+  something the runner leaves behind (its log), the test writes it as the runner would. Running
+  the runner itself is covered by the `runner::` tests.
 
 It needs Docker, OpenTofu on the PATH, [`cross`](https://github.com/cross-rs/cross) and DNS for
 `localhost.floci.io`, floci's name that resolves every subdomain to 127.0.0.1 (S3 Control puts the
