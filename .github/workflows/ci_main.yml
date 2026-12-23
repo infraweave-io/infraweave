@@ -17,6 +17,8 @@ on:
         type: string
         default: build
 
+permissions: {}
+
 jobs:
   run-ci:
     name: Run CI (${{ inputs.mode }})

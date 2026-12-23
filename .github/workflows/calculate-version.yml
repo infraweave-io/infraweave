@@ -46,6 +46,8 @@ on:
         type: string
         default: ""
 
+permissions: {}
+
 jobs:
   calculate:
     runs-on: ubuntu-slim

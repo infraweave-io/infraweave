@@ -43,6 +43,8 @@ on:
         type: string
         default: "main"
 
+permissions: {}
+
 jobs:
   calculate-version:
     permissions:
