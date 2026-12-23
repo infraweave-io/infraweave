@@ -31,7 +31,7 @@ pub async fn download_module_zip(
         }
     }
 
-    match env_utils::unzip_file(Path::new("module.zip"), Path::new(destination)) {
+    match env_utils::unzip_file(Path::new("module.zip"), Path::new(destination)).await {
         Ok(_) => {
             log::info!("Unzipped module");
         }
@@ -102,6 +102,7 @@ pub async fn download_module_oci(
         Path::new(&zip_destination),
         Path::new(&unzipped_destination),
     )
+    .await
     .map_err(|e| {
         anyhow::anyhow!(
             "Error unzipping file {} to {}: {:?}",

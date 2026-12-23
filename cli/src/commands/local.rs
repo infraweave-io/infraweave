@@ -72,7 +72,11 @@ pub async fn up(
         eprintln!("{} {}", "warning:".yellow(), warning);
     }
     // Before the local endpoint replaces the login below.
-    let registry_proxy = registry_proxy.then(snapshot_real_login).transpose()?;
+    let registry_proxy = if registry_proxy {
+        Some(snapshot_real_login().await?)
+    } else {
+        None
+    };
     docker(&["info"]).context("Docker is required for `infraweave local`")?;
     if !container_states()?.is_empty() {
         bail!("A local setup already exists; run `infraweave local down` first");
@@ -329,7 +333,7 @@ impl RegistryProxy {
 /// `local up` replaces the login with the local endpoint afterwards. When the
 /// login already is the local one (a second `local up`), the earlier copy is
 /// used.
-fn snapshot_real_login() -> Result<RegistryProxy> {
+async fn snapshot_real_login() -> Result<RegistryProxy> {
     use http_client::tokens::{load_tokens, load_tokens_from, store_tokens_at};
 
     let dir = env_utils::config_path::get_config_dir()?.join("registry-proxy");
@@ -337,9 +341,10 @@ fn snapshot_real_login() -> Result<RegistryProxy> {
     let is_local =
         |endpoint: &str| endpoint.contains("localhost") || endpoint.contains("127.0.0.1");
 
-    let tokens = match load_tokens() {
+    let tokens = match load_tokens().await {
         Ok(tokens) if !is_local(&tokens.api_endpoint) => {
-            std::fs::create_dir_all(&dir)
+            tokio::fs::create_dir_all(&dir)
+                .await
                 .with_context(|| format!("Failed to create {}", dir.display()))?;
             store_tokens_at(&copy, &tokens)?;
             tokens

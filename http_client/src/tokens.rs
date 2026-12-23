@@ -65,8 +65,14 @@ impl StoredTokens {
     }
 }
 
-/// Load tokens from the default tokens file.
-pub fn load_tokens() -> Result<StoredTokens> {
+/// Load tokens from the default tokens file, on the blocking thread pool.
+pub async fn load_tokens() -> Result<StoredTokens> {
+    tokio::task::spawn_blocking(load_default_tokens)
+        .await
+        .context("Loading the tokens file failed")?
+}
+
+fn load_default_tokens() -> Result<StoredTokens> {
     let path = env_utils::config_path::get_token_path()?;
     if !path.exists() {
         return Err(anyhow!(

@@ -538,7 +538,7 @@ pub fn normalize_api_endpoint(endpoint: &str) -> String {
 /// endpoint, so the CLI stays in HTTP mode and asks for a new login).
 pub async fn execute_logout() -> Result<()> {
     let path = get_token_path()?;
-    let tokens = match load_tokens() {
+    let tokens = match load_tokens().await {
         Ok(tokens) => tokens,
         Err(_) if !path.exists() => {
             println!("Not logged in.");
@@ -606,8 +606,8 @@ pub(crate) fn store_local_tokens(api_endpoint: &str) -> Result<()> {
 }
 
 /// Check if user is logged in (has non-expired tokens)
-pub fn is_logged_in() -> bool {
-    match load_tokens() {
+pub async fn is_logged_in() -> bool {
+    match load_tokens().await {
         Ok(tokens) => {
             if let Some(expires_at) = tokens.expires_at {
                 let now = chrono::Utc::now().timestamp();
@@ -620,8 +620,8 @@ pub fn is_logged_in() -> bool {
 }
 
 /// Get the current bearer token (for use in API calls) without renewing it.
-pub fn get_id_token() -> Result<String> {
-    let tokens = load_tokens()?;
+pub async fn get_id_token() -> Result<String> {
+    let tokens = load_tokens().await?;
 
     if let Some(expires_at) = tokens.expires_at {
         let now = chrono::Utc::now().timestamp();

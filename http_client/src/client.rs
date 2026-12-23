@@ -19,7 +19,7 @@ const REQUEST_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Append a request entry to ~/.infraweave/request-log. On non-2xx responses
 /// also echo the trace id to stderr so failures are immediately visible
 /// without grepping the file.
-fn log_trace_id(response: &reqwest::Response, method: &str, url: &str) {
+async fn log_trace_id(response: &reqwest::Response, method: &str, url: &str) {
     let trace_id = response
         .headers()
         .get("x-trace-id")
@@ -39,7 +39,9 @@ fn log_trace_id(response: &reqwest::Response, method: &str, url: &str) {
         trace_id,
         url
     );
-    let _ = append_request_log(&line);
+    // Awaited, not detached: a short CLI run could otherwise exit before the
+    // line is written.
+    let _ = tokio::task::spawn_blocking(move || append_request_log(&line)).await;
 }
 
 /// Turn a non-2xx response into an [`ApiError`]; pass 2xx responses through.
@@ -161,7 +163,7 @@ struct RefreshResponse {
 /// IdP when the login signed in there directly, else through the API's
 /// /api/v1/auth/token bridge.
 async fn try_refresh_tokens() -> Result<StoredTokens> {
-    let tokens = load_tokens()?;
+    let tokens = load_tokens().await?;
     let refresh_token = tokens.refresh_token.clone().ok_or_else(|| {
         anyhow!("No refresh token available. Please run 'infraweave login' to re-authenticate.")
     })?;
@@ -343,7 +345,7 @@ async fn current_tokens() -> Result<(String, String)> {
             return Ok((token.clone(), token));
         }
     }
-    let tokens = load_tokens()?;
+    let tokens = load_tokens().await?;
 
     if tokens.id_token == LOCAL_TOKEN {
         return Ok((tokens.id_token.clone(), tokens.id_token));
@@ -536,7 +538,7 @@ async fn http_get_with_next_token(
         .await
         .context(format!("Failed to make request to {}", url))?;
 
-    log_trace_id(&response, "GET", &url);
+    log_trace_id(&response, "GET", &url).await;
 
     let response = error_for_status(response).await?;
 
@@ -572,7 +574,7 @@ async fn http_get_bytes(path: &str) -> Result<Vec<u8>> {
         .await
         .context(format!("Failed to make request to {}", url))?;
 
-    log_trace_id(&response, "GET", &url);
+    log_trace_id(&response, "GET", &url).await;
 
     let response = error_for_status(response).await?;
 
@@ -618,7 +620,7 @@ pub async fn http_forward(
         .send()
         .await
         .with_context(|| format!("Failed to make request to {}", url))?;
-    log_trace_id(&response, method.as_str(), &url);
+    log_trace_id(&response, method.as_str(), &url).await;
 
     let header = |name: &str| {
         response
@@ -670,7 +672,7 @@ pub async fn http_post(path: &str, body: &Value) -> Result<Value> {
         .await
         .context(format!("Failed to make request to {}", url))?;
 
-    log_trace_id(&response, "POST", &url);
+    log_trace_id(&response, "POST", &url).await;
 
     let response = error_for_status(response).await?;
 
@@ -1056,7 +1058,7 @@ pub async fn http_deprecate_module(
         .await
         .context(format!("Failed to make request to {}", url))?;
 
-    log_trace_id(&response, "PUT", &url);
+    log_trace_id(&response, "PUT", &url).await;
 
     let response = error_for_status(response).await?;
 
@@ -1189,7 +1191,7 @@ pub async fn http_deprecate_stack(
         .await
         .context(format!("Failed to make request to {}", url))?;
 
-    log_trace_id(&response, "PUT", &url);
+    log_trace_id(&response, "PUT", &url).await;
 
     let response = error_for_status(response).await?;
 

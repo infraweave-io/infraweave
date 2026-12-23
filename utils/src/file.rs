@@ -370,8 +370,15 @@ pub fn store_zip_bytes(zip_data: &[u8], zip_path: &Path) -> Result<(), anyhow::E
 
 use tempfile::TempDir;
 
-pub fn unzip_file(zip_path: &Path, extract_path: &Path) -> Result<(), anyhow::Error> {
-    unzip_to(File::open(zip_path)?, extract_path)
+/// Extracts the zip file at `zip_path` into `extract_path`, on the blocking
+/// thread pool: decompressing and writing the files would stall the async
+/// workers.
+pub async fn unzip_file(zip_path: &Path, extract_path: &Path) -> Result<(), anyhow::Error> {
+    let zip_path = zip_path.to_path_buf();
+    let extract_path = extract_path.to_path_buf();
+    tokio::task::spawn_blocking(move || unzip_to(File::open(zip_path)?, &extract_path))
+        .await
+        .context("Unzip task failed")?
 }
 
 pub fn unzip_vec_to(zip_data: &[u8], target: &Path) -> Result<(), anyhow::Error> {
@@ -437,4 +444,56 @@ pub fn clean_root(src: &Path) -> Result<(), anyhow::Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        for (name, content) in entries {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(content.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn unzip_file_extracts_nested_files() {
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("module.zip");
+        let target = dir.path().join("out");
+        write_zip(
+            &zip_path,
+            &[("main.tf", "root"), ("sub/dir/a.tf", "nested")],
+        );
+
+        unzip_file(&zip_path, &target).await.unwrap();
+
+        assert_eq!(fs::read_to_string(target.join("main.tf")).unwrap(), "root");
+        assert_eq!(
+            fs::read_to_string(target.join("sub/dir/a.tf")).unwrap(),
+            "nested"
+        );
+    }
+
+    #[tokio::test]
+    async fn unzip_file_missing_zip_is_an_error() {
+        let dir = tempdir().unwrap();
+        assert!(unzip_file(&dir.path().join("missing.zip"), dir.path())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn unzip_file_refuses_entries_outside_the_target() {
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("evil.zip");
+        let target = dir.path().join("out");
+        write_zip(&zip_path, &[("../escaped.txt", "evil")]);
+
+        assert!(unzip_file(&zip_path, &target).await.is_err());
+        assert!(!dir.path().join("escaped.txt").exists());
+    }
 }

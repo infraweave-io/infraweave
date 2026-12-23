@@ -65,7 +65,7 @@ pub async fn download_policy(policy: &env_defs::PolicyResp) {
     let metadata = tokio::fs::metadata("policy.zip").await.unwrap();
     log::info!("Size of policy.zip: {:?} bytes", metadata.len());
 
-    match env_utils::unzip_file(Path::new("policy.zip"), Path::new("./")) {
+    match env_utils::unzip_file(Path::new("policy.zip"), Path::new("./")).await {
         Ok(_) => {
             log::info!("Unzipped policy successfully");
         }
