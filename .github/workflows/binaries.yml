@@ -23,6 +23,8 @@ env:
   CARGO_TERM_COLOR: always
   K8S_OPENAPI_ENABLED_VERSION: v1.33
 
+permissions: {}
+
 jobs:
   setup:
     runs-on: ubuntu-slim

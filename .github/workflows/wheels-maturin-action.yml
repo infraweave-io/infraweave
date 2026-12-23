@@ -24,6 +24,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
 
+permissions: {}
+
 jobs:
   setup:
     runs-on: ubuntu-slim
