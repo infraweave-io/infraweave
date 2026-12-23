@@ -69,8 +69,19 @@ jobs:
       packages: read
     uses: ./.github/workflows/test.yml
 
+  # Build runs go ahead without macOS, which often gets no runner. If a Linux
+  # binary is missing instead, the gate fails on that job. Releases need every
+  # build, so no images are pushed for a release that is then blocked.
   docker:
     needs: [calculate-version, build, test]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.calculate-version.result == 'success'
+        && needs.test.result == 'success'
+        && (needs.build.result == 'success'
+          || !(inputs.release || inputs.pre_release))
+      }}
     permissions:
       contents: read
       packages: write

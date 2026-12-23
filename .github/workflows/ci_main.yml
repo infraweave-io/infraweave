@@ -34,9 +34,12 @@ jobs:
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
 
+  # Build runs do not wait for a green CI: a macOS job without a runner would
+  # skip the docs.
   docs:
     name: Docs
     needs: run-ci
+    if: ${{ !cancelled() && (needs.run-ci.result == 'success' || inputs.mode == 'build') }}
     permissions:
       contents: read
       pages: write
@@ -46,9 +49,31 @@ jobs:
     with:
       publish: ${{ github.ref == 'refs/heads/main' && inputs.mode == 'release' }}
 
+  # Every CI job must have succeeded, macOS included.
+  release-gate:
+    name: Ok to Release
+    needs: run-ci
+    if: ${{ !cancelled() && (inputs.mode == 'release' || inputs.mode == 'pre-release') }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-slim
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check CI jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: .github/scripts/ci_gate.sh release ' / Run CI \('
+
   release:
     name: Release (${{ needs.run-ci.outputs.version }})
-    needs: run-ci
+    needs: [run-ci, release-gate]
     if: ${{ github.ref == 'refs/heads/main' && (inputs.mode == 'release' || inputs.mode == 'pre-release') }}
     permissions:
       contents: write
