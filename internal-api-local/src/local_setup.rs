@@ -270,6 +270,10 @@ async fn bootstrap_workload(floci_endpoint: &str) -> anyhow::Result<()> {
         .context("Failed to create the ECS cluster")?;
 
     let log_group = format!("/infraweave/{}/{}/runner", region, environment);
+    // Which providers' waits run faster in the runner, and by how much,
+    // against floci only (`infraweave local up --speedup aws=10`; see
+    // terraform_runner/fasttime). Unset is normal speed.
+    let speedup = std::env::var("INFRAWEAVE_LOCAL_SPEEDUP").unwrap_or_default();
     if let Err(e) = logs
         .create_log_group()
         .log_group_name(&log_group)
@@ -311,6 +315,7 @@ async fn bootstrap_workload(floci_endpoint: &str) -> anyhow::Result<()> {
         .environment(env("DYNAMODB_ENDPOINT", &task_floci_endpoint))
         .environment(env("AWS_ENDPOINT_URL_S3", &task_floci_endpoint))
         .environment(env("NOTIFICATION_TOPIC_ARN", &topic_arn))
+        .environment(env("INFRAWEAVE_LOCAL_SPEEDUP", &speedup))
         .build();
     ecs.register_task_definition()
         .family(format!("infraweave-runner-{}", environment))

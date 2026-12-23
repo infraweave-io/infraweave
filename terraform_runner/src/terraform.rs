@@ -44,7 +44,7 @@ pub async fn run_terraform_command(
     extra_environment_variables: Option<&std::collections::HashMap<String, String>>,
     additional_args: &[String],
 ) -> Result<CommandResult, anyhow::Error> {
-    let mut exec = tokio::process::Command::new("tofu");
+    let mut exec = tofu_command();
     exec.arg(command)
         .arg("-no-color")
         .current_dir(Path::new("./"))
@@ -88,13 +88,18 @@ pub async fn run_terraform_command(
         exec.arg("planfile");
     }
 
-    // Log the full command with all flags
-    let args: Vec<String> = exec
-        .as_std()
+    // Log the full command with all flags, and the program actually run
+    // (`fasttime tofu ...` when the provider's waits are sped up).
+    let std_exec = exec.as_std();
+    let args: Vec<String> = std_exec
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    info!("Running: tofu {}", args.join(" "));
+    info!(
+        "Running: {} {}",
+        std_exec.get_program().to_string_lossy(),
+        args.join(" ")
+    );
 
     if init {
         GenericCloudHandler::default()
@@ -756,7 +761,7 @@ pub async fn terraform_output(
 
 #[tracing::instrument(skip_all)]
 pub async fn terraform_state_list() -> Result<Option<Vec<String>>, anyhow::Error> {
-    let mut exec = tokio::process::Command::new("tofu");
+    let mut exec = tofu_command();
     exec.arg("state")
         .arg("list")
         .arg("-no-color")
@@ -937,6 +942,30 @@ pub(crate) async fn cleanup_local_provider_mirror() {
     }
 }
 
+/// The command that runs `tofu`. Against a local emulator, with providers to
+/// speed up in `INFRAWEAVE_LOCAL_SPEEDUP` (`infraweave local up --speedup aws=10`), that
+/// is `fasttime tofu`: the wrapper makes those providers' sleeps, polling and
+/// retry backoff shorter, each by its own factor.
+fn tofu_command() -> tokio::process::Command {
+    let speedup = env::var("INFRAWEAVE_LOCAL_SPEEDUP").ok();
+    let (program, args) = tofu_program(speedup.as_deref(), env_utils::runtime_env::has_local_s3());
+    let mut exec = tokio::process::Command::new(program);
+    exec.args(args);
+    exec
+}
+
+/// `fasttime tofu` only when there is something to speed up and S3 is a local
+/// endpoint. Not `has_local_provider_endpoints()`: that is also true for a
+/// DynamoDB endpoint override, which can be real AWS, and the speed-up must
+/// never take effect against real AWS (its timeouts shrink by the same factor).
+/// fasttime checks the entries, and runs tofu directly when none is above 1.
+fn tofu_program(speedup: Option<&str>, local_s3: bool) -> (&'static str, &'static [&'static str]) {
+    match speedup.map(str::trim) {
+        Some(s) if !s.is_empty() && local_s3 => ("fasttime", &["tofu"]),
+        _ => ("tofu", &[]),
+    }
+}
+
 /// Points terraform at the CLI configuration, if it was written. A missing file
 /// makes terraform print a warning on stdout, which breaks `-json` output parsing.
 fn set_cli_config_file(exec: &mut tokio::process::Command) {
@@ -1000,6 +1029,19 @@ provider_installation {{
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tofu_runs_through_fasttime_only_when_sped_up_against_local_s3() {
+        let fasttime = ("fasttime", &["tofu"][..]);
+        let tofu = ("tofu", &[][..]);
+        let aws = Some("aws=10");
+        assert_eq!(tofu_program(aws, true), fasttime);
+        // Nothing to speed up.
+        assert_eq!(tofu_program(None, true), tofu);
+        assert_eq!(tofu_program(Some(" "), true), tofu);
+        // Never against a non-local S3 endpoint.
+        assert_eq!(tofu_program(aws, false), tofu);
+    }
 
     #[test]
     fn provider_target_names_os_and_arch_as_providers_do() {
