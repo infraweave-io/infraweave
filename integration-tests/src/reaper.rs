@@ -4,7 +4,8 @@
 //! process keeps a connection to it open and registers the run label; the OS
 //! closes the connection however the process ends. When no process has been
 //! connected for `RECONNECTION_TIMEOUT`, Ryuk removes every container with the
-//! label, then removes itself. This also covers the shared fixture containers,
+//! label, and every container and volume floci started with the run's
+//! namespace, then removes itself. This also covers the shared fixture containers,
 //! which outlive the process that started them.
 
 use crate::scaffold::{get_image_name, RYUK_IMAGE, RYUK_TAG, TEST_CONTAINER_LABEL};
@@ -19,6 +20,9 @@ use testcontainers::{runners::AsyncRunner, GenericImage, ImageExt};
 
 /// Label carrying the test run a container belongs to.
 pub const RUN_LABEL: &str = "infraweave.integration-test.run";
+/// Label floci puts on the containers and volumes it starts itself (Lambda
+/// functions, its ECR registry), set from `FLOCI_DOCKER_RESOURCE_NAMESPACE`.
+const FLOCI_NAMESPACE_LABEL: &str = "floci_namespace";
 
 const RYUK_PORT: u16 = 8080;
 /// Long enough to bridge the gap between test processes in a run.
@@ -38,6 +42,12 @@ pub fn run_id() -> &'static str {
         std::env::var("NEXTEST_RUN_ID")
             .unwrap_or_else(|_| format!("process-{:016x}", rand::random::<u64>()))
     })
+}
+
+/// The value for floci's `FLOCI_DOCKER_RESOURCE_NAMESPACE`, which puts the
+/// containers floci starts itself in this run's reaping.
+pub fn floci_namespace() -> String {
+    format!("iwtest-{}", run_id())
 }
 
 /// Directory for cross-process coordination files of the integration tests.
@@ -155,8 +165,12 @@ async fn start_ryuk() -> u16 {
     port
 }
 
-/// Connects to Ryuk and registers this run's label, retrying `attempts` times.
+/// Connects to Ryuk and registers this run's filters, retrying `attempts` times.
 fn register(port: u16, attempts: u32) -> Option<TcpStream> {
+    let filters = [
+        format!("label={RUN_LABEL}={}", run_id()),
+        format!("label={FLOCI_NAMESPACE_LABEL}={}", floci_namespace()),
+    ];
     for attempt in 0..attempts {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(250));
@@ -165,11 +179,15 @@ fn register(port: u16, attempts: u32) -> Option<TcpStream> {
             continue;
         };
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        if writeln!(stream, "label={RUN_LABEL}={}", run_id()).is_err() {
-            continue;
-        }
-        let mut ack = String::new();
-        if BufReader::new(&stream).read_line(&mut ack).is_ok() && ack.trim() == "ACK" {
+        // Ryuk acknowledges each filter line before reading the next.
+        let mut reader = BufReader::new(stream.try_clone().ok()?);
+        let registered = filters.iter().all(|filter| {
+            let mut ack = String::new();
+            writeln!(stream, "{filter}").is_ok()
+                && reader.read_line(&mut ack).is_ok()
+                && ack.trim() == "ACK"
+        });
+        if registered {
             stream.set_read_timeout(None).ok()?;
             return Some(stream);
         }

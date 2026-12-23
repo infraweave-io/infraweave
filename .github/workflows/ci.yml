@@ -96,8 +96,12 @@ jobs:
     with:
       version: ${{ needs.calculate-version.outputs.version }}
 
+  # The end-to-end tests run the binaries the build job made. They need only
+  # the musl build for their runner's architecture, so another target's failed
+  # build doesn't skip them.
   e2e-test:
-    needs: [test]
+    needs: [build, test]
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
     permissions:
       contents: read
       packages: read

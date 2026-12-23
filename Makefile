@@ -57,8 +57,8 @@ aws-integration-tests:
 
 # End-to-end: InfraWeave's own Terraform (terraform/aws) installed into floci
 # with IAM enforcement on, and tested through what it sets up. Needs Docker,
-# OpenTofu and DNS (floci's localhost.floci.io name).
-# For specific tests: make e2e-tests test=iam::
+# OpenTofu, cross and DNS (floci's localhost.floci.io name).
+# For specific tests: make e2e-tests test=http::
 e2e-tests:
 	@echo "Running end-to-end tests..."
 	@mkdir -p $(TF_PLUGIN_CACHE)

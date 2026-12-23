@@ -3,4 +3,5 @@
 // of their own, apart from the integration tests in tests/it, so
 // `binary(e2e)` picks them out whatever their modules are called.
 mod harness;
+mod http;
 mod iam;
