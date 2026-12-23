@@ -1,0 +1,24 @@
+[package]
+name = "fasttime"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Run a command, making the timed waits of selected processes N times shorter"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[[test]]
+name = "e2e"
+harness = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not a member of the repository's workspace: it only builds for Linux, and the
+# runner image builds it on its own (../Dockerfile.fasttime.alpine).
+[workspace]
