@@ -39,7 +39,13 @@ release builds, built from this checkout. One install serves all of a run's test
 
 - `iam::` tests follow the internal-api Lambda's credential chain through the real roles and
   check what they allow, for example that a session for workload account A can't read B's
-  deployments or launch runners in B.
+  deployments or launch runners in B. They also act as the roles in a workload account:
+  - the runner task's role in A reaches the central tables and buckets through their resource
+    policies: A's events, deployments, change records, state and lock but none of B's, and the
+    catalog read-only;
+  - it uses the central KMS key through the key policy, and can't list or create grants on it;
+  - the same role in an account outside the Organization gets nothing;
+  - A's reconciler chains into the central reconciler role only for A.
 - `http::` tests use HTTP mode as a signed-in user does: the CLI's code sends a Cognito ID token
   to API Gateway, whose JWT authorizer passes the request to the Lambda, which starts the runner
   in the workload account. They cover:

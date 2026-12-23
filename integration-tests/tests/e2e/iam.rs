@@ -6,6 +6,11 @@
 //! then the session-tagged central roles it assumes per request, then the roles
 //! those chain into in a workload account. Workload accounts A and B stand in
 //! for two tenants; nothing A's credentials reach may touch B's data.
+//!
+//! The roles in a workload account reach the central account too: the runner
+//! task's role names the central tables and buckets directly, and their
+//! resource policies alone decide, since its identity policy allows anything.
+//! The reconciler chains into a central role tagged with its account.
 
 #[cfg(test)]
 mod iam_tests {
@@ -18,6 +23,14 @@ mod iam_tests {
     const PUBLISH_ROLE: &str = "infraweave-dev-publish-assume-role-api";
     const LAUNCH_RUNNER_ROLE: &str = "infraweave_api_execute_runner-dev";
     const READ_LOG_ROLE: &str = "infraweave_api_read_log-dev";
+    /// The runner task's role in each workload account.
+    const RUNNER_ROLE: &str = "ecs-infraweave-dev-service-role";
+    /// The reconciler Lambda's role in each workload account, and the central
+    /// role it chains into.
+    const RECONCILER_ROLE: &str = "infraweave_reconciler_workload_role-dev";
+    const CENTRAL_RECONCILER_ROLE: &str = "infraweave-dev-workload-assume-role-reconciler";
+    /// An account outside the Organization.
+    const OUTSIDE_ACCOUNT: &str = "999999999999";
 
     /// The harness installs AWS infrastructure only; nothing to check on Azure.
     fn skip() -> bool {
@@ -420,6 +433,436 @@ mod iam_tests {
         expect_denied(
             "upload under othermodule/",
             upload("othermodule/iam-harness.zip").await,
+        );
+    }
+
+    type AttributeValue = aws_sdk_dynamodb::types::AttributeValue;
+
+    /// A central table as a workload account names it: by ARN.
+    fn central_table(harness: &AwsHarness, name: &str) -> String {
+        format!(
+            "arn:aws:dynamodb:{REGION}:{}:table/{name}",
+            harness.central_account_id
+        )
+    }
+
+    /// `prefix` is the table's name before `-<central account>-<region>-<env>`.
+    fn central_catalog_table(harness: &AwsHarness, prefix: &str) -> String {
+        central_table(
+            harness,
+            &format!(
+                "{prefix}-{}-{REGION}-{ENVIRONMENT}",
+                harness.central_account_id
+            ),
+        )
+    }
+
+    /// `prefix` is the bucket's name before `-<central account>-<region>-<env>`.
+    fn central_bucket(harness: &AwsHarness, prefix: &str) -> String {
+        format!(
+            "{prefix}-{}-{REGION}-{ENVIRONMENT}",
+            harness.central_account_id
+        )
+    }
+
+    /// The central key's ARN: another account can't use its alias.
+    async fn central_key_arn(harness: &AwsHarness) -> String {
+        let kms = aws_sdk_kms::Client::new(&harness.root_config(&harness.central_account_id));
+        kms.describe_key()
+            .key_id(format!("alias/infraweave-{ENVIRONMENT}"))
+            .send()
+            .await
+            .expect("Failed to describe the central key")
+            .key_metadata()
+            .and_then(|key| key.arn())
+            .expect("The central key has no ARN")
+            .to_string()
+    }
+
+    /// The runner task's credentials in `account`.
+    async fn runner_session(harness: &AwsHarness, account: &str) -> SdkConfig {
+        harness.service_role_config(account, RUNNER_ROLE).await
+    }
+
+    /// A key of `account`'s deployment in the region, as the runner writes it
+    /// under `prefix` (`EVENT#`, `DEPLOYMENT#`, `APPLY#`).
+    fn record_key(prefix: &str, account: &str) -> AttributeValue {
+        AttributeValue::S(format!("{prefix}{account}::{REGION}::default::iam-harness"))
+    }
+
+    /// The runner writes the status of its own account's deployments, and
+    /// nothing of B's: the central tables' policies scope it by
+    /// `dynamodb:LeadingKeys` to `aws:PrincipalAccount`.
+    #[tokio::test]
+    async fn test_runner_writes_only_its_accounts_events_deployments_and_change_records() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let session = runner_session(&harness, &harness.workload_a).await;
+        let dynamodb = aws_sdk_dynamodb::Client::new(&session);
+        let (a, b) = (&harness.workload_a, &harness.workload_b);
+
+        for (table, prefix, sort_key) in [
+            ("Events", "EVENT#", "1"),
+            ("Deployments", "DEPLOYMENT#", "METADATA"),
+            ("ChangeRecords", "APPLY#", "iam-harness"),
+        ] {
+            let table_arn = central_catalog_table(&harness, table);
+            let put = |account: &str| {
+                dynamodb
+                    .put_item()
+                    .table_name(&table_arn)
+                    .item("PK", record_key(prefix, account))
+                    .item("SK", AttributeValue::S(sort_key.into()))
+                    .send()
+            };
+            let query = |account: &str| {
+                dynamodb
+                    .query()
+                    .table_name(&table_arn)
+                    .key_condition_expression("PK = :pk")
+                    .expression_attribute_values(":pk", record_key(prefix, account))
+                    .send()
+            };
+
+            expect_allowed(&format!("write A's {prefix} in {table}"), put(a).await);
+            let found = expect_allowed(&format!("query A's {prefix} in {table}"), query(a).await);
+            assert_eq!(found.count(), 1, "{table}: A's write wasn't read back");
+            expect_denied(&format!("write B's {prefix} in {table}"), put(b).await);
+            expect_denied(&format!("query B's {prefix} in {table}"), query(b).await);
+        }
+    }
+
+    /// Terraform state, its lock and the change record artifacts sit under the
+    /// runner's own account.
+    #[tokio::test]
+    async fn test_runner_keeps_state_and_artifacts_under_its_account() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let session = runner_session(&harness, &harness.workload_a).await;
+        let s3 = s3(&session);
+        let (a, b) = (&harness.workload_a, &harness.workload_b);
+        let state_bucket = central_bucket(&harness, "tf-state");
+        let state_key = |account: &str| format!("{account}/default/iam-harness/terraform.tfstate");
+
+        for (bucket, key) in [
+            (state_bucket.clone(), state_key as fn(&str) -> String),
+            (
+                central_bucket(&harness, "tf-change-records"),
+                |account: &str| format!("{account}/iam-harness/apply.json"),
+            ),
+        ] {
+            let put = |account: &str| {
+                s3.put_object()
+                    .bucket(&bucket)
+                    .key(key(account))
+                    .body(aws_sdk_s3::primitives::ByteStream::from_static(b"{}"))
+                    .send()
+            };
+            let get = |account: &str| s3.get_object().bucket(&bucket).key(key(account)).send();
+
+            expect_allowed(&format!("write {}", key(a)), put(a).await);
+            expect_allowed(&format!("read {}", key(a)), get(a).await);
+            expect_denied(&format!("write {}", key(b)), put(b).await);
+        }
+
+        // The S3 backend's lock: <bucket>/<state key>.
+        let dynamodb = aws_sdk_dynamodb::Client::new(&session);
+        let locks = central_table(
+            &harness,
+            &format!("TerraformStateDynamoDBLocks-{REGION}-{ENVIRONMENT}"),
+        );
+        let lock = |account: &str| {
+            dynamodb
+                .put_item()
+                .table_name(&locks)
+                .item(
+                    "LockID",
+                    AttributeValue::S(format!("{state_bucket}/{}", state_key(account))),
+                )
+                .send()
+        };
+        expect_allowed("lock A's state", lock(a).await);
+        expect_denied("lock B's state", lock(b).await);
+    }
+
+    /// The runner reads the catalog it runs from (modules, policies,
+    /// providers, config) and can't change it.
+    #[tokio::test]
+    async fn test_runner_reads_the_catalog_but_cannot_change_it() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let session = runner_session(&harness, &harness.workload_a).await;
+
+        let dynamodb = aws_sdk_dynamodb::Client::new(&session);
+        for table in ["Modules", "Policies", "Config"] {
+            let table_arn = central_catalog_table(&harness, table);
+            expect_allowed(
+                &format!("read {table}"),
+                dynamodb
+                    .get_item()
+                    .table_name(&table_arn)
+                    .key("PK", AttributeValue::S("MODULE#stable::iam-harness".into()))
+                    .key("SK", AttributeValue::S("VERSION#0.0.1".into()))
+                    .send()
+                    .await,
+            );
+            expect_denied(
+                &format!("write {table}"),
+                dynamodb
+                    .put_item()
+                    .table_name(&table_arn)
+                    .item("PK", AttributeValue::S("MODULE#stable::iam-harness".into()))
+                    .item("SK", AttributeValue::S("VERSION#0.0.1".into()))
+                    .send()
+                    .await,
+            );
+        }
+
+        let s3 = s3(&session);
+        for prefix in ["tf-modules", "tf-policies", "tf-providers"] {
+            let bucket = central_bucket(&harness, prefix);
+            expect_allowed(
+                &format!("list {bucket}"),
+                s3.list_objects_v2().bucket(&bucket).send().await,
+            );
+            expect_denied(
+                &format!("write to {bucket}"),
+                s3.put_object()
+                    .bucket(&bucket)
+                    .key("iam-harness/artifact.zip")
+                    .body(aws_sdk_s3::primitives::ByteStream::from_static(b"zip"))
+                    .send()
+                    .await,
+            );
+        }
+    }
+
+    /// A role of the runner's name in an account outside the Organization gets
+    /// nothing: every grant to it is conditioned on `aws:PrincipalOrgID`.
+    #[tokio::test]
+    async fn test_a_runner_role_outside_the_organization_is_refused() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let iam = aws_sdk_iam::Client::new(&harness.root_config(OUTSIDE_ACCOUNT));
+        let created = iam
+            .create_role()
+            .role_name(RUNNER_ROLE)
+            .assume_role_policy_document(
+                serde_json::json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "Service": "ecs-tasks.amazonaws.com" },
+                        "Action": "sts:AssumeRole",
+                    }],
+                })
+                .to_string(),
+            )
+            .send()
+            .await;
+        if let Err(e) = created {
+            assert_eq!(
+                e.code(),
+                Some("EntityAlreadyExists"),
+                "Failed to create the outside runner role: {e:?}"
+            );
+        }
+        // As in a workload account: its own policies allow anything.
+        iam.put_role_policy()
+            .role_name(RUNNER_ROLE)
+            .policy_name("everything")
+            .policy_document(
+                serde_json::json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{ "Effect": "Allow", "Action": "*", "Resource": "*" }],
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .expect("Failed to give the outside runner role its policy");
+        let session = runner_session(&harness, OUTSIDE_ACCOUNT).await;
+
+        let dynamodb = aws_sdk_dynamodb::Client::new(&session);
+        expect_denied(
+            "write its own event",
+            dynamodb
+                .put_item()
+                .table_name(central_catalog_table(&harness, "Events"))
+                .item("PK", record_key("EVENT#", OUTSIDE_ACCOUNT))
+                .item("SK", AttributeValue::S("1".into()))
+                .send()
+                .await,
+        );
+        expect_denied(
+            "read the module catalog",
+            dynamodb
+                .query()
+                .table_name(central_catalog_table(&harness, "Modules"))
+                .key_condition_expression("PK = :pk")
+                .expression_attribute_values(
+                    ":pk",
+                    AttributeValue::S("MODULE#stable::s3bucket".into()),
+                )
+                .send()
+                .await,
+        );
+
+        let s3 = s3(&session);
+        expect_denied(
+            "write state under its own account",
+            s3.put_object()
+                .bucket(central_bucket(&harness, "tf-state"))
+                .key(format!(
+                    "{OUTSIDE_ACCOUNT}/default/iam-harness/terraform.tfstate"
+                ))
+                .body(aws_sdk_s3::primitives::ByteStream::from_static(b"{}"))
+                .send()
+                .await,
+        );
+        expect_denied(
+            "list the modules bucket",
+            s3.list_objects_v2()
+                .bucket(central_bucket(&harness, "tf-modules"))
+                .send()
+                .await,
+        );
+
+        let kms = aws_sdk_kms::Client::new(&session);
+        let key = central_key_arn(&harness).await;
+        expect_denied(
+            "make a data key with the central key",
+            kms.generate_data_key()
+                .key_id(&key)
+                .key_spec(aws_sdk_kms::types::DataKeySpec::Aes256)
+                .send()
+                .await,
+        );
+        expect_denied(
+            "describe the central key",
+            kms.describe_key().key_id(&key).send().await,
+        );
+    }
+
+    /// The reconciler in A chains into the central reconciler role only
+    /// tagged with A, and that session reaches only A's deployments.
+    #[tokio::test]
+    async fn test_reconciler_acts_only_for_its_account() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let reconciler = harness
+            .service_role_config(&harness.workload_a, RECONCILER_ROLE)
+            .await;
+        let central_role = harness.role_arn(&harness.central_account_id, CENTRAL_RECONCILER_ROLE);
+        let (a, b) = (&harness.workload_a, &harness.workload_b);
+        let chain = |tags: Vec<(&'static str, String)>| {
+            let (harness, reconciler, central_role) = (&harness, &reconciler, &central_role);
+            async move {
+                let tags: Vec<(&str, &str)> = tags.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                assume(
+                    harness,
+                    reconciler,
+                    central_role,
+                    "infraweave-reconciler",
+                    &tags,
+                )
+                .await
+            }
+        };
+
+        expect_denied(
+            "assume the central reconciler role tagged for B",
+            chain(vec![("WorkloadAccount", b.clone())]).await,
+        );
+        expect_denied(
+            "assume the central reconciler role untagged",
+            chain(vec![]).await,
+        );
+        let session = expect_allowed(
+            "assume the central reconciler role tagged for A",
+            chain(vec![("WorkloadAccount", a.clone())]).await,
+        );
+
+        let dynamodb = aws_sdk_dynamodb::Client::new(&session);
+        let table = deployments_table(&harness);
+        let query = |account: &str| {
+            dynamodb
+                .query()
+                .table_name(&table)
+                .key_condition_expression("PK = :pk")
+                .expression_attribute_values(":pk", record_key("DEPLOYMENT#", account))
+                .send()
+        };
+        expect_allowed("query A's deployments", query(a).await);
+        expect_denied("query B's deployments", query(b).await);
+    }
+
+    /// The tables and the state bucket are encrypted with the central key: the
+    /// runner uses it through the key policy, and can't manage it or hand it
+    /// on.
+    #[tokio::test]
+    async fn test_runner_uses_the_central_key_but_cannot_manage_it() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let session = runner_session(&harness, &harness.workload_a).await;
+        let kms = aws_sdk_kms::Client::new(&session);
+        let key = central_key_arn(&harness).await;
+
+        expect_allowed(
+            "describe the central key",
+            kms.describe_key().key_id(&key).send().await,
+        );
+        let data_key = expect_allowed(
+            "make a data key with the central key",
+            kms.generate_data_key()
+                .key_id(&key)
+                .key_spec(aws_sdk_kms::types::DataKeySpec::Aes256)
+                .send()
+                .await,
+        );
+        let blob = data_key
+            .ciphertext_blob()
+            .expect("The data key has no ciphertext")
+            .clone();
+        let decrypted = expect_allowed(
+            "decrypt the data key",
+            kms.decrypt()
+                .key_id(&key)
+                .ciphertext_blob(blob)
+                .send()
+                .await,
+        );
+        assert_eq!(
+            decrypted.plaintext().map(|p| p.as_ref().to_vec()),
+            data_key.plaintext().map(|p| p.as_ref().to_vec()),
+            "The data key didn't decrypt to itself"
+        );
+
+        // Calls AWS serves across accounts that the key policy doesn't grant the runner.
+        expect_denied(
+            "list the key's grants",
+            kms.list_grants().key_id(&key).send().await,
+        );
+        expect_denied(
+            "grant the key to itself",
+            kms.create_grant()
+                .key_id(&key)
+                .grantee_principal(harness.role_arn(&harness.workload_a, RUNNER_ROLE))
+                .operations(aws_sdk_kms::types::GrantOperation::Decrypt)
+                .send()
+                .await,
         );
     }
 }

@@ -52,6 +52,7 @@ aws-sdk-cognitoidentityprovider = { workspace = true }
 aws-sdk-dynamodb = { workspace = true }
 aws-sdk-ecs = { workspace = true }
 aws-sdk-iam = { workspace = true }
+aws-sdk-kms = { workspace = true }
 aws-sdk-s3 = { workspace = true }
 aws-sdk-ssm = { workspace = true }
 aws-sdk-sts = { workspace = true }
