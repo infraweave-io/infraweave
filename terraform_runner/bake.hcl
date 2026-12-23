@@ -45,6 +45,14 @@ target "opa-stage" {
   platforms = ["linux/arm64", "linux/amd64"]
 }
 
+# Shortens Terraform providers' waits against a local emulator (see terraform_runner/fasttime/).
+target "fasttime-stage" {
+  context = "."
+  dockerfile = "terraform_runner/Dockerfile.fasttime.alpine"
+  target = "fasttime"
+  platforms = ["linux/arm64", "linux/amd64"]
+}
+
 target "runner-common" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.runner.alpine"
@@ -54,6 +62,7 @@ target "runner-common" {
   contexts = {
     tofu = "target:tofu-stage"
     opa = "target:opa-stage"
+    fasttime = "target:fasttime-stage"
   }
 }
 

@@ -1,0 +1,11 @@
+FROM rust:1.99.1-alpine AS fasttime
+
+RUN apk add --no-cache musl-dev
+
+WORKDIR /src
+COPY terraform_runner/fasttime/ ./
+RUN cargo build --release --locked \
+    && install -m 0755 target/release/fasttime /usr/local/bin/fasttime
+
+# Build-only stage: the runner image copies the binary out of it.
+USER nobody
