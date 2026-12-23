@@ -546,7 +546,9 @@ pub async fn execute_logout() -> Result<()> {
         }
         // An unreadable tokens file holds nothing to revoke; remove it.
         Err(_) => {
-            std::fs::remove_file(&path).context("Failed to remove tokens file")?;
+            tokio::fs::remove_file(&path)
+                .await
+                .context("Failed to remove tokens file")?;
             println!("{}", "✓ Logged out.".green());
             return Ok(());
         }

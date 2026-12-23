@@ -254,7 +254,7 @@ async fn start(
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&cache)?;
+        let meta = tokio::fs::metadata(&cache).await?;
         args.extend([
             "--user".to_string(),
             format!("{}:{}", meta.uid(), meta.gid()),

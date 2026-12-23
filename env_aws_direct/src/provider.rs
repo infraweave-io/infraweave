@@ -538,7 +538,7 @@ impl CloudProvider for AwsCloudProvider {
         let data = resp.body.collect().await?.into_bytes();
 
         if let Some(output_path) = output {
-            std::fs::write(output_path, &data)?;
+            tokio::fs::write(output_path, &data).await?;
         } else {
             let state_str = String::from_utf8_lossy(&data);
             println!("{}", state_str);

@@ -56,7 +56,7 @@ pub async fn download_module_oci(
 
     log::info!("Downloading module oci files: {:?}", files);
     if !Path::new(destination).exists() {
-        std::fs::create_dir_all(destination)?;
+        tokio::fs::create_dir_all(destination).await?;
     }
 
     for file in files {

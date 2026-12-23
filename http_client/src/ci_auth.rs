@@ -152,7 +152,8 @@ pub fn github_oidc_request_url(base: &str, audience: &str) -> Result<String> {
 /// Get a CI OIDC token from `source`.
 pub async fn fetch_oidc_token(source: &CiTokenSource, env: &CiEnv) -> Result<String> {
     let token = match source {
-        CiTokenSource::File { path } => std::fs::read_to_string(path)
+        CiTokenSource::File { path } => tokio::fs::read_to_string(path)
+            .await
             .with_context(|| format!("Failed to read OIDC token file {}", path.display()))?
             .trim()
             .to_string(),
