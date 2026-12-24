@@ -14,7 +14,7 @@ use pyo3::Bound;
 use pyo3::{create_exception, exceptions::PyException, prelude::*, types::PyDict};
 use serde_json::Value;
 use std::io::{self, Write};
-use std::{thread, time::Duration};
+use std::time::Duration;
 use tokio::runtime::Runtime;
 
 /// Prints a message and immediately flushes stdout to ensure chronological output.
@@ -892,7 +892,7 @@ async fn run_job(
             deployment_result = deployment_job_result;
             break;
         }
-        thread::sleep(Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_secs(10)).await;
     }
 
     Ok((job_id, final_status, deployment_result))
