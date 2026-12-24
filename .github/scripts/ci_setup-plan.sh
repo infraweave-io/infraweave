@@ -45,7 +45,7 @@ plan=$(jq -nc \
       | $platforms[.key] + {name: .key, suites: .value} | .docker //= "" ] as $legs
   | ($legs | map(select(($targets[.wheel // ""].rust_target // "") | contains("linux"))) | first) as $docs
   | [
-      (if ($profiles | has($profile) | not) then "CI_PROFILES has no profile \"\($profile)\""
+      (if ($profiles | has($profile) | not) then "CI_PROFILES has no profile \"\($profile)\" (known: \($profiles | keys_unsorted | join(", ")))"
        elif $selected == {} then "Profile \"\($profile)\" selects no platforms"
        else empty end),
       ($selected | to_entries[]

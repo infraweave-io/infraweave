@@ -66,7 +66,9 @@ expect "second test platform" "$(legs)" '{"linux-arm64":["e2e"],"linux-amd64":["
 run ci_setup-plan.sh
 expect_error "missing profile" "PROFILE is not set"
 run ci_setup-plan.sh PROFILE=nope
-expect_error "unknown profile" 'no profile "nope"'
+expect_error "unknown profile" 'no profile "nope" (known: pr, build, release)'
+run ci_setup-plan.sh PROFILE=amd64-e2e CI_PROFILES='{"amd64-e2e":{"linux-amd64":["e2e"]}}'
+expect "custom profile" "$(legs)" '{"linux-amd64":["e2e"]}'
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{}}'
 expect_error "empty profile" "selects no platforms"
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='[]'

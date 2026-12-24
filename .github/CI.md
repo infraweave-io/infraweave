@@ -8,13 +8,13 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 
 ### Entry-point workflow: `ci_main.yml` and its triggers
 
-**CI (main)** (`ci_main.yml`) is the main entry point for this repository. It is a reusable workflow with one input, `mode` (`build`, `pre-release` or `release`), and no event triggers of its own. Each trigger is a small workflow that calls it, so each one can be disabled in the Actions UI or filtered on its own:
+**CI (main)** (`ci_main.yml`) is the main entry point for this repository. It is a reusable workflow with the inputs `mode` (`build`, `pre-release` or `release`) and `profile`, and no event triggers of its own. Each trigger is a small workflow that calls it, so each one can be disabled in the Actions UI or filtered on its own:
 
 | File | Workflow | Runs on |
 |------|----------|---------|
 | `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` (`mode: build`) |
 | `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` (`mode: build`) |
-| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
+| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release`, and optionally a [profile](#platforms-and-profiles) for `build` |
 
 On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
 
@@ -86,6 +86,9 @@ By default a pull request runs only the linux-arm64 leg.
 | `pr` | Pull requests |
 | `release` | Runs with mode `release` or `pre-release` |
 | `build` | Everything else: pushes, manual `build` runs |
+| any other | Manual `build` runs that name it |
+
+To run another profile by hand, start **CI (main) manual** in `build` mode and enter its name in `profile`. For example, `pr` runs what a pull request runs. You can add profiles of your own, such as `"amd64-e2e": {"linux-amd64": ["e2e"]}`. The `release` and `pre-release` modes ignore the input, so a release always builds everything.
 
 A profile maps each platform to the test suites to run on it: `unit`, `integration` and `e2e`. An empty list builds the platform without testing it, and a platform that is not listed is not built. For example, to also build linux-amd64 in pull requests:
 

@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: build
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Pull requests and releases always use their own"
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -33,6 +38,7 @@ jobs:
       release_branch: main
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
+      profile: ${{ inputs.profile }}
 
   docs:
     name: Docs

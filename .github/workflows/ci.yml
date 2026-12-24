@@ -18,6 +18,11 @@ on:
         description: "Branch to treat as the release branch (e.g. main, master)"
         required: true
         type: string
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Pull requests and releases always use their own"
+        required: false
+        type: string
+        default: ""
     outputs:
       version:
         description: "Calculated version from calculate-version job"
@@ -51,6 +56,11 @@ on:
         required: false
         type: string
         default: "main"
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Pull requests and releases always use their own"
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -90,7 +100,9 @@ jobs:
       - name: Setup plan
         id: plan
         env:
-          PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || ((inputs.release || inputs.pre_release) && 'release' || 'build') }}
+          # The profile input can't replace pr or release: a release must
+          # build everything.
+          PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || ((inputs.release || inputs.pre_release) && 'release' || (inputs.profile || 'build')) }}
           PLATFORMS: ${{ vars.PLATFORMS }}
           CI_PROFILES: ${{ vars.CI_PROFILES }}
           TARGETS: ${{ vars.TARGETS }}
