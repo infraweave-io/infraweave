@@ -49,6 +49,11 @@ pub const ENVIRONMENT: &str = "dev";
 /// Public DNS name whose every subdomain resolves to 127.0.0.1.
 const FLOCI_HOSTNAME: &str = "localhost.floci.io";
 
+/// How much faster the AWS provider waits while the harness installs. Most of
+/// an install is the provider's fixed waits for AWS to settle, which floci
+/// doesn't need.
+const INSTALL_SPEEDUP: &str = "aws=10";
+
 /// Role the internal-api Lambda runs as, in the central account.
 pub const API_ROLE: &str = "infraweave_api_role-dev";
 /// The internal-api Lambda behind the web API.
@@ -459,6 +464,7 @@ async fn install(work_dir: &Path, runners: Runners) -> AwsHarness {
         ("region", REGION.to_string()),
     ];
 
+    build_fasttime(work_dir).await;
     let org = Stage::new(&roots, work_dir, "org", &endpoint);
     org.apply(&common_vars).await;
     let workload_accounts: BTreeMap<String, String> =
@@ -876,6 +882,28 @@ async fn trust_harness_as(harness: &AwsHarness, account: &str, role_name: &str) 
         .unwrap_or_else(|e| panic!("Failed to let the harness assume {role_name}: {e:?}"));
 }
 
+/// Where [`build_fasttime`] puts the runner's fasttime, built for this host.
+fn fasttime() -> PathBuf {
+    fasttime_target_dir().join("release").join("fasttime")
+}
+
+fn fasttime_target_dir() -> PathBuf {
+    workspace_dir().join("target").join("fasttime")
+}
+
+/// Builds fasttime, which runs the harness's tofu; seconds the first time.
+async fn build_fasttime(work_dir: &Path) {
+    run_logged(
+        tokio::process::Command::new("cargo")
+            .current_dir(workspace_dir().join("terraform_runner").join("fasttime"))
+            .args(["build", "--release", "--locked", "--target-dir"])
+            .arg(fasttime_target_dir()),
+        &work_dir.join("fasttime-build.log"),
+        "build of fasttime",
+    )
+    .await;
+}
+
 /// One Terraform root of the harness, with its state and `.terraform` in the
 /// run's work dir so the repository stays clean.
 struct Stage {
@@ -929,10 +957,9 @@ impl Stage {
 
     /// Runs tofu in this stage, returning stdout; panics with the log on failure.
     async fn run(&self, step: &str, args: &[String]) -> String {
-        let mut command = tokio::process::Command::new(
-            std::env::var("INFRAWEAVE_TF_CMD").unwrap_or_else(|_| "tofu".to_string()),
-        );
+        let mut command = tokio::process::Command::new(fasttime());
         command
+            .arg(std::env::var("INFRAWEAVE_TF_CMD").unwrap_or_else(|_| "tofu".to_string()))
             .arg(format!("-chdir={}", self.root.display()))
             .args(args)
             .arg("-no-color")
@@ -940,6 +967,7 @@ impl Stage {
             .env("TF_IN_AUTOMATION", "1")
             .env("TF_PLUGIN_CACHE_DIR", plugin_cache_dir())
             .env("AWS_ENDPOINT_URL", &self.endpoint)
+            .env("INFRAWEAVE_LOCAL_SPEEDUP", INSTALL_SPEEDUP)
             // Only the provider blocks' floci credentials and the endpoint above.
             .env("AWS_CONFIG_FILE", "/dev/null")
             .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null");
