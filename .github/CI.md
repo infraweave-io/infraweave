@@ -37,8 +37,9 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`, or for the one in its `target` input. |
 | **lint.yml** | Runs fmt, clippy and cargo deny, once per run. |
-| **test.yml** | Builds the nextest archive and runs the unit and integration tests on one platform. |
-| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the binaries from binaries.yml. |
+| **build-tests.yml** | Compiles all tests into one nextest archive for one platform. |
+| **test.yml** | Runs the unit and integration tests from that archive. |
+| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from build-tests.yml and the binaries from binaries.yml. |
 | **docker.yml** | Builds and optionally pushes Docker images, for all platforms or those in its `platforms` input. |
 | **wheels-maturin-action.yml** | Builds Python wheels for `vars.PYTHON_WHEELS`, or for the one in its `target` input. |
 | **sdist.yml** | Builds the Python source distribution, once per run. |
@@ -53,7 +54,8 @@ flowchart LR
   plan[plan] --> arm & amd & mac
   subgraph arm["linux-arm64: build + test"]
     b1[binaries] --> e1[e2e]
-    t1["test: archive → unit, integration"] --> e1
+    t1[build-tests] --> e1
+    t1 --> u1["test: unit, integration"]
     b1 --> d1["docker-check (nothing pushed)"]
     w1[wheel]
   end
@@ -74,6 +76,8 @@ flowchart LR
 ```
 
 By default a pull request runs only the linux-arm64 leg.
+
+`build-tests` uploads the nextest archive together with the `cargo-nextest` binary that made it. The jobs that run tests use both and need no Rust toolchain. `e2e` starts once the binaries and the archive are ready, so it also runs when a unit or integration test fails.
 
 **Profiles** (`.github/vars/default.ci_profiles.json`, or the repository variable **`CI_PROFILES`**) choose what runs when:
 
@@ -116,7 +120,7 @@ A profile maps each platform to the test suites to run on it: `unit`, `integrati
 
 CI pulls from the **public upstream mirror `ghcr.io/infraweave-io/infraweave`** by default, so a fork works without mirroring anything itself. The mirror is **pull only**: built images are always pushed to `ghcr.io/${{ github.repository }}`, and `image_mirror.yml` always copies into `ghcr.io/${{ github.repository }}`.
 
-To use your own mirror instead (e.g. to try a new image before it is in upstream), run **Mirror Docker Images to GHCR** on your fork and set the repository variable **`IMAGE_MIRROR_REPOSITORY`** to your lowercase `owner/repo`. The host is always `ghcr.io`. `test.yml` and `docker.yml` then pull from `ghcr.io/<IMAGE_MIRROR_REPOSITORY>`.
+To use your own mirror instead (e.g. to try a new image before it is in upstream), run **Mirror Docker Images to GHCR** on your fork and set the repository variable **`IMAGE_MIRROR_REPOSITORY`** to your lowercase `owner/repo`. The host is always `ghcr.io`. `test.yml`, `e2e-test.yml` and `docker.yml` then pull from `ghcr.io/<IMAGE_MIRROR_REPOSITORY>`.
 
 #### How it works in integration tests
 
@@ -181,7 +185,7 @@ Run this workflow manually after changing the list or `.tofu-version` (forks: al
 Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured so that **cache, if saved, is only saved (written) on the repository’s default branch**. All branches can **restore** cache; only the default branch **saves** it. This avoids filling the cache with many branch-specific entries and keeps cache keys stable.
 
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
-  - **lint.yml**, **test.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
+  - **lint.yml**, **build-tests.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
   - **docker.yml** – `cache-image` and `cache-binary` are enabled only on the default branch; Docker layer cache is written only there.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
@@ -235,16 +239,16 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 ### Runners
 
-The `test.yml` and `e2e-test.yml` jobs default to the platform's `runner` in `PLATFORMS`, and the `lint.yml` jobs to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, sdist, release, the Docker packaging jobs) are not affected.
+The `build-tests.yml`, `test.yml` and `e2e-test.yml` jobs default to the platform's `runner` in `PLATFORMS`, and the `lint.yml` jobs to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, sdist, release, the Docker packaging jobs) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `lint.yml`, `test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
+- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `lint.yml`, `build-tests.yml`, `test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
 - **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
 
   | Key | Job |
   |-----|-----|
   | `lint` | `lint.yml` lint (fmt, clippy) |
   | `cargo-deny` | `lint.yml` cargo-deny |
-  | `build-tests` | `test.yml` build-tests (nextest archive) |
+  | `build-tests` | `build-tests.yml` build-tests (nextest archive) |
   | `unit-tests` | `test.yml` unit-tests |
   | `integration-test` | `test.yml` integration-test (every provider and shard) |
   | `e2e` | `e2e-test.yml` e2e (the end-to-end tests) |
@@ -255,7 +259,7 @@ The `test.yml` and `e2e-test.yml` jobs default to the platform's `runner` in `PL
 
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<job>:<platform>]`, `RUNNERS[<job>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (the platform's `runner` for `test.yml` and `e2e-test.yml`, `ubuntu-24.04-arm` for `lint.yml`, or the target's `runner` in `TARGETS`).
+Precedence: `RUNNERS[<job>:<platform>]`, `RUNNERS[<job>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (the platform's `runner` for `build-tests.yml`, `test.yml` and `e2e-test.yml`, `ubuntu-24.04-arm` for `lint.yml`, or the target's `runner` in `TARGETS`).
 
 `build-tests` compiles the test binaries that `unit-tests`, `integration-test` and `e2e` run, and `e2e` also uses the platform's binaries. So for one platform, all four must use runners with that platform's architecture. To test on another architecture, select its platform in `CI_PROFILES`; `e2e` fails if only the runner is changed.
 

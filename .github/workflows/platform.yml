@@ -59,8 +59,20 @@ jobs:
       version: ${{ inputs.version }}
       target: ${{ inputs.wheel_target }}
 
-  test:
+  # Every suite runs from this archive.
+  build-tests:
     if: ${{ fromJson(inputs.suites)[0] != null }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-tests.yml
+    with:
+      platform: ${{ inputs.platform }}
+      runner: ${{ inputs.runner }}
+
+  # Unit and integration tests.
+  test:
+    needs: build-tests
+    if: ${{ contains(fromJson(inputs.suites), 'unit') || contains(fromJson(inputs.suites), 'integration') }}
     permissions:
       contents: read
       packages: read
@@ -71,7 +83,7 @@ jobs:
       suites: ${{ inputs.suites }}
 
   e2e:
-    needs: [binaries, test]
+    needs: [binaries, build-tests]
     if: ${{ contains(fromJson(inputs.suites), 'e2e') }}
     permissions:
       contents: read
@@ -82,7 +94,7 @@ jobs:
       runner: ${{ inputs.runner }}
       binaries_target: ${{ inputs.binaries_target }}
 
-  # The Python SDK test goes here: needs [wheel, test], if the suites contain
+  # The Python SDK test goes here: needs [wheel, build-tests], if the suites contain
   # 'python'. Add 'python' to SUITES in ci_setup-plan.sh with it.
 
   docker-check:
@@ -99,4 +111,5 @@ jobs:
       version: ${{ inputs.version }}
       push: false
       platforms: ${{ inputs.docker_platform }}
+      binaries_target: ${{ inputs.binaries_target }}
       runner: ${{ inputs.runner }}
