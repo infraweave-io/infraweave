@@ -9,11 +9,19 @@ INFRAWEAVE_LOCAL_SPEEDUP=aws=10 fasttime tofu apply
 ```
 
 It is built into the runner image by `Dockerfile.fasttime.alpine`. It is its own
-crate, outside the workspace, and only builds for Linux amd64 and arm64.
+crate, outside the workspace, and builds for Linux amd64 and arm64, and for macOS.
+
+On macOS it needs `libfasttime_preload.dylib`, which `cargo build` makes, next to the
+binary. It speeds up providers that `tofu` starts directly: macOS drops the library in
+its own programs, so not through a `tofu` that is a shell script, and in binaries signed
+with the hardened runtime. Those run at normal speed.
 
 ## Tests
 
-The tests trace processes, so they run in a Linux container, as non-root and under
+On macOS, run `cargo build --release --locked`, which makes the library, and then
+`cargo test --release --locked`.
+
+The Linux tests trace processes, so they run in a Linux container, as non-root and under
 Docker's default seccomp profile, the same way the runner does. From the repository root:
 
 ```sh

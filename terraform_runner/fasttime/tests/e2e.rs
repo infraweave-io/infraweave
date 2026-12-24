@@ -6,7 +6,7 @@
 //! FASTTIME_TEST_PROBE set, so the harness's own threads are never traced.
 
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 const PROBE: &str = "FASTTIME_TEST_PROBE";
@@ -33,10 +33,22 @@ fn main() {
     }
 }
 
-/// Waits `WAIT_MS` in a way Go does, then prints the wall time it took and the
-/// time on the process's own monotonic clock.
-fn run_probe(probe: &str) {
-    fn futex_wait() {
+/// The ways Go waits, for `WAIT_MS`, and its monotonic clock.
+#[cfg(target_os = "linux")]
+mod go {
+    use super::WAIT_MS;
+
+    pub fn monotonic_ms() -> u128 {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: writes the time to a timespec of ours.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        ts.tv_sec as u128 * 1000 + ts.tv_nsec as u128 / 1_000_000
+    }
+
+    pub fn thread_wait() {
         let word = 0u32;
         let ts = libc::timespec {
             tv_sec: WAIT_MS as i64 / 1000,
@@ -49,7 +61,7 @@ fn run_probe(probe: &str) {
             -1
         );
     }
-    fn epoll_wait() {
+    pub fn poll_wait() {
         let mut event = libc::epoll_event { events: 0, u64: 0 };
         // SAFETY: waits on an empty epoll set of ours until the timeout.
         let rc = unsafe {
@@ -67,17 +79,75 @@ fn run_probe(probe: &str) {
         };
         assert_eq!(rc, 0);
     }
-    let (wall, mono) = (SystemTime::now(), Instant::now());
+}
+
+#[cfg(target_os = "macos")]
+mod go {
+    use super::WAIT_MS;
+    use libc::{pthread_cond_t, pthread_mutex_t, timespec};
+    use std::ptr::null;
+
+    extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+        fn pthread_cond_timedwait_relative_np(
+            cond: *mut pthread_cond_t,
+            mutex: *mut pthread_mutex_t,
+            timeout: *const timespec,
+        ) -> i32;
+    }
+
+    const WAIT: timespec = timespec {
+        tv_sec: WAIT_MS as i64 / 1000,
+        tv_nsec: 0,
+    };
+
+    pub fn monotonic_ms() -> u128 {
+        let mut timebase = [0; 2];
+        // SAFETY: writes the numerator and denominator to an array of ours.
+        let ticks = unsafe {
+            mach_timebase_info(&mut timebase);
+            mach_absolute_time()
+        };
+        ticks as u128 * timebase[0] as u128 / timebase[1] as u128 / 1_000_000
+    }
+
+    pub fn thread_wait() {
+        let mut mutex = libc::PTHREAD_MUTEX_INITIALIZER;
+        let mut cond = libc::PTHREAD_COND_INITIALIZER;
+        // SAFETY: waits on a condition of ours that nobody signals, until the timeout.
+        let rc = unsafe {
+            libc::pthread_mutex_lock(&mut mutex);
+            pthread_cond_timedwait_relative_np(&mut cond, &mut mutex, &WAIT)
+        };
+        assert_eq!(rc, libc::ETIMEDOUT);
+    }
+
+    pub fn poll_wait() {
+        // SAFETY: waits on an empty queue of ours until the timeout.
+        let rc = unsafe {
+            let mut event: libc::kevent = std::mem::zeroed();
+            let queue = libc::kqueue();
+            libc::kevent(queue, null(), 0, &mut event, 1, &WAIT)
+        };
+        assert_eq!(rc, 0);
+    }
+}
+
+/// Waits `WAIT_MS` in a way Go does, then prints the wall time it took and the
+/// time on the process's own monotonic clock.
+fn run_probe(probe: &str) {
+    let (wall, mono) = (SystemTime::now(), go::monotonic_ms());
     match probe {
-        "futex" => futex_wait(),
-        "epoll" => epoll_wait(),
-        "thread" => std::thread::spawn(futex_wait).join().unwrap(),
+        "thread" => go::thread_wait(),
+        "poll" => go::poll_wait(),
+        "new-thread" => std::thread::spawn(go::thread_wait).join().unwrap(),
         other => panic!("unknown probe {other}"),
     }
     println!(
         "{} {}",
         wall.elapsed().unwrap().as_millis(),
-        mono.elapsed().as_millis()
+        go::monotonic_ms() - mono
     );
 }
 
@@ -92,7 +162,7 @@ fn fasttime(factor: &str) -> Command {
     cmd
 }
 
-/// This binary, copied as a provider binary (/proc/PID/exe sees through links).
+/// This binary, copied as a provider binary (fasttime sees through links).
 fn provider_probe() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("fasttime-e2e-{}", std::process::id()));
     let probe = dir.join("terraform-provider-probe_v1.0.0");
@@ -129,7 +199,7 @@ fn probe(kind: &str, factor: &str, matching: bool) -> (String, u128, u128) {
 /// At 10x, a 2s wait takes about 0.2s and still reads as 2s on the process's
 /// own clock: a thread's too, since threads inherit being sped up.
 fn sped_up() {
-    for kind in ["futex", "epoll", "thread"] {
+    for kind in ["thread", "poll", "new-thread"] {
         let (stderr, wall, mono) = probe(kind, "10", true);
         let msg = format!("{kind}: wall {wall}ms, monotonic {mono}ms, {stderr}");
         assert!(
@@ -146,7 +216,7 @@ fn sped_up() {
 /// Processes that don't match, and every process at factor 0 or 1.
 fn normal_speed() {
     for (factor, matching) in [("10", false), ("1", true), ("0", true)] {
-        let (stderr, wall, mono) = probe("futex", factor, matching);
+        let (stderr, wall, mono) = probe("thread", factor, matching);
         let msg = format!("factor {factor}: wall {wall}ms, monotonic {mono}ms, {stderr}");
         assert!(
             wall >= WAIT_MS - 10 && mono.abs_diff(wall) < 100 && stderr.is_empty(),
@@ -168,8 +238,16 @@ fn exit_codes_and_signals() {
         assert_eq!(out.status.code(), Some(127), "factor {factor}");
     }
     // Traced, a command killed by a signal exits 128 + the signal, as from a
-    // shell; at factor 1 fasttime is the command, so it dies of the signal.
-    assert_eq!(sh("10", "kill -TERM $$").code(), Some(143));
+    // shell; at factor 1, and on macOS, fasttime becomes the command, so it
+    // dies of the signal.
+    let terminated = |status: std::process::ExitStatus| {
+        if cfg!(target_os = "linux") {
+            status.code() == Some(128 + libc::SIGTERM)
+        } else {
+            status.signal() == Some(libc::SIGTERM)
+        }
+    };
+    assert!(terminated(sh("10", "kill -TERM $$")));
     assert_eq!(sh("1", "kill -TERM $$").signal(), Some(libc::SIGTERM));
     // Invalid entries: a factor out of range, or none.
     let invalid = |speedup: &str| {
@@ -188,27 +266,18 @@ fn exit_codes_and_signals() {
     // SAFETY: signals our own child.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let started = Instant::now();
-    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert!(terminated(child.wait().unwrap()));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 /// The Rust runtime ignores SIGPIPE; fasttime must not pass that on.
 fn sigpipe_default() {
     for factor in ["1", "10"] {
-        let Output { stdout, .. } = fasttime(factor)
-            .args(["cat", "/proc/self/status"])
+        let script = "kill -PIPE $$; echo ignored";
+        let out = fasttime(factor)
+            .args(["sh", "-c", script])
             .output()
             .unwrap();
-        let status = String::from_utf8(stdout).unwrap();
-        let ignored = status
-            .lines()
-            .find_map(|l| l.strip_prefix("SigIgn:"))
-            .unwrap();
-        let mask = u64::from_str_radix(ignored.trim(), 16).unwrap();
-        assert_eq!(
-            mask & 1 << (libc::SIGPIPE - 1),
-            0,
-            "factor {factor}: SigIgn {ignored}"
-        );
+        assert!(out.stdout.is_empty(), "factor {factor}: {out:?}");
     }
 }

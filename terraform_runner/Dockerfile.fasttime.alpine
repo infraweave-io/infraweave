@@ -4,7 +4,8 @@ RUN apk add --no-cache musl-dev
 
 WORKDIR /src
 COPY terraform_runner/fasttime/ ./
-RUN cargo build --release --locked \
+# Only the binary: the library is for macOS, and musl targets can't build one.
+RUN cargo build --release --locked --bin fasttime \
     && install -m 0755 target/release/fasttime /usr/local/bin/fasttime
 
 # Build-only stage: the runner image copies the binary out of it.
