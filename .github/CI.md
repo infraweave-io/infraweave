@@ -32,14 +32,83 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → build binaries, tests, end-to-end tests, Docker, wheels → optional release. Accepts `release_branch`, `release`, `pre_release`. |
+| **ci.yml** | Orchestrates: version calculation and plan → one leg per platform, lint, sdist → pushing Docker images. Accepts `release_branch`, `release`, `pre_release`. |
+| **platform.yml** | One platform leg: binaries, wheel, tests, end-to-end tests and a Docker build check. See [Platforms and profiles](#platforms-and-profiles). |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
-| **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
-| **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
+| **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`, or for the one in its `target` input. |
+| **lint.yml** | Runs fmt, clippy and cargo deny, once per run. |
+| **test.yml** | Builds the nextest archive and runs the unit and integration tests on one platform. |
 | **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the binaries from binaries.yml. |
-| **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
-| **wheels-maturin-action.yml** | Builds Python wheels. |
+| **docker.yml** | Builds and optionally pushes Docker images, for all platforms or those in its `platforms` input. |
+| **wheels-maturin-action.yml** | Builds Python wheels for `vars.PYTHON_WHEELS`, or for the one in its `target` input. |
+| **sdist.yml** | Builds the Python source distribution, once per run. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
+
+### Platforms and profiles
+
+`ci.yml` runs one leg (`platform.yml`) per platform (os/arch). A leg builds and tests on its own and never waits for another leg. Only pushing the images, the docs and the release wait for all of them.
+
+```mermaid
+flowchart LR
+  plan[plan] --> arm & amd & mac
+  subgraph arm["linux-arm64: build + test"]
+    b1[binaries] --> e1[e2e]
+    t1["test: archive → unit, integration"] --> e1
+    b1 --> d1["docker-check (nothing pushed)"]
+    w1[wheel]
+  end
+  subgraph amd["linux-amd64: build only"]
+    b2[binaries] --> d2["docker-check (nothing pushed)"]
+    w2[wheel]
+  end
+  subgraph mac["macos-arm64: build only"]
+    b3[binaries]
+    w3[wheel]
+  end
+  arm & amd & mac --> fan{{all legs}}
+  lint[lint] --> fan
+  fan --> docker["docker: multi-arch (only when pushing)"]
+  docker --> done((CI done))
+  sdist[sdist] --> done
+  done --> docs[docs] & release["release (release runs only)"]
+```
+
+By default a pull request runs only the linux-arm64 leg.
+
+**Profiles** (`.github/vars/default.ci_profiles.json`, or the repository variable **`CI_PROFILES`**) choose what runs when:
+
+| Profile | Used for |
+|---------|----------|
+| `pr` | Pull requests |
+| `release` | Runs with mode `release` or `pre-release` |
+| `build` | Everything else: pushes, manual `build` runs |
+
+A profile maps each platform to the test suites to run on it: `unit`, `integration` and `e2e`. An empty list builds the platform without testing it, and a platform that is not listed is not built. For example, to also build linux-amd64 in pull requests:
+
+```json
+"pr": {
+    "linux-arm64": ["unit", "integration", "e2e"],
+    "linux-amd64": []
+}
+```
+
+- A variable replaces the whole file, so `CI_PROFILES` must contain every profile you use.
+- Every profile needs a Linux platform: the docs are built with the binaries and wheel of the first one listed.
+- The `release` profile must cover every target in `BINARIES` and `PYTHON_WHEELS`, so a release never misses an artifact.
+- The test suites have only been run on Linux.
+- Rust caches are saved on the default branch only, so a platform that is missing from `build` always builds cold elsewhere.
+- With `PUSH_PR_IMAGE` set to `true`, pull request images contain only the platforms of the `pr` profile.
+
+**Platforms** (`.github/vars/default.platforms.json`, or the repository variable **`PLATFORMS`**) say what a platform consists of:
+
+| Key | Meaning |
+|-----|---------|
+| `runner` | Runner with this os and architecture, for tests, the Docker check and docs |
+| `binaries` | Target in `TARGETS` for the binaries (must be used in `BINARIES`) |
+| `wheel` | Target in `TARGETS` for the Python wheel (must be in `PYTHON_WHEELS`) |
+| `docker` | Docker platform, e.g. `linux/arm64`. Leave out if there are no images |
+
+`ci_setup-plan.sh` checks both and fails the `plan` job on a mistake. If you override `TARGETS` or `PYTHON_WHEELS`, keep the target names above or set `PLATFORMS` too.
 
 ### Image mirror: `image_mirror.yml`
 
@@ -103,7 +172,7 @@ Run this workflow manually after changing the list or `.tofu-version` (forks: al
 
 - **On a `release` run on `main`:** Builds the site, uploads the artifact, and deploys to **GitHub Pages**.
 - **On pull requests (to `main`):** Builds the site and uploads a **docs-preview** artifact (7-day retention); if the PR is from the same repo, it comments on the PR with instructions to download and view the preview.
-- **Rust cache:** Uses `save-if` on the repository default branch (see [Caching](#caching)).
+- **Inputs:** the CLI binary, Python wheel and runner of the first Linux platform in the profile (see [Platforms and profiles](#platforms-and-profiles)). Nothing is compiled here.
 
 ---
 
@@ -112,7 +181,7 @@ Run this workflow manually after changing the list or `.tofu-version` (forks: al
 Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured so that **cache, if saved, is only saved (written) on the repository’s default branch**. All branches can **restore** cache; only the default branch **saves** it. This avoids filling the cache with many branch-specific entries and keeps cache keys stable.
 
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
-  - **test.yml**, **docs.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
+  - **lint.yml**, **test.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
   - **docker.yml** – `cache-image` and `cache-binary` are enabled only on the default branch; Docker layer cache is written only there.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
@@ -126,6 +195,7 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | Script | Purpose |
 |--------|---------|
 | **calculate-version.sh** | Derives semantic version from last tag and commits (conventional commits); writes `version`, `base_tag`, `commit_count` to `GITHUB_OUTPUT`. |
+| **ci_setup-plan.sh** | Turns a profile into the platform legs, from `PLATFORMS` and `CI_PROFILES`, and validates both. |
 | **binaries_validate-targets.sh** | Ensures all targets referenced in `BINARIES` exist in `TARGETS`. |
 | **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`. |
 | **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries. |
@@ -135,7 +205,7 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
-Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`).
+Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`). `test_ci_setup-plan.sh` checks the plan and the matrix filters without any input; it needs only `jq`.
 
 ---
 
@@ -143,6 +213,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
   - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
+  - **`PLATFORMS`**, **`CI_PROFILES`**: what runs on which os/arch (see [Platforms and profiles](#platforms-and-profiles)).
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
@@ -150,7 +221,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
 - **Default JSON configs** under `.github/vars/`:
   - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
-  - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
+  - `default.platforms.json`, `default.ci_profiles.json`, `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
 Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).
 
@@ -164,33 +235,39 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 ### Runners
 
-The `test.yml` jobs and the `e2e-test.yml` job default to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+The `test.yml` and `e2e-test.yml` jobs default to the platform's `runner` in `PLATFORMS`, and the `lint.yml` jobs to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, sdist, release, the Docker packaging jobs) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
+- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `lint.yml`, `test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
 - **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
 
   | Key | Job |
   |-----|-----|
-  | `lint` | `test.yml` lint (fmt, clippy) |
-  | `build-tests` | `test.yml` build-tests (cargo deny, nextest archive) |
+  | `lint` | `lint.yml` lint (fmt, clippy) |
+  | `cargo-deny` | `lint.yml` cargo-deny |
+  | `build-tests` | `test.yml` build-tests (nextest archive) |
   | `unit-tests` | `test.yml` unit-tests |
   | `integration-test` | `test.yml` integration-test (every provider and shard) |
   | `e2e` | `e2e-test.yml` e2e (the end-to-end tests) |
   | `binaries:<target>` | `binaries.yml` build for one target from `TARGETS`, e.g. `binaries:linux-amd64` |
   | `wheels:<target>` | `wheels-maturin-action.yml` build for one target, e.g. `wheels:linux-amd64` |
 
+  `build-tests`, `unit-tests`, `integration-test` and `e2e` also take a platform, e.g. `e2e:linux-arm64`, which wins over the plain key. Use that form when more than one platform runs tests: a plain key would put them all on the same runner.
+
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml` and `e2e-test.yml`, or the target's `runner` in `TARGETS`).
+Precedence: `RUNNERS[<job>:<platform>]`, `RUNNERS[<job>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (the platform's `runner` for `test.yml` and `e2e-test.yml`, `ubuntu-24.04-arm` for `lint.yml`, or the target's `runner` in `TARGETS`).
 
-`build-tests` compiles the test binaries that `unit-tests` and `integration-test` run, so these three must use runners of the same architecture. To move one of them to another architecture, move all three.
+`build-tests` compiles the test binaries that `unit-tests`, `integration-test` and `e2e` run, and `e2e` also uses the platform's binaries. So for one platform, all four must use runners with that platform's architecture. To test on another architecture, select its platform in `CI_PROFILES`; `e2e` fails if only the runner is changed.
 
-Example: 4-vCPU x64 runners everywhere (the tests included), but keep lint on a standard runner and build linux-arm64 natively:
+Example: test pull requests on linux-amd64 with 4-vCPU x64 runners, but keep lint on a standard runner:
 
 ```
 RUNNER_DEFAULT = ubuntu-latest-4core
-RUNNERS        = {"lint":"ubuntu-latest","binaries:linux-arm64":"ubuntu-24.04-arm-4core"}
+RUNNERS        = {"lint":"ubuntu-latest"}
+CI_PROFILES    = {"pr":{"linux-amd64":["unit","integration","e2e"]}, "build":{...}, "release":{...}}
 ```
+
+`build` and `release` must then test on linux-amd64 as well, since `RUNNER_DEFAULT` applies to every run.
 
 The integration tests are tuned to the vCPU count (see **Integration-test shards** below). If the runners you choose have a different number of vCPU, set `TEST_JOBS` and `TEST_SHARDS` to match.
 
@@ -259,6 +336,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: master   # must match the branch above

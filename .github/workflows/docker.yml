@@ -13,6 +13,16 @@ on:
         type: boolean
         description: Should images be pushed to ghcr.io
         default: false
+      platforms:
+        required: false
+        type: string
+        description: Comma-separated platforms to build, e.g. linux/arm64 (empty builds all in DOCKER_IMAGES)
+        default: ""
+      runner:
+        required: false
+        type: string
+        description: Runner label for the image builds
+        default: ubuntu-latest
   workflow_dispatch:
     inputs:
       version:
@@ -25,6 +35,16 @@ on:
         type: boolean
         description: Should images be pushed to ghcr.io
         default: false
+      platforms:
+        required: false
+        type: string
+        description: Comma-separated platforms to build, e.g. linux/arm64 (empty builds all in DOCKER_IMAGES)
+        default: ""
+      runner:
+        required: false
+        type: string
+        description: Runner label for the image builds
+        default: ubuntu-latest
       binaries_from:
         required: false
         type: string
@@ -59,13 +79,14 @@ jobs:
         id: set-matrix
         env:
           DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
+          DOCKER_PLATFORMS: ${{ inputs.platforms }}
         run: .github/scripts/docker_setup-build-matrix.sh
         shell: bash
 
   build:
     name: Build images for ${{ matrix.name }}
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     permissions:
       packages: write
       contents: read

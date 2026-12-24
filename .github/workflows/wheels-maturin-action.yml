@@ -8,6 +8,11 @@ on:
         required: true
         type: string
         description: Version of the Python package to build (e.g., 0.1.0)
+      target:
+        required: false
+        type: string
+        description: Build only this target from TARGETS (empty builds all)
+        default: ""
   workflow_dispatch:
     inputs:
       version:
@@ -15,6 +20,11 @@ on:
         type: string
         description: Version of the Python package to build (e.g., 0.1.0)
         default: 0.0.0-manual
+      target:
+        required: false
+        type: string
+        description: Build only this target from TARGETS (empty builds all)
+        default: ""
 
 env:
   VERSION: ${{ inputs.version }}
@@ -53,48 +63,9 @@ jobs:
           PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
           RUNNERS: ${{ vars.RUNNERS }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
+          TARGET: ${{ inputs.target }}
         run: .github/scripts/wheels_setup-build-matrix.sh
         shell: bash
-  
-  sdist:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Set version in Cargo.toml
-        shell: bash
-        run: |
-          cargo update --workspace --locked --quiet
-          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-          rm -f Cargo.toml.bak
-          cargo update --workspace --offline
-
-      - name: Update pyproject.toml
-        shell: bash
-        run: |
-          sed -i.bak 's/maturin==[0-9][0-9.]*/maturin==1.11.5/' infraweave_py/pyproject.toml
-          sed -i.bak 's/^version = ".*"/dynamic = ["version"]/' infraweave_py/pyproject.toml
-          rm -f infraweave_py/pyproject.toml.bak
-      
-      - name: Build sdist
-        uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
-        with:
-          command: sdist
-          args: --out dist --manifest-path infraweave_py/Cargo.toml
-      
-      - name: Upload sdist
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-sdist
-          path: dist
 
   build:
     name: Build wheel (${{ matrix.name }})
