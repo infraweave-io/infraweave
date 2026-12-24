@@ -28,7 +28,7 @@ use std::sync::Arc;
 pub async fn run() -> Result<()> {
     eprintln!("=== InfraWeave MCP Server ===");
 
-    let api = build_api_client()?;
+    let api = build_api_client().await?;
 
     let mut tool_ctx = ToolContext::new(api);
     if let Ok(p) = std::env::var("INFRAWEAVE_DEFAULT_PROJECT") {
@@ -74,7 +74,7 @@ pub async fn run() -> Result<()> {
 ///
 /// The token is sent as a bearer to internal-api; project-level authorization
 /// there is the single source of truth, so MCP doesn't validate it.
-fn build_api_client() -> Result<ApiClient> {
+async fn build_api_client() -> Result<ApiClient> {
     if let (Ok(endpoint), Ok(token)) = (
         std::env::var("INFRAWEAVE_API_ENDPOINT"),
         std::env::var("INFRAWEAVE_TOKEN"),
@@ -87,6 +87,7 @@ fn build_api_client() -> Result<ApiClient> {
         Ok(e) => e,
         Err(_) => {
             http_client::tokens::load_tokens()
+                .await
                 .context(
                     "no auth configured: run `infraweave login --api-endpoint <url>`, or set \
                      INFRAWEAVE_API_ENDPOINT + INFRAWEAVE_TOKEN env vars",

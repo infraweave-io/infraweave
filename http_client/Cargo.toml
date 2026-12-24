@@ -13,7 +13,7 @@ log = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "rt"] }
 uuid = { workspace = true }
 
 env_aws_direct = { path = "../env_aws_direct" }
