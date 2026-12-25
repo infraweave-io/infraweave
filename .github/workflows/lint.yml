@@ -50,6 +50,8 @@ jobs:
 
   cargo-deny:
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    env:
+      DENY_VERSION: 0.20.2
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,11 +63,13 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "cargo-deny"
+          # With the version: a cache that matches exactly is not saved again, so
+          # a new version would be compiled on every run.
+          shared-key: "cargo-deny-${{ env.DENY_VERSION }}"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny@0.20.2 --locked
+        run: cargo install "cargo-deny@$DENY_VERSION" --locked
 
       - name: Run cargo deny check advisories
         run: cargo deny check advisories --show-stats --hide-inclusion-graph

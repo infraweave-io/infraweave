@@ -218,11 +218,21 @@ Run this workflow manually after changing the list or `.tofu-version` (forks: al
 
 ## Caching
 
-Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured so that **cache, if saved, is only saved (written) on the repository’s default branch**. All branches can **restore** cache; only the default branch **saves** it. This avoids filling the cache with many branch-specific entries and keeps cache keys stable.
+The Rust cache is configured so that **cache, if saved, is only saved (written) on the repository’s default branch**. All branches can **restore** cache; only the default branch **saves** it. This avoids filling the cache with many branch-specific entries and keeps cache keys stable.
 
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
   - **lint.yml**, **build-tests.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
-  - **docker.yml** – `cache-binary` (the buildx binary) is enabled only on the default branch.
+  - **docker.yml** – `cache-binary` (the buildx binary) is enabled only on the default branch. Docker layers are not cached.
+
+| Cache (`shared-key`) | Written and read by |
+|----------------------|---------------------|
+| `lint` | `lint.yml` lint |
+| `cargo-deny-<version>` | `lint.yml` cargo-deny, mostly for the compiled tool |
+| `test` | `build-tests.yml`, for every platform that runs tests |
+| `deps-<rust target>` | `binaries.yml` |
+| `wheels-<rust target>` | `wheels-maturin-action.yml` |
+
+The runner's os and architecture, the Rust version and the dependencies are also part of the key, so platforms can share a `shared-key`. The jobs that run the tests use the nextest archive and need no Rust cache.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
 
