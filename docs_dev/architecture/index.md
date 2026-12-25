@@ -31,6 +31,7 @@ flowchart LR
 | [Communication](communication.md) | A component calls another, or a cloud service |
 | [Deployment flow](deployment-flow.md) | You change what happens from claim to result |
 | [Authentication and authorization](auth.md) | You change who may do what, or how they prove it |
+| [Clouds](clouds/index.md) | You change what runs on AWS or Azure, or which services it uses |
 
 ## Components
 
