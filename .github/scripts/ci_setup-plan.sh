@@ -6,7 +6,7 @@ set -euo pipefail
 # See "Platforms and profiles" in .github/CI.md.
 #
 # Outputs:
-#   platforms         JSON array, one {name, runner, binaries, wheel, docker, suites} per leg
+#   platforms         JSON object, platform name to {name, runner, binaries, wheel, docker, suites}
 #   docker_platforms  comma-separated Docker platforms of the selected legs
 #   docs_binaries, docs_wheel, docs_runner
 #                     what docs.yml uses, from the first Linux platform
@@ -34,8 +34,11 @@ done
 # suite that nothing runs can't look like it passed.
 SUITES='["unit","integration","e2e"]'
 
+# Platforms that ci.yml has a job for. Any other would be left out silently.
+LEGS='["linux-arm64","linux-amd64","macos-arm64"]'
+
 plan=$(jq -nc \
-  --arg profile "$PROFILE" --argjson suites "$SUITES" \
+  --arg profile "$PROFILE" --argjson suites "$SUITES" --argjson jobs "$LEGS" \
   --argjson platforms "$PLATFORMS" --argjson profiles "$CI_PROFILES" \
   --argjson targets "$TARGETS" --argjson binaries "$BINARIES" \
   --argjson wheels "$PYTHON_WHEELS" '
@@ -51,6 +54,7 @@ plan=$(jq -nc \
       ($selected | to_entries[]
         | .key as $p
         | (if $platforms[$p] then empty else "Profile \"\($profile)\": platform \"\($p)\" is not in PLATFORMS" end),
+          (if ($jobs | index([$p])) then empty else "Profile \"\($profile)\": platform \"\($p)\" has no job in ci.yml (known: \($jobs | join(", ")))" end),
           (if (.value | type) != "array" then "Profile \"\($profile)\": suites of \"\($p)\" must be an array"
            else (.value[] | . as $s | select($suites | index([$s]) | not)
              | "Profile \"\($profile)\": unknown suite \"\($s)\" for \"\($p)\" (known: \($suites | join(", ")))") end)),
@@ -68,7 +72,7 @@ plan=$(jq -nc \
          ($wheels - [$legs[].wheel] | .[] | "Profile \"release\" leaves out wheel target \"\(.)\"")
        else empty end)
     ] as $errors
-  | {errors: $errors, platforms: $legs, docs: $docs,
+  | {errors: $errors, platforms: ($legs | map({(.name): .}) | add // {}), docs: $docs,
      docker_platforms: ($legs | map(.docker | select(. != "")) | join(","))}
 ')
 

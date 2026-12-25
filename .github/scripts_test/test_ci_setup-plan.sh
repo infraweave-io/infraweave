@@ -42,7 +42,7 @@ expect_error() {
   fi
 }
 
-legs() { out platforms | jq -c 'map({(.name): .suites}) | add'; }
+legs() { out platforms | jq -c 'map_values(.suites)'; }
 ARM='"linux-arm64":["unit","integration","e2e"]'
 ALL="{$ARM,\"linux-amd64\":[],\"macos-arm64\":[]}"
 
@@ -56,7 +56,7 @@ for profile in build release; do
   expect "$profile: all platforms" "$(legs)" "$ALL"
   expect "$profile: docker platforms" "$(out docker_platforms)" "linux/arm64,linux/amd64"
 done
-expect "macOS leg has an empty docker platform" "$(out platforms | jq -c '.[2].docker')" '""'
+expect "macOS leg has an empty docker platform" "$(out platforms | jq -c '."macos-arm64".docker')" '""'
 
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":["e2e"],"linux-amd64":[]}}'
 expect "build-only leg" "$(legs)" '{"linux-arm64":["e2e"],"linux-amd64":[]}'
@@ -75,6 +75,17 @@ run ci_setup-plan.sh PROFILE=pr CI_PROFILES='[]'
 expect_error "CI_PROFILES not an object" "CI_PROFILES must be a JSON object"
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":[],"bsd":[]}}'
 expect_error "unknown platform" '"bsd" is not in PLATFORMS'
+run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":[],"bsd":[]}}' \
+  PLATFORMS="$(jq -c '.bsd = ."linux-arm64"' .github/vars/default.platforms.json)"
+expect_error "platform without a job" '"bsd" has no job in ci.yml'
+status=0
+ci=.github/workflows/ci.yml
+fan_in=$(grep -A1 '^  docker-publish:' "$ci" | tail -1)
+for leg in $(sed -n "s/^LEGS='\(.*\)'$/\1/p" .github/scripts/ci_setup-plan.sh | jq -r '.[]'); do
+  expect "$leg: job in ci.yml passes its own entry" \
+    "$(sed -n "/^  $leg:/,/^$/p" "$ci" | grep -cF "fromJson(needs.plan.outputs.platforms)['$leg']")" 2
+  expect "$leg: docker-publish waits for it" "$(grep -cw -- "$leg" <<< "$fan_in")" 1
+done
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":["python"]}}'
 expect_error "suite without a job" 'unknown suite "python"'
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":"e2e"}}'

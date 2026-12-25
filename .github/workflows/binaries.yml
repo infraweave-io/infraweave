@@ -9,10 +9,9 @@ on:
         type: string
         description: Version of the CLI to build (e.g., 0.1.0)
       target:
-        required: false
+        required: true
         type: string
-        description: Build only this target from TARGETS (empty builds all)
-        default: ""
+        description: Target from TARGETS to build
   workflow_dispatch:
     inputs:
       version:
@@ -21,10 +20,9 @@ on:
         description: Version of the CLI to build (e.g., 0.1.0)
         default: 0.0.0-manual
       target:
-        required: false
+        required: true
         type: string
-        description: Build only this target from TARGETS (empty builds all)
-        default: ""
+        description: Target from TARGETS to build
 env:
   VERSION: ${{ inputs.version }}
   CARGO_TERM_VERBOSE: true
@@ -39,7 +37,8 @@ jobs:
   setup:
     runs-on: ubuntu-slim
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      # One target, so the matrix has one entry.
+      target: ${{ toJson(fromJson(steps.set-matrix.outputs.matrix).include[0]) }}
     permissions:
       contents: read
     steps:
@@ -55,7 +54,7 @@ jobs:
         run: .github/scripts/binaries_validate-targets.sh
         shell: bash
       
-      - name: Setup build matrix
+      - name: Look up target
         id: set-matrix
         env:
           TARGETS: ${{ vars.TARGETS }}
@@ -68,12 +67,9 @@ jobs:
 
       
   build:
-    name: Build (${{ matrix.name }})
+    name: Build (${{ inputs.target }})
     needs: setup
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJson(needs.setup.outputs.target).runner }}
     permissions:
       contents: read
     steps:
@@ -83,7 +79,7 @@ jobs:
       - name: Install Rust toolchain (from rust-toolchain.toml)
         uses: ./.github/actions/setup-rust
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ fromJson(needs.setup.outputs.target).rust_target }}
 
       - name: Set version in Cargo.toml
         shell: bash
@@ -96,29 +92,29 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "deps-${{ matrix.rust_target }}"
+          shared-key: "deps-${{ fromJson(needs.setup.outputs.target).rust_target }}"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           cache-bin: ${{ runner.os != 'macOS' }}
 
       - name: Install cross
-        if: ${{ matrix.cross == true }}
+        if: ${{ fromJson(needs.setup.outputs.target).cross == true }}
         run: cargo install cross --git https://github.com/cross-rs/cross --rev 49cd054de9b832dfc11a4895c72b0aef533b5c6a
 
       - name: Build with cross
-        if: ${{ matrix.cross == true }}
-        run: cross build --release --locked --target ${{ matrix.rust_target }} --bin ${{ join(matrix.bins, ' --bin ') }}
+        if: ${{ fromJson(needs.setup.outputs.target).cross == true }}
+        run: cross build --release --locked --target ${{ fromJson(needs.setup.outputs.target).rust_target }} --bin ${{ join(fromJson(needs.setup.outputs.target).bins, ' --bin ') }}
 
       - name: Build with cargo
-        if: ${{ matrix.cross == false }}
-        run: cargo build --release --locked --target ${{ matrix.rust_target }} --bin ${{ join(matrix.bins, ' --bin ') }}
+        if: ${{ fromJson(needs.setup.outputs.target).cross == false }}
+        run: cargo build --release --locked --target ${{ fromJson(needs.setup.outputs.target).rust_target }} --bin ${{ join(fromJson(needs.setup.outputs.target).bins, ' --bin ') }}
 
       - name: Prepare artifact (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir -p release
-          for bin in ${{ join(matrix.bins, ' ') }}; do
-            cp "target/${{ matrix.rust_target }}/release/$bin.exe" "release/$bin-${{ matrix.name }}.exe"
+          for bin in ${{ join(fromJson(needs.setup.outputs.target).bins, ' ') }}; do
+            cp "target/${{ fromJson(needs.setup.outputs.target).rust_target }}/release/$bin.exe" "release/$bin-${{ fromJson(needs.setup.outputs.target).name }}.exe"
           done
           
       - name: Prepare artifact (Unix)
@@ -126,13 +122,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          for bin in ${{ join(matrix.bins, ' ') }}; do
-            cp "target/${{ matrix.rust_target }}/release/$bin" "release/$bin-${{ matrix.name }}"
+          for bin in ${{ join(fromJson(needs.setup.outputs.target).bins, ' ') }}; do
+            cp "target/${{ fromJson(needs.setup.outputs.target).rust_target }}/release/$bin" "release/$bin-${{ fromJson(needs.setup.outputs.target).name }}"
           done
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binaries-${{ matrix.name }}
+          name: binaries-${{ fromJson(needs.setup.outputs.target).name }}
           path: release/*
           retention-days: 14

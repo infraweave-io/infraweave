@@ -128,15 +128,13 @@ jobs:
     with:
       version: ${{ needs.calculate-version.outputs.version }}
 
-  # One leg per platform. The legs don't wait for each other; what a leg needs
-  # from its own builds is wired up in platform.yml.
-  platform:
-    name: ${{ matrix.platform.name }}
+  # One leg per platform, skipped if the profile doesn't select it. Fixed jobs
+  # instead of a matrix: GitHub draws everything inside a matrix as one block.
+  # The legs don't wait for each other. A new platform also goes in LEGS in
+  # ci_setup-plan.sh and in the needs of docker-publish.
+  linux-arm64:
     needs: [calculate-version, plan]
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJson(needs.plan.outputs.platforms) }}
+    if: ${{ fromJson(needs.plan.outputs.platforms)['linux-arm64'] != null }}
     permissions:
       contents: read
       packages: write
@@ -144,19 +142,41 @@ jobs:
     uses: ./.github/workflows/platform.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
-      platform: ${{ matrix.platform.name }}
-      runner: ${{ matrix.platform.runner }}
-      binaries_target: ${{ matrix.platform.binaries }}
-      wheel_target: ${{ matrix.platform.wheel }}
-      docker_platform: ${{ matrix.platform.docker }}
       push_images: ${{ needs.plan.outputs.push_images == 'true' }}
-      suites: ${{ toJson(matrix.platform.suites) }}
+      platform: ${{ toJson(fromJson(needs.plan.outputs.platforms)['linux-arm64']) }}
 
-  # Fan-in: tags the images the legs already built and uploaded. Every leg and
-  # lint must be green, except on pull requests: there they only need to be
-  # finished, so a change can be tried out while its tests fail.
+  linux-amd64:
+    needs: [calculate-version, plan]
+    if: ${{ fromJson(needs.plan.outputs.platforms)['linux-amd64'] != null }}
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: ./.github/workflows/platform.yml
+    with:
+      version: ${{ needs.calculate-version.outputs.version }}
+      push_images: ${{ needs.plan.outputs.push_images == 'true' }}
+      platform: ${{ toJson(fromJson(needs.plan.outputs.platforms)['linux-amd64']) }}
+
+  macos-arm64:
+    needs: [calculate-version, plan]
+    if: ${{ fromJson(needs.plan.outputs.platforms)['macos-arm64'] != null }}
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: ./.github/workflows/platform.yml
+    with:
+      version: ${{ needs.calculate-version.outputs.version }}
+      push_images: ${{ needs.plan.outputs.push_images == 'true' }}
+      platform: ${{ toJson(fromJson(needs.plan.outputs.platforms)['macos-arm64']) }}
+
+  # Fan-in: tags the images the legs already built and uploaded. No leg may have
+  # failed (skipped is fine) and lint must be green, except on pull requests:
+  # there they only need to be finished, so a change can be tried out while its
+  # tests fail.
   docker-publish:
-    needs: [calculate-version, plan, lint, platform]
+    needs: [calculate-version, plan, lint, linux-arm64, linux-amd64, macos-arm64]
     if: >-
       ${{
         !cancelled()
@@ -164,7 +184,7 @@ jobs:
         && needs.plan.result == 'success'
         && needs.calculate-version.result == 'success'
         && (github.event_name == 'pull_request'
-          || (needs.lint.result == 'success' && needs.platform.result == 'success'))
+          || !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')))
       }}
     permissions:
       contents: read

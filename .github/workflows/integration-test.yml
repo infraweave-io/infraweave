@@ -1,0 +1,122 @@
+name: Integration Test (Reusable)
+
+# The integration tests for one provider, split into shards. Called from
+# test.yml, once per provider.
+on:
+  workflow_call:
+    secrets: {}
+    inputs:
+      platform:
+        required: true
+        type: string
+        description: Platform name from PLATFORMS, used in artifact names and RUNNERS keys
+      runner:
+        required: true
+        type: string
+        description: Runner label, unless RUNNERS or RUNNER_DEFAULT override it
+      provider:
+        required: true
+        type: string
+        description: Provider name, used in the artifact name
+      provider_env:
+        required: true
+        type: string
+        description: JSON object with the environment that selects the provider for the tests
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  # GHCR mirror the tests pull images from (pull only, never pushed to from here).
+  # Defaults to the public upstream mirror; set the repository variable
+  # IMAGE_MIRROR_REPOSITORY (lowercase owner/repo) to use your own.
+  DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
+  # syft image for --generate-sbom (utils/src/terraform.rs), from the same mirror
+  INFRAWEAVE_SYFT_IMAGE: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}/syft:v1.44.0
+  # The end-to-end tests: the integration-tests crate's e2e binary. They run in
+  # e2e-test.yml, the integration-test shards leave them out. Keep in step with
+  # E2E_FILTER there.
+  E2E_FILTER: "package(integration-tests) & binary(e2e)"
+
+# runs-on: see test.yml.
+jobs:
+  integration-test:
+    name: ${{ matrix.shard.name }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')[format('integration-test:{0}', inputs.platform)] || fromJson(vars.RUNNERS || '{}')['integration-test'] || vars.RUNNER_DEFAULT || inputs.runner }}
+    env:
+      FILTER: ${{ matrix.shard.filter }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split by test module so the heavy tests divide evenly and each shared
+        # fixture (one per module) is seeded on one runner only.
+        # The repository variable TEST_SHARDS (JSON array of {name, filter})
+        # replaces this default split, e.g. more shards on smaller runners.
+        # Its filters together must select every integration test exactly
+        # once; see .github/CI.md.
+        shard: >-
+          ${{ fromJson(vars.TEST_SHARDS || '[
+            {"name":"operator-runner","filter":"package(integration-tests) & (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"},
+            {"name":"stack-module","filter":"package(integration-tests) - (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"}
+          ]') }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read OpenTofu version
+        # Single source of truth: .tofu-version. Also sets the OpenTofu image
+        # for run_terraform_provider_lock, from the same mirror.
+        run: |
+          TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)
+          echo "TOFU_VERSION=${TOFU_VERSION}" >> "$GITHUB_ENV"
+          echo "INFRAWEAVE_TF_IMAGE=${DOCKER_IMAGE_MIRROR,,}/opentofu:${TOFU_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+
+      - name: Docker Login
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The archive and the cargo-nextest that made it. Artifacts lose the
+      # executable bit.
+      - name: Download tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive-${{ inputs.platform }}
+
+      - name: Make nextest executable
+        run: chmod +x cargo-nextest
+
+      - name: Run nextest
+        # The end-to-end tests run in e2e-test.yml. One test job per vCPU; more
+        # only slows every test down.
+        run: |
+          export INFRAWEAVE_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/download-cache"
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
+          mkdir -p "$INFRAWEAVE_DOWNLOAD_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
+            -E "($FILTER) - ($E2E_FILTER)" -j "${{ vars.TEST_JOBS || 4 }}"
+        env: ${{ fromJson(inputs.provider_env) }}
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-${{ inputs.platform }}-${{ inputs.provider }}-${{ matrix.shard.name }}
+          # Written under the workspace's target dir, not the extracted archive.
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+
+      - name: Disk usage
+        # No disk cleanup in this job; shows the headroom left after the tests.
+        if: ${{ !cancelled() }}
+        run: |
+          df -h /
+          docker system df

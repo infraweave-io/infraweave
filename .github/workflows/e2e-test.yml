@@ -30,7 +30,7 @@ env:
   # The same mirror as test.yml.
   DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
   BINARIES_TARGET: ${{ inputs.binaries_target }}
-  # The integration-tests crate's e2e binary; test.yml's shards leave it out.
+  # The integration-tests crate's e2e binary; integration-test.yml's shards leave it out.
   E2E_FILTER: "package(integration-tests) & binary(e2e)"
 
 jobs:
