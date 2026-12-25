@@ -32,22 +32,23 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation and plan → one leg per platform, lint, sdist → pushing Docker images. Accepts `release_branch`, `release`, `pre_release`. |
-| **platform.yml** | One platform leg: binaries, wheel, tests, end-to-end tests and a Docker build check. See [Platforms and profiles](#platforms-and-profiles). |
+| **ci.yml** | Orchestrates: version calculation and plan → one leg per platform, lint, sdist → tagging Docker images. Accepts `release_branch`, `release`, `pre_release`. |
+| **platform.yml** | One platform leg: binaries, wheel, tests, end-to-end tests and Docker images. See [Platforms and profiles](#platforms-and-profiles). |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`, or for the one in its `target` input. |
 | **lint.yml** | Runs fmt, clippy and cargo deny, once per run. |
 | **build-tests.yml** | Compiles all tests into one nextest archive for one platform. |
 | **test.yml** | Runs the unit and integration tests from that archive. |
 | **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from build-tests.yml and the binaries from binaries.yml. |
-| **docker.yml** | Builds and optionally pushes Docker images, for all platforms or those in its `platforms` input. |
+| **docker.yml** | Builds every Docker image for one platform and optionally uploads them, untagged. |
+| **docker-publish.yml** | Combines the uploaded images into one index per image, tags and attests them. Builds nothing. |
 | **wheels-maturin-action.yml** | Builds Python wheels for `vars.PYTHON_WHEELS`, or for the one in its `target` input. |
 | **sdist.yml** | Builds the Python source distribution, once per run. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
 
 ### Platforms and profiles
 
-`ci.yml` runs one leg (`platform.yml`) per platform (os/arch). A leg builds and tests on its own and never waits for another leg. Only pushing the images, the docs and the release wait for all of them.
+`ci.yml` runs one leg (`platform.yml`) per platform (os/arch). A leg builds and tests on its own and never waits for another leg. Only tagging the images, the docs and the release wait for all of them.
 
 ```mermaid
 flowchart LR
@@ -56,11 +57,11 @@ flowchart LR
     b1[binaries] --> e1[e2e]
     t1[build-tests] --> e1
     t1 --> u1["test: unit, integration"]
-    b1 --> d1["docker-check (nothing pushed)"]
+    b1 --> d1["docker (uploads untagged)"]
     w1[wheel]
   end
   subgraph amd["linux-amd64: build only"]
-    b2[binaries] --> d2["docker-check (nothing pushed)"]
+    b2[binaries] --> d2["docker (uploads untagged)"]
     w2[wheel]
   end
   subgraph mac["macos-arm64: build only"]
@@ -69,8 +70,8 @@ flowchart LR
   end
   arm & amd & mac --> fan{{all legs}}
   lint[lint] --> fan
-  fan --> docker["docker: multi-arch (only when pushing)"]
-  docker --> done((CI done))
+  fan --> publish["docker-publish: index + tags (only when pushing)"]
+  publish --> done((CI done))
   sdist[sdist] --> done
   done --> docs[docs] & release["release (release runs only)"]
 ```
@@ -104,18 +105,41 @@ A profile maps each platform to the test suites to run on it: `unit`, `integrati
 - The `release` profile must cover every target in `BINARIES` and `PYTHON_WHEELS`, so a release never misses an artifact.
 - The test suites have only been run on Linux.
 - Rust caches are saved on the default branch only, so a platform that is missing from `build` always builds cold elsewhere.
-- With `PUSH_PR_IMAGE` set to `true`, pull request images contain only the platforms of the `pr` profile.
 
 **Platforms** (`.github/vars/default.platforms.json`, or the repository variable **`PLATFORMS`**) say what a platform consists of:
 
 | Key | Meaning |
 |-----|---------|
-| `runner` | Runner with this os and architecture, for tests, the Docker check and docs |
+| `runner` | Runner with this os and architecture, for tests, Docker images and docs |
 | `binaries` | Target in `TARGETS` for the binaries (must be used in `BINARIES`) |
 | `wheel` | Target in `TARGETS` for the Python wheel (must be in `PYTHON_WHEELS`) |
 | `docker` | Docker platform, e.g. `linux/arm64`. Leave out if there are no images |
 
 `ci_setup-plan.sh` checks both and fails the `plan` job on a mistake. If you override `TARGETS` or `PYTHON_WHEELS`, keep the target names above or set `PLATFORMS` too.
+
+### Docker images
+
+Each platform leg builds its images natively (`docker.yml`), one platform per runner. When images are pushed, the leg uploads them **by digest, without a tag**. Once every leg and lint are green (on pull requests: finished), `docker-publish.yml` tags them:
+
+| Tag | Content |
+|-----|---------|
+| `<image>:<version>` | Index of all platforms, with their SBOM and provenance |
+| `<image>:<version>-arm64`, `-amd64` | The plain image of that platform, as found in the index. Lambda can't run an index, so it needs these |
+
+A `+` in the version becomes `-` in the tag. On the release branch, a failed run never leaves a usable version behind, only untagged uploads.
+
+| Run | Images are pushed | Example tag |
+|-----|-------------------|-------------|
+| Release, pre-release (on the release branch) | Always | `1.2.3`, `1.2.3-rc7` |
+| Push to the release branch | If the repository variable **`PUSH_MAIN_IMAGE`** is `true` | `1.2.3-dev7-abc1234` |
+| Pull request from the same repository | If the repository variable **`PUSH_PR_IMAGE`** is `true` | `1.2.3-dev7-pr42.abc1234` |
+| Pull request from a fork, manual `build` run | Never | – |
+
+- Runs that push nothing still build every image, as a check.
+- **Pull request images are tagged even if tests or lint fail**, so you can try out a change that isn't finished. The run still fails. Each image is tagged on its own, if it was built for all platforms of the profile.
+- Pull request images contain only the platforms of the `pr` profile (by default `linux-arm64`), and are not attested. All others are. Add `"linux-amd64": []` to `pr` if you need to run them on amd64.
+- A pull request from a fork never pushes, because its token is read-only. To get images, open the pull request inside your fork, with `PUSH_PR_IMAGE` set there.
+- Nothing removes old images. If you clean up GHCR yourself, don't delete all untagged versions: the SBOM and provenance inside every index are untagged.
 
 ### Image mirror: `image_mirror.yml`
 
@@ -189,7 +213,7 @@ Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured
 
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
   - **lint.yml**, **build-tests.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
-  - **docker.yml** – `cache-image` and `cache-binary` are enabled only on the default branch; Docker layer cache is written only there.
+  - **docker.yml** – `cache-binary` (the buildx binary) is enabled only on the default branch.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
 
@@ -207,12 +231,14 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`. |
 | **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries. |
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
+| **docker_resolve-target.sh** | Finds the bake target and repository name of one image. |
+| **docker_publish-index.sh** | Creates and checks one image's index and per-platform tags from the uploaded digests. |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
-Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`). `test_ci_setup-plan.sh` checks the plan and the matrix filters without any input; it needs only `jq`.
+Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`). `test_ci_setup-plan.sh` checks the plan and the matrix filters without any input; it needs only `jq`. `test_docker_resolve-target.sh` and `test_docker_publish-index.sh` run the same way and need Docker; the second one starts a temporary local registry.
 
 ---
 
@@ -224,6 +250,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
+  - **`PUSH_MAIN_IMAGE`**, **`PUSH_PR_IMAGE`**: push images from the release branch and from pull requests (see [Docker images](#docker-images)).
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
   - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
 - **Default JSON configs** under `.github/vars/`:

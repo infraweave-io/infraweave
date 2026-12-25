@@ -5,6 +5,7 @@ set -euo pipefail
 # This script creates a build matrix JSON from DOCKER_IMAGES variable
 # DOCKER_PLATFORMS (optional, comma-separated) limits the platforms; images left
 # with none are dropped.
+# Adds a label to each image, for job and artifact names: its name, else its bin.
 
 # If DOCKER_IMAGES is empty or unset, use default.docker.json
 if [[ -z "${DOCKER_IMAGES:-}" ]]; then
@@ -13,6 +14,8 @@ fi
 
 # Validate it's valid JSON and output
 echo "$DOCKER_IMAGES" | jq '.' > /dev/null
+
+DOCKER_IMAGES=$(jq -c 'map(.label = (.name // .bin))' <<< "$DOCKER_IMAGES")
 
 if [[ -n "${DOCKER_PLATFORMS:-}" ]]; then
   DOCKER_IMAGES=$(jq -c --arg only "$DOCKER_PLATFORMS" '

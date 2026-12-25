@@ -106,6 +106,7 @@ platforms() { out matrix | jq -c '[.[].platforms[]] | unique'; }
 run docker_setup-build-matrix.sh
 expect "docker: all" "$(platforms)" '["linux/amd64","linux/arm64"]'
 images=$(out matrix | jq length)
+expect "docker: every image has its own label" "$(out matrix | jq '[.[].label | select(. != null and . != "")] | unique | length')" "$images"
 run docker_setup-build-matrix.sh DOCKER_PLATFORMS=linux/arm64
 expect "docker: one platform" "$(platforms)" '["linux/arm64"]'
 expect "docker: one platform keeps every image" "$(out matrix | jq length)" "$images"

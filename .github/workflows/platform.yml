@@ -31,10 +31,10 @@ on:
         required: true
         type: string
         description: Docker platform (e.g. linux/arm64), empty if this platform has no images
-      docker_check:
+      push_images:
         required: true
         type: boolean
-        description: Build this platform's images without pushing them
+        description: Upload this platform's images by digest, for docker-publish.yml to tag. They are always built
       suites:
         required: true
         type: string
@@ -97,19 +97,17 @@ jobs:
   # The Python SDK test goes here: needs [wheel, build-tests], if the suites contain
   # 'python'. Add 'python' to SUITES in ci_setup-plan.sh with it.
 
-  docker-check:
+  docker:
     needs: binaries
-    if: ${{ inputs.docker_check && inputs.docker_platform != '' }}
+    if: ${{ inputs.docker_platform != '' }}
     permissions:
       contents: read
       packages: write
       actions: read
-      id-token: write
-      attestations: write
     uses: ./.github/workflows/docker.yml
     with:
       version: ${{ inputs.version }}
-      push: false
-      platforms: ${{ inputs.docker_platform }}
-      binaries_target: ${{ inputs.binaries_target }}
+      push: ${{ inputs.push_images }}
+      platform: ${{ inputs.docker_platform }}
       runner: ${{ inputs.runner }}
+      binaries_target: ${{ inputs.binaries_target }}

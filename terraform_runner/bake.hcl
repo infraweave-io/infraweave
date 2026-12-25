@@ -32,7 +32,7 @@ target "tofu-stage" {
     TOFU_VERSION = TOFU_VERSION
     ALPINE_IMAGE = mirrored("alpine:3.20")
   }
-  platforms = ["linux/arm64", "linux/amd64"]
+  platforms = split(",", PLATFORMS)
 }
 
 target "opa-stage" {
@@ -42,7 +42,7 @@ target "opa-stage" {
     ALPINE_IMAGE = mirrored("alpine:3.20")
   }
   target = "opa"
-  platforms = ["linux/arm64", "linux/amd64"]
+  platforms = split(",", PLATFORMS)
 }
 
 # Shortens Terraform providers' waits against a local emulator (see terraform_runner/fasttime/).
@@ -50,7 +50,7 @@ target "fasttime-stage" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.fasttime.alpine"
   target = "fasttime"
-  platforms = ["linux/arm64", "linux/amd64"]
+  platforms = split(",", PLATFORMS)
 }
 
 target "runner-common" {

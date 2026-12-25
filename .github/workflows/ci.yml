@@ -86,11 +86,16 @@ jobs:
       docs_binaries: ${{ steps.plan.outputs.docs_binaries }}
       docs_wheel: ${{ steps.plan.outputs.docs_wheel }}
       docs_runner: ${{ steps.plan.outputs.docs_runner }}
+      # Releases always push. Pushes to the release branch and pull requests do
+      # if their variable is set; a fork's pull request can't, its token is
+      # read-only. See "Docker images" in .github/CI.md.
       push_images: >-
         ${{
-          ((inputs.release || inputs.pre_release)
-            && github.ref == format('refs/heads/{0}', inputs.release_branch))
+          (github.ref == format('refs/heads/{0}', inputs.release_branch)
+            && (inputs.release || inputs.pre_release
+              || (github.event_name == 'push' && vars.PUSH_MAIN_IMAGE == 'true')))
           || (github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
             && vars.PUSH_PR_IMAGE == 'true')
         }}
     steps:
@@ -136,8 +141,6 @@ jobs:
       contents: read
       packages: write
       actions: read
-      id-token: write
-      attestations: write
     uses: ./.github/workflows/platform.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
@@ -146,22 +149,29 @@ jobs:
       binaries_target: ${{ matrix.platform.binaries }}
       wheel_target: ${{ matrix.platform.wheel }}
       docker_platform: ${{ matrix.platform.docker }}
-      docker_check: ${{ needs.plan.outputs.push_images != 'true' }}
+      push_images: ${{ needs.plan.outputs.push_images == 'true' }}
       suites: ${{ toJson(matrix.platform.suites) }}
 
-  # Fan-in: pushing the multi-arch images needs the binaries of every platform.
-  # When nothing is pushed, each leg checks its own images instead.
-  docker:
+  # Fan-in: tags the images the legs already built and uploaded. Every leg and
+  # lint must be green, except on pull requests: there they only need to be
+  # finished, so a change can be tried out while its tests fail.
+  docker-publish:
     needs: [calculate-version, plan, lint, platform]
-    if: ${{ needs.plan.outputs.push_images == 'true' }}
+    if: >-
+      ${{
+        !cancelled()
+        && needs.plan.outputs.push_images == 'true'
+        && needs.plan.result == 'success'
+        && needs.calculate-version.result == 'success'
+        && (github.event_name == 'pull_request'
+          || (needs.lint.result == 'success' && needs.platform.result == 'success'))
+      }}
     permissions:
       contents: read
       packages: write
-      actions: read
       id-token: write
       attestations: write
-    uses: ./.github/workflows/docker.yml
+    uses: ./.github/workflows/docker-publish.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
-      push: true
       platforms: ${{ needs.plan.outputs.docker_platforms }}
