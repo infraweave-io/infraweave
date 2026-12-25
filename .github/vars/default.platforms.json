@@ -1,19 +1,19 @@
 {
     "linux-arm64": {
         "runner": "ubuntu-24.04-arm",
-        "binaries": "linux-arm64-musl",
-        "wheel": "linux-arm64",
+        "binaries": "aarch64-unknown-linux-musl",
+        "wheel": "aarch64-unknown-linux-gnu",
         "docker": "linux/arm64"
     },
     "linux-amd64": {
-        "runner": "ubuntu-24.04",
-        "binaries": "linux-amd64-musl",
-        "wheel": "linux-amd64",
+        "runner": "ubuntu-latest",
+        "binaries": "x86_64-unknown-linux-musl",
+        "wheel": "x86_64-unknown-linux-gnu",
         "docker": "linux/amd64"
     },
     "macos-arm64": {
         "runner": "macos-latest",
-        "binaries": "macos-arm64",
-        "wheel": "macos-arm64"
+        "binaries": "aarch64-apple-darwin",
+        "wheel": "aarch64-apple-darwin"
     }
 }

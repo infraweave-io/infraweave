@@ -2,8 +2,9 @@ name: Publish Docker Images (Reusable)
 
 # Called from ci.yml once every platform leg is done. Builds nothing: it combines
 # the images the legs uploaded by digest (docker.yml) into one index per image,
-# and tags and attests them. ci.yml decides whether to publish; the conditions
-# here only keep a failed test from skipping these jobs. See "Docker images" in .github/CI.md.
+# and tags and attests them. ci.yml decides whether to publish; the condition
+# here only keeps a failed test from skipping the job. See "Docker images" in
+# .github/CI.md.
 on:
   workflow_call:
     secrets: {}
@@ -12,36 +13,18 @@ on:
         required: true
         type: string
         description: Version to tag the images with
-      platforms:
+      images:
         required: true
         type: string
-        description: Comma-separated Docker platforms of the legs, e.g. linux/arm64,linux/amd64
+        description: JSON array of the images to publish, each with the platforms the legs built, from the plan
 
 permissions:
   contents: read
 
 jobs:
-  setup:
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-slim
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup matrix
-        id: set-matrix
-        env:
-          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
-          DOCKER_PLATFORMS: ${{ inputs.platforms }}
-        run: .github/scripts/docker_setup-build-matrix.sh
-        shell: bash
-
   publish:
     name: Publish image ${{ matrix.label }}
-    needs: setup
-    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -51,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.setup.outputs.matrix) }}
+        include: ${{ fromJson(inputs.images) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

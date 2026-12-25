@@ -35,7 +35,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **ci.yml** | Orchestrates: version calculation and plan → one leg per platform, lint, sdist → tagging Docker images. Accepts `release_branch`, `release`, `pre_release`. |
 | **platform.yml** | One platform leg: binaries, wheel, tests, end-to-end tests and Docker images. See [Platforms and profiles](#platforms-and-profiles). |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
-| **binaries.yml** | Builds the CLI binaries for one target from `vars.TARGETS` / `vars.BINARIES`. |
+| **binaries.yml** | Builds the CLI binaries for one platform. |
 | **lint.yml** | Runs fmt, clippy and cargo deny, once per run. |
 | **build-tests.yml** | Compiles all tests into one nextest archive for one platform. |
 | **test.yml** | Runs the unit tests from that archive, and calls `integration-test.yml` for aws and azure. |
@@ -43,7 +43,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from build-tests.yml and the binaries from binaries.yml. |
 | **docker.yml** | Builds every Docker image for one platform and optionally uploads them, untagged. |
 | **docker-publish.yml** | Combines the uploaded images into one index per image, tags and attests them. Builds nothing. |
-| **wheels-maturin-action.yml** | Builds the Python wheels for one target from `vars.PYTHON_WHEELS`. |
+| **wheels-maturin-action.yml** | Builds the Python wheels for one platform. |
 | **sdist.yml** | Builds the Python source distribution, once per run. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
 
@@ -81,6 +81,8 @@ By default a pull request runs only the linux-arm64 leg, and the other two are s
 
 The legs are fixed jobs, not a matrix, because GitHub draws everything inside a matrix as one block. The only matrices are the integration-test shards and the Docker images.
 
+The `plan` job also looks up what every leg builds: runners, Rust targets, binaries and images. So the build workflows need no setup jobs, and a mistake in `PLATFORMS`, `CI_PROFILES` or `DOCKER_IMAGES` fails before anything is built. It also means they can't be started by hand: run **CI (main) manual** with a profile instead.
+
 `build-tests` uploads the nextest archive together with the `cargo-nextest` binary that made it. The jobs that run tests use both and need no Rust toolchain. `e2e` starts once the binaries and the archive are ready, so it also runs when a unit or integration test fails.
 
 **Profiles** (`.github/vars/default.ci_profiles.json`, or the repository variable **`CI_PROFILES`**) choose what runs when:
@@ -105,7 +107,7 @@ A profile maps each platform to the test suites to run on it: `unit`, `integrati
 
 - A variable replaces the whole file, so `CI_PROFILES` must contain every profile you use.
 - Every profile needs a Linux platform: the docs are built with the binaries and wheel of the first one listed.
-- The `release` profile must cover every target in `BINARIES` and `PYTHON_WHEELS`, so a release never misses an artifact.
+- The `release` profile must select every platform in `PLATFORMS`, so a release never misses an artifact.
 - The test suites have only been run on Linux.
 - Rust caches are saved on the default branch only, so a platform that is missing from `build` always builds cold elsewhere.
 
@@ -113,12 +115,17 @@ A profile maps each platform to the test suites to run on it: `unit`, `integrati
 
 | Key | Meaning |
 |-----|---------|
-| `runner` | Runner with this os and architecture, for tests, Docker images and docs |
-| `binaries` | Target in `TARGETS` for the binaries (must be used in `BINARIES`) |
-| `wheel` | Target in `TARGETS` for the Python wheel (must be in `PYTHON_WHEELS`) |
+| `runner` | Runner with this os and architecture, for tests, Docker images, docs and the wheel (and the binaries, except on Linux) |
+| `binaries` | Rust target of the binaries. Must be a musl target if there are images |
+| `wheel` | Rust target of the Python wheel |
 | `docker` | Docker platform, e.g. `linux/arm64`. Leave out if there are no images |
 
-`ci_setup-plan.sh` checks both and fails the `plan` job on a mistake. If you override `TARGETS` or `PYTHON_WHEELS`, keep the target names above or set `PLATFORMS` too.
+The rest follows from two rules in `ci_setup-plan.sh`:
+
+- **Which binaries:** always `cli`, plus the `bin` of every image in `DOCKER_IMAGES` for that platform.
+- **Cross-compiling:** Linux binaries are built with `cross` on `ubuntu-latest`. Everything else is built natively on the platform's runner.
+
+`ci_setup-plan.sh` also checks `PLATFORMS` and `CI_PROFILES`, and fails the `plan` job on a mistake. The repository variables `TARGETS`, `BINARIES` and `PYTHON_WHEELS` are no longer used, and the job fails if one is still set.
 
 To add a platform:
 
@@ -245,27 +252,22 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | Script | Purpose |
 |--------|---------|
 | **calculate-version.sh** | Derives semantic version from last tag and commits (conventional commits); writes `version`, `base_tag`, `commit_count` to `GITHUB_OUTPUT`. |
-| **ci_setup-plan.sh** | Turns a profile into the platform legs, from `PLATFORMS` and `CI_PROFILES`, and validates both. |
-| **binaries_validate-targets.sh** | Ensures all targets referenced in `BINARIES` exist in `TARGETS`. |
-| **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`. |
-| **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries. |
+| **ci_setup-plan.sh** | Turns a profile into the platform legs, from `PLATFORMS` and `CI_PROFILES`, and validates both. Looks up what each leg builds. |
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
 | **docker_resolve-target.sh** | Finds the bake target and repository name of one image. |
 | **docker_publish-index.sh** | Creates and checks one image's index and per-platform tags from the uploaded digests. |
-| **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
-| **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
-Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`). `test_ci_setup-plan.sh` checks the plan and the matrix filters without any input; it needs only `jq`. `test_docker_resolve-target.sh` and `test_docker_publish-index.sh` run the same way and need Docker; the second one starts a temporary local registry.
+Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_docker_setup-build-matrix.sh`). `test_ci_setup-plan.sh` checks the plan without any input; it needs only `jq`. `test_docker_resolve-target.sh` and `test_docker_publish-index.sh` run the same way and need Docker; the second one starts a temporary local registry.
 
 ---
 
 ## Variables and defaults
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
-  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
-  - **`PLATFORMS`**, **`CI_PROFILES`**: what runs on which os/arch (see [Platforms and profiles](#platforms-and-profiles)).
+  - **`DOCKER_IMAGES`**: the Docker images, with the binary, bake file and platforms of each.
+  - **`PLATFORMS`**, **`CI_PROFILES`**: what is built and what runs on which os/arch (see [Platforms and profiles](#platforms-and-profiles)).
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
@@ -273,10 +275,9 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `integration-test.yml` (see **Integration-test shards** below).
   - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
 - **Default JSON configs** under `.github/vars/`:
-  - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
-  - `default.platforms.json`, `default.ci_profiles.json`, `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
+  - `default.platforms.json`, `default.ci_profiles.json`, `default.docker.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
-Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).
+Workflows pass these vars into the scripts (see the `plan` job in `ci.yml`, with `vars.PLATFORMS`, `vars.DOCKER_IMAGES`).
 
 ### OpenTofu version
 
@@ -288,9 +289,9 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 ### Runners
 
-The `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml` jobs default to the platform's `runner` in `PLATFORMS`, and the `lint.yml` jobs to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, sdist, release, the Docker packaging jobs) are not affected.
+The `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml` jobs default to the platform's `runner` in `PLATFORMS`, and the `lint.yml` jobs to `ubuntu-24.04-arm`; the wheels build and the binaries build use the platform's `runner` too, except for Linux binaries, which use `ubuntu-latest`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, sdist, release, the Docker packaging jobs) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `lint.yml`, `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
+- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `lint.yml`, `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` for the binaries and wheels builds that use it. It never replaces their other runners, such as `macos-latest`.
 - **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
 
   | Key | Job |
@@ -301,14 +302,14 @@ The `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml` job
   | `unit-tests` | `test.yml` unit-tests |
   | `integration-test` | `integration-test.yml` integration-test (every provider and shard) |
   | `e2e` | `e2e-test.yml` e2e (the end-to-end tests) |
-  | `binaries:<target>` | `binaries.yml` build for one target from `TARGETS`, e.g. `binaries:linux-amd64` |
-  | `wheels:<target>` | `wheels-maturin-action.yml` build for one target, e.g. `wheels:linux-amd64` |
+  | `binaries:<name>` | `binaries.yml` build for one platform. The name ends in `-musl` on Linux, e.g. `binaries:linux-amd64-musl` |
+  | `wheels:<platform>` | `wheels-maturin-action.yml` build for one platform, e.g. `wheels:linux-amd64` |
 
   `build-tests`, `unit-tests`, `integration-test` and `e2e` also take a platform, e.g. `e2e:linux-arm64`, which wins over the plain key. Use that form when more than one platform runs tests: a plain key would put them all on the same runner.
 
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<job>:<platform>]`, `RUNNERS[<job>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (the platform's `runner` for `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml`, `ubuntu-24.04-arm` for `lint.yml`, or the target's `runner` in `TARGETS`).
+Precedence: `RUNNERS[<job>:<platform>]`, `RUNNERS[<job>]`, then `RUNNER_DEFAULT` (for binaries and wheels, only where the default is `ubuntu-latest`), then the default (the platform's `runner` for `build-tests.yml`, `test.yml`, `integration-test.yml` and `e2e-test.yml`, `ubuntu-24.04-arm` for `lint.yml`, and as above for binaries and wheels).
 
 `build-tests` compiles the test binaries that `unit-tests`, `integration-test` and `e2e` run, and `e2e` also uses the platform's binaries. So for one platform, all four must use runners with that platform's architecture. To test on another architecture, select its platform in `CI_PROFILES`; `e2e` fails if only the runner is changed.
 
@@ -389,7 +390,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/ci.yml
@@ -424,7 +424,7 @@ Replace `master` with your actual default branch everywhere (in `on.push.branche
   In the fork’s repo variables, either leave `PYPI_PUBLISH` unset or set it to something other than `'true'`. The release job will create the GitHub Release but skip PyPI (see `release.yml`).
 
 - **Different targets/images/wheels**  
-  Set repository variables `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc., or change the JSON files under `.github/vars/` in your fork. Scripts will pick them up as documented above.
+  Set the repository variables `PLATFORMS`, `CI_PROFILES` and `DOCKER_IMAGES`, or change the JSON files under `.github/vars/` in your fork. Scripts will pick them up as documented above.
 
 - **Version calculation**  
   `calculate-version.yml` and `calculate-version.sh` use `release_branch` to decide release vs dev versions. Passing your default branch as `release_branch` (as in the example) keeps behavior consistent.

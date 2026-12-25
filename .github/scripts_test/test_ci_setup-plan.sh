@@ -1,13 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-# Tests for ci_setup-plan.sh and for the filters it feeds: TARGET
-# (binaries/wheels matrix) and DOCKER_PLATFORMS (docker matrix).
+# Tests for ci_setup-plan.sh, and for the DOCKER_PLATFORMS filter it uses in
+# docker_setup-build-matrix.sh.
 # Non-interactive, exits 1 if a check fails. Needs jq.
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 unset PLATFORMS CI_PROFILES TARGETS BINARIES PYTHON_WHEELS DOCKER_IMAGES \
-  DOCKER_PLATFORMS TARGET RUNNERS RUNNER_DEFAULT PROFILE
+  DOCKER_PLATFORMS RUNNERS RUNNER_DEFAULT PROFILE
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -43,25 +43,52 @@ expect_error() {
 }
 
 legs() { out platforms | jq -c 'map_values(.suites)'; }
+leg() { out platforms | jq -c --arg leg "$1" ".[\$leg] | $2"; }
+docker_platforms() { out docker_images | jq -c '[.[].platforms[]] | unique'; }
 ARM='"linux-arm64":["unit","integration","e2e"]'
 ALL="{$ARM,\"linux-amd64\":[],\"macos-arm64\":[]}"
 
 run ci_setup-plan.sh PROFILE=pr
 expect "pr: arm64 only" "$(legs)" "{$ARM}"
-expect "pr: docker platforms" "$(out docker_platforms)" "linux/arm64"
+expect "pr: docker platforms" "$(docker_platforms)" '["linux/arm64"]'
+expect "pr: binaries" "$(leg linux-arm64 '.binaries | del(.bins)')" \
+  '{"name":"linux-arm64-musl","rust_target":"aarch64-unknown-linux-musl","runner":"ubuntu-latest","cross":true}'
+expect "pr: every binary for musl" "$(leg linux-arm64 '.binaries.bins | length')" "$(jq '[.[].bin] | unique | length' .github/vars/default.docker.json)"
+expect "pr: wheel" "$(leg linux-arm64 .wheel)" \
+  '{"name":"linux-arm64","rust_target":"aarch64-unknown-linux-gnu","runner":"ubuntu-24.04-arm"}'
+expect "pr: every image, for this platform only" "$(leg linux-arm64 '[(.images | length), (.images | map(.platforms[]) | unique)]')" \
+  "[$(jq length .github/vars/default.docker.json),[\"linux/arm64\"]]"
 expect "pr: docs" "$(out docs_binaries) $(out docs_wheel) $(out docs_runner)" "linux-arm64-musl linux-arm64 ubuntu-24.04-arm"
 
 for profile in build release; do
   run ci_setup-plan.sh PROFILE=$profile
   expect "$profile: all platforms" "$(legs)" "$ALL"
-  expect "$profile: docker platforms" "$(out docker_platforms)" "linux/arm64,linux/amd64"
+  expect "$profile: docker platforms" "$(docker_platforms)" '["linux/amd64","linux/arm64"]'
+  expect "$profile: macOS binaries" "$(leg macos-arm64 .binaries.bins)" '["cli"]'
 done
-expect "macOS leg has an empty docker platform" "$(out platforms | jq -c '."macos-arm64".docker')" '""'
+expect "macOS leg has no images" "$(leg macos-arm64 '[.docker, .images]')" '["",[]]'
 
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":["e2e"],"linux-amd64":[]}}'
 expect "build-only leg" "$(legs)" '{"linux-arm64":["e2e"],"linux-amd64":[]}'
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":["e2e"],"linux-amd64":["e2e"]}}'
 expect "second test platform" "$(legs)" '{"linux-arm64":["e2e"],"linux-amd64":["e2e"]}'
+
+run ci_setup-plan.sh PROFILE=pr RUNNERS='{"binaries:linux-arm64-musl":"big"}' RUNNER_DEFAULT=mine
+expect "runner overrides" "$(leg linux-arm64 '[.binaries.runner, .wheel.runner]')" '["big","ubuntu-24.04-arm"]'
+run ci_setup-plan.sh PROFILE=release RUNNER_DEFAULT=mine
+expect "RUNNER_DEFAULT replaces ubuntu-latest only" "$(out platforms | jq -c 'map_values(.wheel.runner)')" \
+  '{"linux-arm64":"ubuntu-24.04-arm","linux-amd64":"mine","macos-arm64":"macos-latest"}'
+run ci_setup-plan.sh PROFILE=pr PLATFORMS="$(jq -c 'del(."linux-arm64".docker)' .github/vars/default.platforms.json)"
+expect "no platform with images" "$(leg linux-arm64 .images) $(out docker_images)" "[] []"
+expect "only the CLI without images" "$(leg linux-arm64 .binaries.bins)" '["cli"]'
+run ci_setup-plan.sh PROFILE=pr DOCKER_IMAGES='[{"bin":"operator","platforms":["linux/arm64"]}]'
+expect "the CLI plus what the images need" "$(leg linux-arm64 .binaries.bins)" '["cli","operator"]'
+run ci_setup-plan.sh PROFILE=pr DOCKER_IMAGES='[{"bin":"cli","platforms":["linux/amd64"]}]'
+expect_error "no image for the platform" "No Docker image"
+run ci_setup-plan.sh PROFILE=pr RUNNERS='[]'
+expect_error "RUNNERS not an object" "RUNNERS must be a JSON object"
+status=0
+expect "a failed lookup is the only error" "$(grep -cv '^::error::' "$WORK/log")" 0
 
 run ci_setup-plan.sh
 expect_error "missing profile" "PROFILE is not set"
@@ -92,26 +119,20 @@ run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"linux-arm64":"e2e"}}'
 expect_error "suites not an array" "must be an array"
 run ci_setup-plan.sh PROFILE=pr CI_PROFILES='{"pr":{"macos-arm64":[]}}'
 expect_error "no Linux platform" "needs a Linux platform"
-run ci_setup-plan.sh PROFILE=pr PYTHON_WHEELS='["linux-amd64"]'
-expect_error "wheel target not built" 'wheel target "linux-arm64"'
-run ci_setup-plan.sh PROFILE=pr PLATFORMS='{"linux-arm64":{"runner":"r","binaries":"nope","wheel":"linux-arm64"}}'
-expect_error "unknown binaries target" 'binaries target "nope"'
+for key in runner binaries wheel; do
+  run ci_setup-plan.sh PROFILE=pr PLATFORMS="$(jq -c --arg key $key 'del(."linux-arm64"[$key])' .github/vars/default.platforms.json)"
+  expect_error "platform without $key" "\"linux-arm64\" has no $key"
+done
+run ci_setup-plan.sh PROFILE=pr PLATFORMS="$(jq -c '."linux-arm64".binaries = "aarch64-unknown-linux-gnu"' .github/vars/default.platforms.json)"
+expect_error "images without musl binaries" "must be for a musl target"
+run ci_setup-plan.sh PROFILE=pr PLATFORMS="$(jq -c '."linux-arm64".docker = "linux/amd64"' .github/vars/default.platforms.json)"
+expect_error "Docker platform of another platform" 'must be called "linux-amd64"'
+for name in TARGETS BINARIES PYTHON_WHEELS; do
+  run ci_setup-plan.sh PROFILE=pr $name='{}'
+  expect_error "$name still set" "variable $name is no longer used"
+done
 run ci_setup-plan.sh PROFILE=release CI_PROFILES='{"release":{"linux-arm64":[],"linux-amd64":[]}}'
-expect_error "release without macOS" 'leaves out binaries target "macos-arm64"'
-
-names() { out matrix | jq -c '[.include[].name]'; }
-run binaries_setup-build-matrix.sh
-expect "binaries: all" "$(names)" '["linux-amd64-musl","linux-arm64-musl","macos-arm64"]'
-run binaries_setup-build-matrix.sh TARGET=linux-arm64-musl
-expect "binaries: one target" "$(names)" '["linux-arm64-musl"]'
-run binaries_setup-build-matrix.sh TARGET=nope
-expect_error "binaries: unknown target" 'target "nope"'
-run wheels_setup-build-matrix.sh
-expect "wheels: all" "$(names)" '["linux-amd64","linux-arm64","macos-arm64"]'
-run wheels_setup-build-matrix.sh TARGET=linux-arm64
-expect "wheels: one target, native runner" "$(out matrix | jq -c '[.include[] | .name, .runner]')" '["linux-arm64","ubuntu-24.04-arm"]'
-run wheels_setup-build-matrix.sh TARGET=nope
-expect_error "wheels: unknown target" 'target "nope"'
+expect_error "release without macOS" 'leaves out platform "macos-arm64"'
 
 platforms() { out matrix | jq -c '[.[].platforms[]] | unique'; }
 run docker_setup-build-matrix.sh

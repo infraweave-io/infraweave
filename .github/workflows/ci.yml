@@ -74,7 +74,8 @@ jobs:
       pre_release: ${{ inputs.pre_release || false }}
       release_branch: ${{ inputs.release_branch }}
 
-  # Picks the platforms (os/arch) and their test suites from CI_PROFILES. See
+  # Picks the platforms (os/arch) and their test suites from CI_PROFILES, and
+  # looks up what each needs to build, so the legs need no setup jobs. See
   # "Platforms and profiles" in .github/CI.md.
   plan:
     runs-on: ubuntu-slim
@@ -82,7 +83,7 @@ jobs:
       contents: read
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
-      docker_platforms: ${{ steps.plan.outputs.docker_platforms }}
+      docker_images: ${{ steps.plan.outputs.docker_images }}
       docs_binaries: ${{ steps.plan.outputs.docs_binaries }}
       docs_wheel: ${{ steps.plan.outputs.docs_wheel }}
       docs_runner: ${{ steps.plan.outputs.docs_runner }}
@@ -110,9 +111,13 @@ jobs:
           PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || ((inputs.release || inputs.pre_release) && 'release' || (inputs.profile || 'build')) }}
           PLATFORMS: ${{ vars.PLATFORMS }}
           CI_PROFILES: ${{ vars.CI_PROFILES }}
+          # No longer used, passed on so that the script can say so.
           TARGETS: ${{ vars.TARGETS }}
           BINARIES: ${{ vars.BINARIES }}
           PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
+          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
+          RUNNERS: ${{ vars.RUNNERS }}
+          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
         run: .github/scripts/ci_setup-plan.sh
 
   lint:
@@ -138,7 +143,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
     uses: ./.github/workflows/platform.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
@@ -151,7 +155,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
     uses: ./.github/workflows/platform.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
@@ -164,7 +167,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
     uses: ./.github/workflows/platform.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
@@ -181,6 +183,7 @@ jobs:
       ${{
         !cancelled()
         && needs.plan.outputs.push_images == 'true'
+        && needs.plan.outputs.docker_images != '[]'
         && needs.plan.result == 'success'
         && needs.calculate-version.result == 'success'
         && (github.event_name == 'pull_request'
@@ -194,4 +197,4 @@ jobs:
     uses: ./.github/workflows/docker-publish.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
-      platforms: ${{ needs.plan.outputs.docker_platforms }}
+      images: ${{ needs.plan.outputs.docker_images }}

@@ -15,7 +15,7 @@ on:
       platform:
         required: true
         type: string
-        description: "This platform's entry from the plan, as JSON: name, runner, binaries, wheel, docker (empty: no images) and suites (empty: build only)"
+        description: "This platform's entry from the plan, as JSON. The keys are listed in ci_setup-plan.sh"
       push_images:
         required: true
         type: boolean
@@ -30,7 +30,7 @@ jobs:
     uses: ./.github/workflows/binaries.yml
     with:
       version: ${{ inputs.version }}
-      target: ${{ fromJson(inputs.platform).binaries }}
+      target: ${{ toJson(fromJson(inputs.platform).binaries) }}
 
   wheel:
     permissions:
@@ -38,7 +38,7 @@ jobs:
     uses: ./.github/workflows/wheels-maturin-action.yml
     with:
       version: ${{ inputs.version }}
-      target: ${{ fromJson(inputs.platform).wheel }}
+      target: ${{ toJson(fromJson(inputs.platform).wheel) }}
 
   # Every suite runs from this archive.
   build-tests:
@@ -73,7 +73,7 @@ jobs:
     with:
       platform: ${{ fromJson(inputs.platform).name }}
       runner: ${{ fromJson(inputs.platform).runner }}
-      binaries_target: ${{ fromJson(inputs.platform).binaries }}
+      binaries_target: ${{ fromJson(inputs.platform).binaries.name }}
 
   # The Python SDK test goes here: needs [wheel, build-tests], if the suites contain
   # 'python'. Add 'python' to SUITES in ci_setup-plan.sh with it.
@@ -84,11 +84,11 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
     uses: ./.github/workflows/docker.yml
     with:
       version: ${{ inputs.version }}
       push: ${{ inputs.push_images }}
       platform: ${{ fromJson(inputs.platform).docker }}
+      images: ${{ toJson(fromJson(inputs.platform).images) }}
       runner: ${{ fromJson(inputs.platform).runner }}
-      binaries_target: ${{ fromJson(inputs.platform).binaries }}
+      binaries_target: ${{ fromJson(inputs.platform).binaries.name }}

@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_JSON="${SCRIPT_DIR}/.github/vars/default.docker.json"
-TARGETS_JSON="${SCRIPT_DIR}/.github/vars/default.targets.json"
+PLATFORMS_JSON="${SCRIPT_DIR}/.github/vars/default.platforms.json"
 
 # Command-line flags
 SKIP_BINARY=false
@@ -105,8 +105,8 @@ if [[ ! -f "$DOCKER_JSON" ]]; then
     exit 1
 fi
 
-if [[ ! -f "$TARGETS_JSON" ]]; then
-    echo "Error: $TARGETS_JSON not found" >&2
+if [[ ! -f "$PLATFORMS_JSON" ]]; then
+    echo "Error: $PLATFORMS_JSON not found" >&2
     exit 1
 fi
 
@@ -116,19 +116,10 @@ if ! jq empty "$DOCKER_JSON" 2>/dev/null; then
     exit 1
 fi
 
-if ! jq empty "$TARGETS_JSON" 2>/dev/null; then
-    echo "Error: $TARGETS_JSON is not valid JSON" >&2
+if ! jq empty "$PLATFORMS_JSON" 2>/dev/null; then
+    echo "Error: $PLATFORMS_JSON is not valid JSON" >&2
     exit 1
 fi
-
-# Parse platform to target key format (always musl)
-# linux/amd64 -> linux-amd64-musl
-# linux/arm64 -> linux-arm64-musl
-platform_to_target_key() {
-    local platform=$1
-    local key=$(echo "$platform" | sed 's|linux/||' | sed 's|/|-|g')
-    echo "linux-${key}-musl"
-}
 
 # Extract platform architecture from platform string
 # linux/amd64 -> amd64
@@ -343,14 +334,12 @@ if [[ ! -f "${SCRIPT_DIR}/${BAKE_FILE}" ]]; then
     exit 1
 fi
 
-# Convert platform to target key (always musl)
-TARGET_KEY=$(platform_to_target_key "$PLATFORM")
+# Get the Rust target of the binaries for this platform
+RUST_TARGET=$(jq -r --arg platform "$PLATFORM" \
+    '[.[] | select(.docker == $platform)] | .[0].binaries // empty' "$PLATFORMS_JSON")
 
-# Get rust_target from targets.json
-RUST_TARGET=$(jq -r --arg key "$TARGET_KEY" '.[$key].rust_target' "$TARGETS_JSON")
-
-if [[ -z "$RUST_TARGET" ]] || [[ "$RUST_TARGET" = "null" ]]; then
-    echo "Error: Could not find rust_target for key: $TARGET_KEY" >&2
+if [[ -z "$RUST_TARGET" ]]; then
+    echo "Error: Could not find a platform for $PLATFORM in $PLATFORMS_JSON" >&2
     exit 1
 fi
 

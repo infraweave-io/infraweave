@@ -30,7 +30,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/ci.yml

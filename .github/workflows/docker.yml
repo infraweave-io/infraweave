@@ -20,6 +20,10 @@ on:
         required: true
         type: string
         description: Docker platform to build, e.g. linux/arm64
+      images:
+        required: true
+        type: string
+        description: JSON array of the images to build, from the plan
       runner:
         required: true
         type: string
@@ -27,34 +31,7 @@ on:
       binaries_target:
         required: true
         type: string
-        description: Target in TARGETS whose binaries go into the images
-  # Checks that the images build, never uploads them.
-  workflow_dispatch:
-    inputs:
-      version:
-        required: false
-        type: string
-        description: Version of the CLI to build (e.g., 0.1.0)
-        default: 0.0.0-manual
-      platform:
-        required: false
-        type: string
-        description: Docker platform to build, e.g. linux/arm64
-        default: linux/arm64
-      runner:
-        required: false
-        type: string
-        description: Runner label with this platform's architecture
-        default: ubuntu-24.04-arm
-      binaries_target:
-        required: false
-        type: string
-        description: Target in TARGETS whose binaries go into the images
-        default: linux-arm64-musl
-      binaries_from:
-        required: true
-        type: string
-        description: Run_id of workflow that produced binaries
+        description: Name of the binaries (from the plan) that go into the images
 
 permissions:
   contents: read
@@ -63,42 +40,16 @@ env:
   DOCKER_BUILD_SUMMARY: false
 
 jobs:
-  setup:
-    runs-on: ubuntu-slim
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Validate required binaries
-        env:
-          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
-          TARGETS: ${{ vars.TARGETS }}
-          BINARIES: ${{ vars.BINARIES }}
-        run: .github/scripts/docker_validate-binaries.sh
-        shell: bash
-
-      - name: Setup build matrix
-        id: set-matrix
-        env:
-          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
-          DOCKER_PLATFORMS: ${{ inputs.platform }}
-        run: .github/scripts/docker_setup-build-matrix.sh
-        shell: bash
-
   build:
     name: Build image ${{ matrix.label }}
-    needs: setup
     runs-on: ${{ inputs.runner }}
     permissions:
       packages: write
       contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.setup.outputs.matrix) }}
+        include: ${{ fromJson(inputs.images) }}
     env:
       PLATFORMS: ${{ inputs.platform }}
       # Base images are pulled from this GHCR mirror (pull only; built images go to REGISTRY).
@@ -112,8 +63,6 @@ jobs:
         with:
           name: binaries-${{ inputs.binaries_target }}
           path: binaries
-          run-id: ${{ inputs.binaries_from || github.run_id }}
-          github-token: ${{ github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -146,7 +95,7 @@ jobs:
         run: .github/scripts/docker_resolve-target.sh
 
       # An image pushed by digest must be named without a tag.
-      - name: "Build with bake, push: ${{ inputs.push || false }}"
+      - name: "Build with bake, push: ${{ inputs.push }}"
         id: bake
         uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         with:

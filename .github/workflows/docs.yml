@@ -7,11 +7,11 @@ on:
     secrets: {}
     inputs:
       binaries_target:
-        description: "Target in TARGETS whose CLI binary generates the CLI reference"
+        description: "Name of the binaries (from the plan) whose CLI generates the CLI reference"
         required: true
         type: string
       wheel_target:
-        description: "Target in TARGETS whose wheel documents the Python SDK"
+        description: "Name of the wheel (from the plan) that documents the Python SDK"
         required: true
         type: string
       runner:

@@ -20,7 +20,7 @@ on:
       binaries_target:
         required: true
         type: string
-        description: Target in TARGETS whose binaries to test
+        description: Name of the binaries (from the plan) to test
 
 permissions:
   contents: read

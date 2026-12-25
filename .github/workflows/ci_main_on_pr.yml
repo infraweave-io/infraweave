@@ -21,7 +21,6 @@ jobs:
     permissions:
       contents: write # ceiling for the release job, which never runs here
       packages: write
-      actions: read
       id-token: write
       attestations: write
       pages: write
