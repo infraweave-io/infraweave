@@ -12,11 +12,6 @@ variable "central_account_id" {
   default = null
 }
 
-variable "driftcheck_schedule_expression" {
-  type    = string
-  default = "rate(2 minutes)"
-}
-
 variable "all_workload_projects" {
   description = "List of workload project names to project id + regions, github_repos should to be set when `enable_webhook_processor` is true"
   type = list(
@@ -85,22 +80,11 @@ variable "enable_observability" {
 variable "telemetry_exporter" {
   type        = string
   default     = "none"
-  description = "Telemetry exporter for InfraWeave services that export directly (the ECS runner and the python API). Use \"none\" to disable span export or \"aws\" to export traces directly to AWS X-Ray via OTLP HTTP. The ECS runner has no collector sidecar, so \"otlp-http\" is not valid here; see reconciler_telemetry_exporter for the collector-backed Lambda."
+  description = "Telemetry exporter for InfraWeave services that export directly (the ECS runner and the python API). Use \"none\" to disable span export or \"aws\" to export traces directly to AWS X-Ray via OTLP HTTP. The ECS runner has no collector sidecar, so \"otlp-http\" is not valid here."
 
   validation {
     condition     = contains(["none", "xray", "xray-otlp", "aws", "otlp-http", "otlp-grpc"], var.telemetry_exporter)
     error_message = "telemetry_exporter must be one of: none, xray, xray-otlp, aws, otlp-http, otlp-grpc."
-  }
-}
-
-variable "reconciler_telemetry_exporter" {
-  type        = string
-  default     = "otlp-http"
-  description = "Telemetry exporter for the reconciler Lambda. Defaults to \"otlp-http\" because the reconciler image bundles an OpenTelemetry collector extension (localhost:4318) that forwards to X-Ray. Use \"aws\" for direct export or \"none\" to disable."
-
-  validation {
-    condition     = contains(["none", "xray", "xray-otlp", "aws", "otlp-http", "otlp-grpc"], var.reconciler_telemetry_exporter)
-    error_message = "reconciler_telemetry_exporter must be one of: none, xray, xray-otlp, aws, otlp-http, otlp-grpc."
   }
 }
 
@@ -166,7 +150,7 @@ variable "transaction_search_indexing_percentage" {
 }
 
 variable "enable_service_level_objectives" {
-  description = "Create a CloudWatch Application Signals SLO for the reconciler in this workload account."
+  description = "Create a CloudWatch Application Signals SLO for the runner in this workload account."
   type        = bool
   default     = false
 }
