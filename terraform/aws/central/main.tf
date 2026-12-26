@@ -172,6 +172,30 @@ module "frontend_hosting" {
   }
 }
 
+module "reconciler" {
+  source = "./reconciler"
+
+  environment                    = var.environment
+  region                         = var.region
+  account_id                     = local.central_account_id
+  is_primary_region              = var.is_primary_region
+  events_table_name              = resource.aws_dynamodb_table.events.name
+  modules_table_name             = resource.aws_dynamodb_table.modules.name
+  deployments_table_name         = resource.aws_dynamodb_table.deployments.name
+  policies_table_name            = resource.aws_dynamodb_table.policies.name
+  change_records_table_name      = resource.aws_dynamodb_table.change_records.name
+  config_table_name              = resource.aws_dynamodb_table.config.name
+  modules_s3_bucket              = resource.aws_s3_bucket.modules_bucket.bucket
+  policies_s3_bucket             = resource.aws_s3_bucket.policies_bucket.bucket
+  change_records_s3_bucket       = resource.aws_s3_bucket.change_records_bucket.bucket
+  workload_role_arn              = local.reconciler_workload_role_arn
+  workload_account_ids           = local.workload_account_ids
+  reconciler_image_uri           = var.reconciler_image_uri
+  driftcheck_schedule_expression = var.driftcheck_schedule_expression
+  telemetry_exporter             = var.reconciler_telemetry_exporter
+  telemetry_environment          = var.telemetry_environment
+}
+
 module "api" {
   source = "./api"
 
@@ -2918,35 +2942,31 @@ resource "aws_iam_role_policy_attachment" "api_publish" {
 }
 
 
-# assume roles per reconciler
+# The role the reconciler assumes per project, tagged with the project's
+# account. Identity policies use $${aws:PrincipalTag/WorkloadAccount} in
+# dynamodb:LeadingKeys / S3 prefixes to scope reads/writes to that account.
 resource "aws_iam_role" "reconciler_workload_role" {
   count = var.is_primary_region ? 1 : 0
 
   name = local.reconciler_workload_role_name
 
-  # Session must carry a WorkloadAccount tag whose value equals the caller's
-  # account id. Identity policies use $${aws:PrincipalTag/WorkloadAccount} in
-  # dynamodb:LeadingKeys / S3 prefixes to scope reads/writes to that account.
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "AssumeWithWorkloadAccountTag"
+        Sid    = "AssumeWithWorkloadAccountTagFromReconciler"
         Effect = "Allow"
         Action = [
           "sts:AssumeRole",
           "sts:TagSession",
         ]
         Principal = {
-          AWS = "*"
+          AWS = module.reconciler.role_arn
         }
         Condition = {
           StringEquals = {
-            "aws:PrincipalOrgID"             = local.organization_id
-            "aws:RequestTag/WorkloadAccount" = "$${aws:PrincipalAccount}"
-          }
-          StringLike = {
-            "aws:PrincipalArn" = "arn:aws:iam::*:role/infraweave_reconciler_workload_role-${var.environment}"
+            "aws:PrincipalAccount"           = local.central_account_id
+            "aws:RequestTag/WorkloadAccount" = local.workload_account_ids
           }
           "ForAllValues:StringEquals" = {
             "aws:TagKeys" = ["WorkloadAccount"]

@@ -99,6 +99,7 @@ jobs:
         env:
           PROVIDER: aws
           INFRAWEAVE_INTERNAL_API_BINARY: ${{ runner.temp }}/binaries/internal-api-aws-unified-${{ env.BINARIES_TARGET }}
+          INFRAWEAVE_RECONCILER_BINARY: ${{ runner.temp }}/binaries/reconciler-${{ env.BINARIES_TARGET }}
           INFRAWEAVE_RUNNER_BINARY: ${{ runner.temp }}/binaries/terraform_runner-${{ env.BINARIES_TARGET }}
 
       - name: Upload JUnit report

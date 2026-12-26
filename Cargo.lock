@@ -562,6 +562,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-lambda"
+version = "1.163.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a07777d7d7268ebed4b98f249ba0b1b2bda94393419c809e443a92ae4141971e"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-eventstream",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-s3"
 version = "1.163.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3971,6 +3996,7 @@ dependencies = [
  "aws-sdk-ecs",
  "aws-sdk-iam",
  "aws-sdk-kms",
+ "aws-sdk-lambda",
  "aws-sdk-s3",
  "aws-sdk-ssm",
  "aws-sdk-sts",

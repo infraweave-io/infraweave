@@ -12,7 +12,8 @@
 //! The harness installs with account-root credentials, which floci does not
 //! subject to IAM enforcement. Everything a test checks must run as a role:
 //! start from [`AwsHarness::api_role_config`], the internal-api Lambda's role,
-//! or go through the web API, where the Lambda runs as that role.
+//! or go through the web API, where the Lambda runs as that role, or run the
+//! reconciler Lambda ([`AwsHarness::run_reconciler`]), which runs as its own.
 //!
 //! floci listens on the same port inside its container as on the host, so the
 //! URLs it hands out (token issuer, API endpoint, presigned URLs, the endpoint
@@ -58,6 +59,9 @@ const INSTALL_SPEEDUP: &str = "aws=10";
 pub const API_ROLE: &str = "infraweave_api_role-dev";
 /// The internal-api Lambda behind the web API.
 pub const API_FUNCTION: &str = "infraweave-central-api-dev";
+/// The reconciler Lambda in the central account, and the role it runs as.
+pub const RECONCILER_FUNCTION: &str = "infraweave-reconciler-dev";
+pub const RECONCILER_ROLE: &str = "infraweave_reconciler_role-dev";
 /// The workload accounts' runner cluster.
 pub const RUNNER_CLUSTER: &str = "terraform-ecs-cluster-dev";
 /// The only user the harness's publish policy lets publish.
@@ -66,6 +70,7 @@ pub const PUBLISHER: &str = "publisher";
 const PASSWORD: &str = "Harness-Passw0rd!";
 /// Images the harness builds, tagged with the run id.
 const INTERNAL_API_IMAGE: &str = "infraweave-test/internal-api";
+const RECONCILER_IMAGE: &str = "infraweave-test/reconciler";
 const RUNNER_IMAGE: &str = "infraweave-test/runner";
 
 /// What becomes of the runner tasks the internal-api Lambda starts.
@@ -276,8 +281,44 @@ impl AwsHarness {
 
     /// Everything the internal-api Lambda has logged so far.
     pub async fn full_api_log(&self) -> String {
+        self.function_log(API_FUNCTION).await
+    }
+
+    /// One run of the reconciler, as its schedule would start it; returns
+    /// what the run reports (`found`, `started`, ...). The schedule itself is
+    /// too far apart to fire during a run (see the platform stage).
+    pub async fn run_reconciler(&self) -> serde_json::Value {
+        let lambda = aws_sdk_lambda::Client::new(&self.root_config(&self.central_account_id));
+        let response = lambda
+            .invoke()
+            .function_name(RECONCILER_FUNCTION)
+            .payload(aws_sdk_lambda::primitives::Blob::new(b"{}".to_vec()))
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("Failed to invoke the reconciler: {e:?}"));
+        let payload = response
+            .payload()
+            .map(|payload| String::from_utf8_lossy(payload.as_ref()).into_owned())
+            .unwrap_or_default();
+        if let Some(error) = response.function_error() {
+            panic!(
+                "The reconciler failed ({error}): {payload}\nReconciler log:\n{}",
+                self.reconciler_log().await
+            );
+        }
+        serde_json::from_str(&payload)
+            .unwrap_or_else(|e| panic!("The reconciler returned {payload:?}: {e}"))
+    }
+
+    /// The reconciler Lambda's log so far, for failure messages.
+    pub async fn reconciler_log(&self) -> String {
+        tail(&self.function_log(RECONCILER_FUNCTION).await, 80)
+    }
+
+    /// Everything the Lambda `function` in the central account has logged so far.
+    async fn function_log(&self, function: &str) -> String {
         let logs = aws_sdk_cloudwatchlogs::Client::new(&self.root_config(&self.central_account_id));
-        let group = format!("/aws/lambda/{API_FUNCTION}");
+        let group = format!("/aws/lambda/{function}");
         let Ok(streams) = logs
             .describe_log_streams()
             .log_group_name(&group)
@@ -400,6 +441,7 @@ async fn install(work_dir: &Path, runners: Runners) -> AwsHarness {
     tokio::fs::create_dir_all(work_dir).await.unwrap();
 
     let internal_api_image = shared_image(Image::InternalApi).await;
+    let reconciler_image = shared_image(Image::Reconciler).await;
     let runner_image = match runners {
         Runners::Real => Some(shared_image(Image::Runner).await),
         Runners::Recorded => None,
@@ -497,6 +539,7 @@ async fn install(work_dir: &Path, runners: Runners) -> AwsHarness {
         serde_json::to_string(&workload_accounts).unwrap(),
     ));
     platform_vars.push(("internal_api_image_uri", internal_api_image));
+    platform_vars.push(("reconciler_image_uri", reconciler_image));
     if let Some(runner_image) = runner_image {
         platform_vars.push(("runner_image_uri", runner_image));
         // floci starts the task for the platform its definition names.
@@ -535,6 +578,9 @@ enum Image {
     /// The internal-api Lambda, as the release builds it: the static musl
     /// binary in `internal-api/Dockerfile.lambda.debian`.
     InternalApi,
+    /// The reconciler Lambda, as the release builds it: the static musl
+    /// binary in `reconciler/Dockerfile.lambda.debian`.
+    Reconciler,
     /// The runner, as the release builds it: the static musl binary, OpenTofu,
     /// OPA and fasttime in `terraform_runner/Dockerfile.runner.alpine`.
     Runner,
@@ -544,6 +590,7 @@ impl Image {
     fn name(self) -> &'static str {
         match self {
             Image::InternalApi => "internal-api",
+            Image::Reconciler => "reconciler",
             Image::Runner => "runner",
         }
     }
@@ -551,6 +598,7 @@ impl Image {
     fn binary(self) -> &'static str {
         match self {
             Image::InternalApi => "internal-api-aws-unified",
+            Image::Reconciler => "reconciler",
             Image::Runner => "terraform_runner",
         }
     }
@@ -559,6 +607,7 @@ impl Image {
     fn ready_image_var(self) -> &'static str {
         match self {
             Image::InternalApi => "INFRAWEAVE_INTERNAL_API_IMAGE",
+            Image::Reconciler => "INFRAWEAVE_RECONCILER_IMAGE",
             Image::Runner => "INFRAWEAVE_RUNNER_IMAGE",
         }
     }
@@ -566,6 +615,7 @@ impl Image {
     fn ready_binary_var(self) -> &'static str {
         match self {
             Image::InternalApi => "INFRAWEAVE_INTERNAL_API_BINARY",
+            Image::Reconciler => "INFRAWEAVE_RECONCILER_BINARY",
             Image::Runner => "INFRAWEAVE_RUNNER_BINARY",
         }
     }
@@ -574,10 +624,11 @@ impl Image {
 /// `image`, built once per run for the Docker host's architecture, whatever
 /// the Terraform declares: floci runs images as they are.
 ///
-/// `INFRAWEAVE_INTERNAL_API_IMAGE` / `INFRAWEAVE_RUNNER_IMAGE` name a ready
-/// image instead; `INFRAWEAVE_INTERNAL_API_BINARY` / `INFRAWEAVE_RUNNER_BINARY`
-/// a ready binary. Otherwise the binary is built with `cross`, as the release
-/// does (incremental after the first time).
+/// `INFRAWEAVE_INTERNAL_API_IMAGE` / `INFRAWEAVE_RECONCILER_IMAGE` /
+/// `INFRAWEAVE_RUNNER_IMAGE` name a ready image instead;
+/// `INFRAWEAVE_INTERNAL_API_BINARY` / `INFRAWEAVE_RECONCILER_BINARY` /
+/// `INFRAWEAVE_RUNNER_BINARY` a ready binary. Otherwise the binary is built
+/// with `cross`, as the release does (incremental after the first time).
 async fn shared_image(image: Image) -> String {
     if let Ok(ready) = std::env::var(image.ready_image_var()) {
         return ready;
@@ -609,20 +660,20 @@ async fn shared_image(image: Image) -> String {
     .await
     .unwrap_or_else(|e| panic!("Failed to copy {}: {e}", binary.display()));
 
+    let lambda_image = |repository: &str, dockerfile: &'static str| {
+        let tag = run_tag(repository);
+        let (arch, context, work_dir) = (&arch, &context, &work_dir);
+        async move {
+            docker_build(arch, dockerfile, None, &[], &tag, context, work_dir).await;
+            tag
+        }
+    };
     let tag = match image {
         Image::InternalApi => {
-            let tag = run_tag(INTERNAL_API_IMAGE);
-            docker_build(
-                &arch,
-                "internal-api/Dockerfile.lambda.debian",
-                None,
-                &[],
-                &tag,
-                &context,
-                &work_dir,
-            )
-            .await;
-            tag
+            lambda_image(INTERNAL_API_IMAGE, "internal-api/Dockerfile.lambda.debian").await
+        }
+        Image::Reconciler => {
+            lambda_image(RECONCILER_IMAGE, "reconciler/Dockerfile.lambda.debian").await
         }
         Image::Runner => runner_image(&arch, &context, &work_dir).await,
     };
