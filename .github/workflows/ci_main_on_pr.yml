@@ -34,11 +34,21 @@ jobs:
     name: Ok to Auto-merge
     needs: ci
     if: ${{ always() && !github.event.pull_request.draft }}
-    permissions: {}
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-slim
     steps:
-      - name: Fail if any dependency failed, was cancelled, or was skipped
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        run: exit 1
-      - name: Auto-merge allowed
-        run: echo "Auto-merge allowed"
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Fails if any CI job failed or was cancelled. A macOS job that never got
+      # a runner is accepted.
+      - name: Check CI jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: .github/scripts/ci_gate.sh build '^CI / '

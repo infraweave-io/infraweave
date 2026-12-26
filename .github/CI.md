@@ -16,17 +16,33 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 | `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` (`mode: build`) |
 | `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
 
-On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
+On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml` (see [Gates](#gates)).
 
-`ci_main.yml` does three things:
+`ci_main.yml` does four things:
 
 1. **Run CI** – Calls the reusable `ci.yml` workflow with:
    - `release_branch: main`
    - `release` / `pre_release` according to the chosen mode
 2. **Docs** – Calls `docs.yml`; it deploys to GitHub Pages only for a `release` run on `main`.
-3. **Release** (only on `main` when mode is `release` or `pre-release`) – Calls `release.yml` to create the GitHub release and optionally publish to PyPI.
+3. **Ok to Release** (only when mode is `release` or `pre-release`) – Checks that every CI job succeeded (see [Gates](#gates)).
+4. **Release** (only on `main` when mode is `release` or `pre-release`, after **Ok to Release**) – Calls `release.yml` to create the GitHub release and optionally publish to PyPI.
 
 So for **this** repo, “the main branch” is `main`. In a fork, you would add a similar entry-point workflow that uses **your** default branch (see [Fork setup](#fork-setup)).
+
+### Gates
+
+macOS runners are scarce. When GitHub has none to give, the job ends as cancelled without having run a step. macOS is therefore best effort in `build` runs (pull requests, pushes, manual builds) and mandatory for `release` and `pre-release`.
+
+| Gate | Job without a macOS runner | Any other failed or cancelled job | Skipped job |
+|------|----------------------------|-----------------------------------|-------------|
+| **Ok to Auto-merge** (pull requests) | Accepted, with a warning | Fails | Accepted |
+| **Ok to Release** (`release`, `pre-release`) | Fails | Fails | Fails |
+
+- Both run `ci_gate.sh`, which reads each job's conclusion from the API. `needs.<job>.result` cannot tell these cases apart.
+- Only jobs whose runner label starts with `macos` are best effort. A custom label set through `RUNNERS` is not.
+- In `build` runs, Docker and docs run even if a macOS job got no runner. They still wait for it to finish or give up.
+- The run itself still shows as failed when a macOS job got no runner. The gate is what counts.
+- If a release is blocked by a missing runner, use **Re-run failed jobs**.
 
 ### Reusable workflows (called by `ci.yml` or directly)
 
@@ -132,6 +148,7 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
+| **ci_gate.sh** | Decides from each job's conclusion whether CI is OK to merge (`build`) or release (`release`). See [Gates](#gates). |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
