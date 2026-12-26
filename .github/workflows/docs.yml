@@ -6,6 +6,18 @@ on:
   workflow_call:
     secrets: {}
     inputs:
+      binaries_target:
+        description: "Name of the binaries (from the plan) whose CLI generates the CLI reference"
+        required: true
+        type: string
+      wheel_target:
+        description: "Name of the wheel (from the plan) that documents the Python SDK"
+        required: true
+        type: string
+      runner:
+        description: "Runner that can run both"
+        required: true
+        type: string
       publish:
         description: "Deploy the built site to GitHub Pages"
         required: false
@@ -16,7 +28,7 @@ permissions: {}
 
 jobs:
   build-docs:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     permissions:
       contents: read
       pull-requests: write
@@ -34,13 +46,13 @@ jobs:
       - name: Download CLI binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: binaries-linux-amd64-musl
+          name: binaries-${{ inputs.binaries_target }}
           path: bin
 
       - name: Download Python wheels
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: wheels-maturin-action-linux-amd64
+          name: wheels-maturin-action-${{ inputs.wheel_target }}
           path: wheels
 
       - name: Create virtual environment
@@ -54,9 +66,11 @@ jobs:
           pip install --no-deps --no-index --only-binary :all: --find-links wheels infraweave
 
       - name: Generate CLI documentation
+        env:
+          CLI: bin/cli-${{ inputs.binaries_target }}
         run: |
-          chmod +x bin/cli-linux-amd64-musl
-          PROVIDER=none ./bin/cli-linux-amd64-musl generate-docs > docs/cli-reference.md
+          chmod +x "$CLI"
+          PROVIDER=none "./$CLI" generate-docs > docs/cli-reference.md
 
       - name: Build MkDocs site
         run: |

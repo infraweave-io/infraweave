@@ -1,29 +1,37 @@
 name: E2E Test (Reusable)
 
-# Called from ci.yml once the build and test jobs are done. Runs the end-to-end
-# tests (integration-tests/tests/e2e) with the nextest archive that build-tests
-# in test.yml made and the binaries from binaries.yml, so nothing is compiled
-# here and the binaries tested are the ones a release ships. See
+# Called from platform.yml once that platform's binaries and test archive are
+# built. Runs the end-to-end tests (integration-tests/tests/e2e) from the archive
+# build-tests.yml made, with the binaries from binaries.yml, so nothing is
+# compiled here and the binaries tested are the ones a release ships. See
 # integration-tests/README.md.
 on:
   workflow_call:
     secrets: {}
+    inputs:
+      platform:
+        required: true
+        type: string
+        description: Platform name from PLATFORMS, used in artifact names and RUNNERS keys
+      runner:
+        required: true
+        type: string
+        description: Runner label, unless RUNNERS or RUNNER_DEFAULT override it
+      binaries_target:
+        required: true
+        type: string
+        description: Name of the binaries (from the plan) to test
 
 permissions:
   contents: read
   packages: read
 
 env:
-  DOCKER_IMAGE_MIRROR: ghcr.io/${{ github.repository }}
-  # Keep in step with test.yml, which builds the archive and the cached nextest.
-  NEXTEST_VERSION: 0.9.152
-  # The integration-tests crate's e2e binary; test.yml's shards leave it out.
+  # The same mirror as test.yml.
+  DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
+  BINARIES_TARGET: ${{ inputs.binaries_target }}
+  # The integration-tests crate's e2e binary; integration-test.yml's shards leave it out.
   E2E_FILTER: "package(integration-tests) & binary(e2e)"
-  # rust-cache hashes every CARGO* variable into its key, so these must be the
-  # same as in test.yml to restore its "test" cache, which holds nextest.
-  CARGO_TERM_VERBOSE: true
-  CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: always
 
 jobs:
   # InfraWeave's own Terraform (terraform/aws) installed into floci with IAM
@@ -31,11 +39,18 @@ jobs:
   # to test yet.
   e2e:
     name: e2e (aws)
-    # The runner must have the nextest archive's architecture, so it is picked
-    # as test.yml picks the runner of build-tests, which makes the archive. The
-    # binaries downloaded below follow the runner.
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    # The runner must have the architecture of the nextest archive and of the
+    # binaries, so it is picked as build-tests.yml picks its runner.
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')[format('e2e:{0}', inputs.platform)] || fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_DEFAULT || inputs.runner }}
     steps:
+      # A runner override can put this job on another architecture.
+      - name: Check that the binaries match this runner
+        run: |
+          case "$RUNNER_ARCH:$BINARIES_TARGET" in
+            ARM64:*arm64* | X64:*amd64*) ;;
+            *) echo "::error::Binaries for $BINARIES_TARGET don't run on a $RUNNER_ARCH runner. Test the matching platform (CI_PROFILES) or fix RUNNERS / RUNNER_DEFAULT"; exit 1 ;;
+          esac
+
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -54,35 +69,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "test"
-          save-if: false
-
-      - name: Install nextest (should exist in cache)
-        run: |
-          cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
-          cargo clean
-
-      - name: Download archive
+      # The archive and the cargo-nextest that made it. Artifacts lose the
+      # executable bit.
+      - name: Download tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nextest-archive
+          name: nextest-archive-${{ inputs.platform }}
 
-      # The musl build for the runner's architecture, which must be among the
-      # targets binaries.yml builds (vars.TARGETS).
-      - name: Pick the binaries for this runner
-        run: |
-          case "$RUNNER_ARCH" in
-            ARM64) target=linux-arm64-musl ;;
-            X64) target=linux-amd64-musl ;;
-            *) echo "::error::No binaries for runner architecture $RUNNER_ARCH"; exit 1 ;;
-          esac
-          echo "BINARIES_TARGET=$target" >> "$GITHUB_ENV"
+      - name: Make nextest executable
+        run: chmod +x cargo-nextest
 
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -94,7 +89,7 @@ jobs:
         run: |
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          cargo nextest run --archive-file nextest-archive.tar.zst --profile ci \
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
             -E "$E2E_FILTER" -j 4
         env:
           PROVIDER: aws
@@ -105,6 +100,6 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-e2e-aws
+          name: junit-${{ inputs.platform }}-e2e-aws
           path: target/nextest/ci/junit.xml
           if-no-files-found: warn

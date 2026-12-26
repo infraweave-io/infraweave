@@ -14,6 +14,11 @@ on:
           - pre-release
           - release
         default: build
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Release modes ignore it"
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -23,7 +28,6 @@ jobs:
     permissions:
       contents: write
       packages: write
-      actions: read
       id-token: write
       attestations: write
       pages: write
@@ -31,3 +35,4 @@ jobs:
     uses: ./.github/workflows/ci_main.yml
     with:
       mode: ${{ inputs.mode }}
+      profile: ${{ inputs.profile }}

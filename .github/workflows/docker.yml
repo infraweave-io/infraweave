@@ -1,5 +1,9 @@
 name: Build Docker Image (Reusable)
 
+# Builds every image for one platform, on a runner of that architecture. Called
+# from each platform leg (platform.yml). With push, the images are uploaded by
+# digest only, without a tag: docker-publish.yml tags them once every leg is
+# done. See "Docker images" in .github/CI.md.
 on:
   workflow_call:
     secrets: {}
@@ -9,73 +13,47 @@ on:
         type: string
         description: Version of the CLI to build (e.g., 0.1.0)
       push:
-        required: false
+        required: true
         type: boolean
-        description: Should images be pushed to ghcr.io
-        default: false
-  workflow_dispatch:
-    inputs:
-      version:
-        required: false
+        description: Upload the images to ghcr.io, by digest
+      platform:
+        required: true
         type: string
-        description: Version of the CLI to build (e.g., 0.1.0)
-        default: 0.0.0-manual
-      push:
-        required: false
-        type: boolean
-        description: Should images be pushed to ghcr.io
-        default: false
-      binaries_from:
-        required: false
+        description: Docker platform to build, e.g. linux/arm64
+      images:
+        required: true
         type: string
-        description: Run_id of workflow that produced binaries
+        description: JSON array of the images to build, from the plan
+      runner:
+        required: true
+        type: string
+        description: Runner label with this platform's architecture
+      binaries_target:
+        required: true
+        type: string
+        description: Name of the binaries (from the plan) that go into the images
 
 permissions:
   contents: read
 
 env:
-  GHCR_REGISTRY: ghcr.io
-  GHCR_REPO: ${{ github.repository }}
   DOCKER_BUILD_SUMMARY: false
 
 jobs:
-  setup:
-    runs-on: ubuntu-slim
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      
-      - name: Validate required binaries
-        env:
-          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
-          TARGETS: ${{ vars.TARGETS }}
-          BINARIES: ${{ vars.BINARIES }}
-        run: .github/scripts/docker_validate-binaries.sh
-        shell: bash
-      
-      - name: Setup build matrix
-        id: set-matrix
-        env:
-          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
-        run: .github/scripts/docker_setup-build-matrix.sh
-        shell: bash
-
   build:
-    name: Build images for ${{ matrix.name }}
-    needs: setup
-    runs-on: ubuntu-latest
+    name: Build image ${{ matrix.label }}
+    runs-on: ${{ inputs.runner }}
     permissions:
       packages: write
       contents: read
-      actions: read
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
-      matrix: 
-        include: ${{ fromJson(needs.setup.outputs.matrix) }}
+      matrix:
+        include: ${{ fromJson(inputs.images) }}
+    env:
+      PLATFORMS: ${{ inputs.platform }}
+      # Base images are pulled from this GHCR mirror (pull only; built images go to REGISTRY).
+      IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,17 +61,8 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: binaries-${{ inputs.binaries_target }}
           path: binaries
-          pattern: binaries-*
-          merge-multiple: true
-          run-id: ${{ inputs.binaries_from || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-        with:
-          platforms: all
-          cache-image: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -103,83 +72,62 @@ jobs:
       - name: Log into GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          registry: ${{ env.GHCR_REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Sanitize version for Docker tag
+      # Variables the bake files read. Tags don't allow "+", image names no upper case.
+      - name: Set bake variables
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          SANITIZED_VERSION="${INPUT_VERSION}"
-          SANITIZED_VERSION=${SANITIZED_VERSION//+/-}
-          echo "SANITIZED_VERSION=${SANITIZED_VERSION}" >> $GITHUB_ENV
+          {
+            echo "VERSION=${INPUT_VERSION//+/-}"
+            echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)"
+          } >> "$GITHUB_ENV"
 
-      - name: Read OpenTofu version
-        run: echo "TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)" >> "$GITHUB_ENV"
+      - name: Resolve bake target
+        id: resolve
+        env:
+          BAKE_FILE: ${{ matrix.bake-file }}
+          BAKE_TARGET: ${{ matrix.name }}
+        run: .github/scripts/docker_resolve-target.sh
 
+      # An image pushed by digest must be named without a tag.
       - name: "Build with bake, push: ${{ inputs.push }}"
         id: bake
         uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         with:
           source: .
           files: ${{ matrix.bake-file }}
-          push: ${{ inputs.push }}
-          targets: ${{ matrix.name }}
+          targets: ${{ steps.resolve.outputs.target }}
           set: |
-            *.output=type=image,oci-mediatypes=true,push=${{ inputs.push }}
+            ${{ steps.resolve.outputs.target }}.tags=${{ steps.resolve.outputs.image }}
+            ${{ steps.resolve.outputs.target }}.output=type=image,oci-mediatypes=true${{ inputs.push && ',push-by-digest=true,name-canonical=true,push=true' || ',push=false' }}
         env:
           BUILDX_NO_DEFAULT_ATTESTATIONS: 1
-          REGISTRY: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REPO }}
-          VERSION: ${{ env.SANITIZED_VERSION }}
-          TOFU_VERSION: ${{ env.TOFU_VERSION }}
-          # Base images are pulled from this GHCR mirror (pull only; built images go to REGISTRY).
-          IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
-          PLATFORMS: ${{ join(matrix.platforms, ',') }}
 
-      # From bake's metadata: the multi-arch index (target "*-multiarch") as step
-      # outputs, and one "<digest>  <image>" line per per-arch image.
-      - name: Collect image digests
-        id: digests
-        if: ${{ inputs.push && github.event_name != 'pull_request' }}
+      - name: Write image digest
+        id: digest
+        if: ${{ inputs.push }}
         env:
           METADATA: ${{ steps.bake.outputs.metadata }}
+          TARGET: ${{ steps.resolve.outputs.target }}
+          IMAGE: ${{ steps.resolve.outputs.image }}
         run: |
-          images=$(echo "$METADATA" | jq -c '
-            [ to_entries[]
-              | select(.value | type == "object")
-              | select(.value["containerimage.digest"] and .value["image.name"])
-              | { target: .key,
-                  name: (.value["image.name"] | split(",")[0] | sub(":[^:/]+$"; "")),
-                  digest: .value["containerimage.digest"] } ]')
-          echo "$images" | jq .
+          name="${PLATFORMS//\//-}"
+          jq -e '.[env.TARGET]["containerimage.digest"]
+            | select(. != null)
+            | {image: env.IMAGE, platform: env.PLATFORMS, digest: .}' <<< "$METADATA" | tee "$name.json"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
-          index=$(echo "$images" | jq -c '[.[] | select(.target | endswith("-multiarch"))]')
-          test "$(echo "$index" | jq length)" -eq 1
-          echo "index_name=$(echo "$index" | jq -r '.[0].name')" >> "$GITHUB_OUTPUT"
-          echo "index_digest=$(echo "$index" | jq -r '.[0].digest')" >> "$GITHUB_OUTPUT"
-
-          echo "$images" | jq -r '.[] | select(.target | endswith("-multiarch") | not)
-            | "\(.digest | sub("^sha256:"; ""))  \(.name)"' > per-arch-digests.txt
-          test -s per-arch-digests.txt
-
-      # Signed SLSA build provenance for the multi-arch index, pushed to GHCR as
-      # an OCI referrer next to the image (the index itself is not modified),
-      # so registry-side tools like cosign or Kyverno can find it.
-      # Verify with: gh attestation verify oci://<image>:<tag> --repo <owner>/<repo>
-      - name: Attest multi-arch image
-        if: ${{ inputs.push && github.event_name != 'pull_request' }}
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      - name: Upload image digest
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-name: ${{ steps.digests.outputs.index_name }}
-          subject-digest: ${{ steps.digests.outputs.index_digest }}
-          push-to-registry: true
-          create-storage-record: false
-
-      # Per-arch images (what Lambda/Fargate run). push-to-registry takes one
-      # subject per call, so these are signed together and stored in GitHub.
-      - name: Attest per-arch images
-        if: ${{ inputs.push && github.event_name != 'pull_request' }}
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-checksums: per-arch-digests.txt
+          name: image.${{ matrix.label }}.${{ steps.digest.outputs.name }}
+          path: ${{ steps.digest.outputs.name }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14

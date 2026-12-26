@@ -18,6 +18,11 @@ on:
         description: "Branch to treat as the release branch (e.g. main, master)"
         required: true
         type: string
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Pull requests and releases always use their own"
+        required: false
+        type: string
+        default: ""
     outputs:
       version:
         description: "Calculated version from calculate-version job"
@@ -25,6 +30,15 @@ on:
       base_tag:
         description: "Base tag from calculate-version job"
         value: ${{ jobs.calculate-version.outputs.base_tag }}
+      docs_binaries:
+        description: "Binaries target to build the docs with"
+        value: ${{ jobs.plan.outputs.docs_binaries }}
+      docs_wheel:
+        description: "Wheel target to build the docs with"
+        value: ${{ jobs.plan.outputs.docs_wheel }}
+      docs_runner:
+        description: "Runner to build the docs on"
+        value: ${{ jobs.plan.outputs.docs_runner }}
   workflow_dispatch:
     inputs:
       release:
@@ -42,6 +56,11 @@ on:
         required: false
         type: string
         default: "main"
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Pull requests and releases always use their own"
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -55,54 +74,127 @@ jobs:
       pre_release: ${{ inputs.pre_release || false }}
       release_branch: ${{ inputs.release_branch }}
 
-  build:
+  # Picks the platforms (os/arch) and their test suites from CI_PROFILES, and
+  # looks up what each needs to build, so the legs need no setup jobs. See
+  # "Platforms and profiles" in .github/CI.md.
+  plan:
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
+      docker_images: ${{ steps.plan.outputs.docker_images }}
+      docs_binaries: ${{ steps.plan.outputs.docs_binaries }}
+      docs_wheel: ${{ steps.plan.outputs.docs_wheel }}
+      docs_runner: ${{ steps.plan.outputs.docs_runner }}
+      # Releases always push. Pushes to the release branch and pull requests do
+      # if their variable is set; a fork's pull request can't, its token is
+      # read-only. See "Docker images" in .github/CI.md.
+      push_images: >-
+        ${{
+          (github.ref == format('refs/heads/{0}', inputs.release_branch)
+            && (inputs.release || inputs.pre_release
+              || (github.event_name == 'push' && vars.PUSH_MAIN_IMAGE == 'true')))
+          || (github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && vars.PUSH_PR_IMAGE == 'true')
+        }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup plan
+        id: plan
+        env:
+          # The profile input can't replace pr or release: a release must
+          # build everything.
+          PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || ((inputs.release || inputs.pre_release) && 'release' || (inputs.profile || 'build')) }}
+          PLATFORMS: ${{ vars.PLATFORMS }}
+          CI_PROFILES: ${{ vars.CI_PROFILES }}
+          # No longer used, passed on so that the script can say so.
+          TARGETS: ${{ vars.TARGETS }}
+          BINARIES: ${{ vars.BINARIES }}
+          PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
+          DOCKER_IMAGES: ${{ vars.DOCKER_IMAGES }}
+          RUNNERS: ${{ vars.RUNNERS }}
+          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
+        run: .github/scripts/ci_setup-plan.sh
+
+  lint:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lint.yml
+
+  sdist:
     needs: calculate-version
     permissions:
       contents: read
-    uses: ./.github/workflows/binaries.yml
+    uses: ./.github/workflows/sdist.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
 
-  test:
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/test.yml
-
-  docker:
-    needs: [calculate-version, build, test]
+  # One leg per platform, skipped if the profile doesn't select it. Fixed jobs
+  # instead of a matrix: GitHub draws everything inside a matrix as one block.
+  # The legs don't wait for each other. A new platform also goes in LEGS in
+  # ci_setup-plan.sh and in the needs of docker-publish.
+  linux-arm64:
+    needs: [calculate-version, plan]
+    if: ${{ fromJson(needs.plan.outputs.platforms)['linux-arm64'] != null }}
     permissions:
       contents: read
       packages: write
-      actions: read
+    uses: ./.github/workflows/platform.yml
+    with:
+      version: ${{ needs.calculate-version.outputs.version }}
+      push_images: ${{ needs.plan.outputs.push_images == 'true' }}
+      platform: ${{ toJson(fromJson(needs.plan.outputs.platforms)['linux-arm64']) }}
+
+  linux-amd64:
+    needs: [calculate-version, plan]
+    if: ${{ fromJson(needs.plan.outputs.platforms)['linux-amd64'] != null }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/platform.yml
+    with:
+      version: ${{ needs.calculate-version.outputs.version }}
+      push_images: ${{ needs.plan.outputs.push_images == 'true' }}
+      platform: ${{ toJson(fromJson(needs.plan.outputs.platforms)['linux-amd64']) }}
+
+  macos-arm64:
+    needs: [calculate-version, plan]
+    if: ${{ fromJson(needs.plan.outputs.platforms)['macos-arm64'] != null }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/platform.yml
+    with:
+      version: ${{ needs.calculate-version.outputs.version }}
+      push_images: ${{ needs.plan.outputs.push_images == 'true' }}
+      platform: ${{ toJson(fromJson(needs.plan.outputs.platforms)['macos-arm64']) }}
+
+  # Fan-in: tags the images the legs already built and uploaded. No leg may have
+  # failed (skipped is fine) and lint must be green, except on pull requests:
+  # there they only need to be finished, so a change can be tried out while its
+  # tests fail.
+  docker-publish:
+    needs: [calculate-version, plan, lint, linux-arm64, linux-amd64, macos-arm64]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.plan.outputs.push_images == 'true'
+        && needs.plan.outputs.docker_images != '[]'
+        && needs.plan.result == 'success'
+        && needs.calculate-version.result == 'success'
+        && (github.event_name == 'pull_request'
+          || !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')))
+      }}
+    permissions:
+      contents: read
+      packages: write
       id-token: write
       attestations: write
-    uses: ./.github/workflows/docker.yml
+    uses: ./.github/workflows/docker-publish.yml
     with:
       version: ${{ needs.calculate-version.outputs.version }}
-      push: >-
-        ${{
-          ((inputs.release || inputs.pre_release)
-            && github.ref == format('refs/heads/{0}', inputs.release_branch))
-          || (github.event_name == 'pull_request'
-            && vars.PUSH_PR_IMAGE == 'true')
-        }}
-
-  wheels:
-    needs: [calculate-version]
-    permissions:
-      contents: read
-    uses: ./.github/workflows/wheels-maturin-action.yml
-    with:
-      version: ${{ needs.calculate-version.outputs.version }}
-
-  # The end-to-end tests run the binaries the build job made. They need only
-  # the musl build for their runner's architecture, so another target's failed
-  # build doesn't skip them.
-  e2e-test:
-    needs: [build, test]
-    if: ${{ !cancelled() && needs.test.result == 'success' }}
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/e2e-test.yml
+      images: ${{ needs.plan.outputs.docker_images }}

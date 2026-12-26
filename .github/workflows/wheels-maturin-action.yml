@@ -8,13 +8,10 @@ on:
         required: true
         type: string
         description: Version of the Python package to build (e.g., 0.1.0)
-  workflow_dispatch:
-    inputs:
-      version:
-        required: false
+      target:
+        required: true
         type: string
-        description: Version of the Python package to build (e.g., 0.1.0)
-        default: 0.0.0-manual
+        description: "Target to build, as JSON from the plan: name, rust_target and runner"
 
 env:
   VERSION: ${{ inputs.version }}
@@ -27,84 +24,11 @@ env:
 permissions: {}
 
 jobs:
-  setup:
-    runs-on: ubuntu-slim
-    permissions:
-      contents: read
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-
-      - name: Validate targets
-        env:
-          TARGETS: ${{ vars.TARGETS }}
-          PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
-        run: .github/scripts/wheels_validate-targets.sh
-        shell: bash
-      
-      - name: Setup build matrix
-        id: set-matrix
-        env:
-          TARGETS: ${{ vars.TARGETS }}
-          PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
-          RUNNERS: ${{ vars.RUNNERS }}
-          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
-        run: .github/scripts/wheels_setup-build-matrix.sh
-        shell: bash
-  
-  sdist:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Set version in Cargo.toml
-        shell: bash
-        run: |
-          cargo update --workspace --locked --quiet
-          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-          rm -f Cargo.toml.bak
-          cargo update --workspace --offline
-
-      - name: Update pyproject.toml
-        shell: bash
-        run: |
-          sed -i.bak 's/maturin==[0-9][0-9.]*/maturin==1.11.5/' infraweave_py/pyproject.toml
-          sed -i.bak 's/^version = ".*"/dynamic = ["version"]/' infraweave_py/pyproject.toml
-          rm -f infraweave_py/pyproject.toml.bak
-      
-      - name: Build sdist
-        uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
-        with:
-          command: sdist
-          args: --out dist --manifest-path infraweave_py/Cargo.toml
-      
-      - name: Upload sdist
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-sdist
-          path: dist
-
   build:
-    name: Build wheel (${{ matrix.name }})
-    needs: setup
+    name: Build wheel (${{ fromJson(inputs.target).name }})
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJson(inputs.target).runner }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,7 +39,7 @@ jobs:
         id: rust
         uses: ./.github/actions/setup-rust
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ fromJson(inputs.target).rust_target }}
 
       - name: Set version in Cargo.toml
         shell: bash
@@ -128,7 +52,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "wheels-${{ matrix.rust_target }}"
+          shared-key: "wheels-${{ fromJson(inputs.target).rust_target }}"
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           cache-bin: ${{ runner.os != 'macOS' }}
       
@@ -146,28 +70,28 @@ jobs:
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
           rust-toolchain: ${{ steps.rust.outputs.toolchain }}
-          target: ${{ matrix.rust_target }}
+          target: ${{ fromJson(inputs.target).rust_target }}
           args: --release --out dist -i ${{ env.PY_VERSIONS }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
-          manylinux: ${{ endsWith(matrix.rust_target, 'musl') && 'musllinux_1_2' || '2_28' }}
+          manylinux: ${{ endsWith(fromJson(inputs.target).rust_target, 'musl') && 'musllinux_1_2' || '2_28' }}
           before-script-linux: which yum &> /dev/null && yum install -y perl-core
       
       - name: Build wheels (windows)
         if: runner.os == 'Windows'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
-          target: ${{ matrix.rust_target }}
+          target: ${{ fromJson(inputs.target).rust_target }}
           args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
       
       - name: Build wheels (macos)
         if: runner.os == 'macOS'
         uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
         with:
-          target: ${{ matrix.rust_target }}
+          target: ${{ fromJson(inputs.target).rust_target }}
           args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheels-maturin-action-${{ matrix.name }}
+          name: wheels-maturin-action-${{ fromJson(inputs.target).name }}
           path: dist
           retention-days: 14

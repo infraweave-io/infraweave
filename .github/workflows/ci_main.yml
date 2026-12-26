@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: build
+      profile:
+        description: "Profile from CI_PROFILES for build mode (empty: build). Pull requests and releases always use their own"
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -25,7 +30,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/ci.yml
@@ -33,6 +37,7 @@ jobs:
       release_branch: main
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
+      profile: ${{ inputs.profile }}
 
   docs:
     name: Docs
@@ -44,6 +49,9 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/docs.yml
     with:
+      binaries_target: ${{ needs.run-ci.outputs.docs_binaries }}
+      wheel_target: ${{ needs.run-ci.outputs.docs_wheel }}
+      runner: ${{ needs.run-ci.outputs.docs_runner }}
       publish: ${{ github.ref == 'refs/heads/main' && inputs.mode == 'release' }}
 
   release:

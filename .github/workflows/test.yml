@@ -1,9 +1,24 @@
 name: Test (Reusable)
 
+# Called from platform.yml, once per platform that runs tests. Runs the archive
+# that build-tests.yml made with the cargo-nextest that comes with it, so these
+# jobs need no Rust toolchain.
 on:
   workflow_call:
     secrets: {}
-  workflow_dispatch:
+    inputs:
+      platform:
+        required: true
+        type: string
+        description: Platform name from PLATFORMS, used in artifact names and RUNNERS keys
+      runner:
+        required: true
+        type: string
+        description: Runner label, unless RUNNERS or RUNNER_DEFAULT override it
+      suites:
+        required: true
+        type: string
+        description: JSON array of the suites to run. This workflow has unit and integration
 
 permissions:
   contents: read
@@ -16,100 +31,16 @@ env:
   DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
   # syft image for --generate-sbom (utils/src/terraform.rs), from the same mirror
   INFRAWEAVE_SYFT_IMAGE: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}/syft:v1.44.0
-  CARGO_TERM_VERBOSE: true
-  K8S_OPENAPI_ENABLED_VERSION: v1.33
-  NEXTEST_VERSION: 0.9.152
-  # The end-to-end tests: the integration-tests crate's e2e binary. They run in
-  # e2e-test.yml, the integration-test shards leave them out. Keep in step with
-  # E2E_FILTER there.
-  E2E_FILTER: "package(integration-tests) & binary(e2e)"
-  # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
-  CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: always
 
-# runs-on: the repository variable RUNNERS (JSON object, keyed by job id)
-# picks the runner for one job, else RUNNER_DEFAULT, else ubuntu-24.04-arm.
-# build-tests, unit-tests, integration-test and e2e-test.yml's e2e share one
-# nextest archive, so their runners must have the same architecture. See
-# "Runners" in .github/CI.md.
+# runs-on: the repository variable RUNNERS (JSON object, keyed by
+# "<job id>:<platform>" or by job id) picks the runner for one job, else
+# RUNNER_DEFAULT, else the platform's runner. The jobs that run the archive need
+# runners of the same architecture as build-tests. See "Runners" in
+# .github/CI.md.
 jobs:
-  lint:
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['lint'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Run fmt
-        run: cargo fmt --check
-
-      - name: Check Cargo.lock up to date
-        if: ${{ !cancelled() }}
-        id: check-cargo-lock
-        run: cargo update --workspace --locked --quiet
-
-      - name: Rust Cache
-        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "lint"
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-
-      # -q: this workflow sets CARGO_TERM_VERBOSE, which would print every compiler call.
-      - name: Run clippy
-        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
-        run: cargo clippy --locked --workspace -q --no-deps --all-targets
-
-  build-tests:
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['build-tests'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Free up disk space
-        uses: ./.github/actions/free-disk-space
-        with:
-          level: "standard"
-
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Check Cargo.lock up to date
-        run: cargo update --workspace --locked --quiet
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "test"
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-
-      - name: Install cargo-deny
-        run: cargo install cargo-deny@0.20.2 --locked
-
-      - name: Run cargo deny check advisories
-        run: cargo deny check advisories --show-stats --hide-inclusion-graph
-
-      - name: Run cargo deny check bans licenses sources
-        run: cargo deny check bans licenses sources --show-stats --hide-inclusion-graph
-
-      - name: Install nextest
-        run: cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
-
-      - name: Build nextest archive
-        run: cargo nextest archive --archive-file nextest-archive.tar.zst --cargo-profile ci-tests --locked
-
-      - name: Upload nextest archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nextest-archive
-          path: nextest-archive.tar.zst
-          retention-days: 7
-
   unit-tests:
-    needs: build-tests
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['unit-tests'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    if: ${{ contains(fromJson(inputs.suites), 'unit') }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')[format('unit-tests:{0}', inputs.platform)] || fromJson(vars.RUNNERS || '{}')['unit-tests'] || vars.RUNNER_DEFAULT || inputs.runner }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,24 +58,15 @@ jobs:
         with:
           tofu_version: ${{ env.TOFU_VERSION }}
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "test"
-          save-if: false
-
-      - name: Install nextest (should exist in cache)
-        run: |
-          cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
-          cargo clean
-
-      - name: Download archive
+      # The archive and the cargo-nextest that made it. Artifacts lose the
+      # executable bit.
+      - name: Download tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nextest-archive
+          name: nextest-archive-${{ inputs.platform }}
+
+      - name: Make nextest executable
+        run: chmod +x cargo-nextest
 
       # Unit tests plus the hermetic integration-test targets of every crate
       # except integration-tests (which needs Docker and runs in its own job).
@@ -153,116 +75,46 @@ jobs:
           # The chat eval suite talks to a stub API on loopback; keep it off any proxy.
           NO_PROXY: 127.0.0.1,localhost
         run: >-
-          cargo nextest run --archive-file nextest-archive.tar.zst
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst
           -E "kind(lib) + kind(bin) + (kind(test) - package(integration-tests))"
 
-  integration-test:
-    name: integration (${{ matrix.provider.PROVIDER }}, ${{ matrix.shard.name }})
-    needs: [build-tests]
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['integration-test'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
-    env:
-      FILTER: ${{ matrix.shard.filter }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Split by test module so the heavy tests divide evenly and each shared
-        # fixture (one per module) is seeded on one runner only.
-        # The repository variable TEST_SHARDS (JSON array of {name, filter})
-        # replaces this default split, e.g. more shards on smaller runners.
-        # Its filters together must select every integration test exactly
-        # once; see .github/CI.md.
-        shard: >-
-          ${{ fromJson(vars.TEST_SHARDS || '[
-            {"name":"operator-runner","filter":"package(integration-tests) & (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"},
-            {"name":"stack-module","filter":"package(integration-tests) - (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"}
-          ]') }}
-        provider:
-          - PROVIDER: aws
-            INFRAWEAVE_ENV: dev
-            INFRAWEAVE_API_FUNCTION: function
-            AWS_ACCESS_KEY_ID: dummy
-            AWS_SECRET_ACCESS_KEY: dummy
-            AWS_REGION: us-west-2
-            TEST_MODE: true
-            CONCURRENCY_LIMIT: 1
-            # One job per vCPU; more only slows every test down
-            JOBS: 4
-          - PROVIDER: azure
-            INFRAWEAVE_ENV: dev
-            INFRAWEAVE_API_FUNCTION: function
-            AZURE_CLIENT_ID: dummy
-            AZURE_CLIENT_SECRET: dummy
-            AZURE_TENANT_ID: dummy
-            REGION: westus2
-            TEST_MODE: true
-            CONCURRENCY_LIMIT: 1
-            # Each Azure test also runs a Python test API container
-            JOBS: 4
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  integration-aws:
+    name: integration (aws)
+    if: ${{ contains(fromJson(inputs.suites), 'integration') }}
+    uses: ./.github/workflows/integration-test.yml
+    with:
+      platform: ${{ inputs.platform }}
+      runner: ${{ inputs.runner }}
+      provider: aws
+      provider_env: >-
+        {
+          "PROVIDER": "aws",
+          "INFRAWEAVE_ENV": "dev",
+          "INFRAWEAVE_API_FUNCTION": "function",
+          "AWS_ACCESS_KEY_ID": "dummy",
+          "AWS_SECRET_ACCESS_KEY": "dummy",
+          "AWS_REGION": "us-west-2",
+          "TEST_MODE": "true",
+          "CONCURRENCY_LIMIT": "1"
+        }
 
-      - name: Read OpenTofu version
-        # Single source of truth: .tofu-version. Also sets the OpenTofu image
-        # for run_terraform_provider_lock, from the same mirror.
-        run: |
-          TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)
-          echo "TOFU_VERSION=${TOFU_VERSION}" >> "$GITHUB_ENV"
-          echo "INFRAWEAVE_TF_IMAGE=${DOCKER_IMAGE_MIRROR,,}/opentofu:${TOFU_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
-        with:
-          tofu_version: ${{ env.TOFU_VERSION }}
-
-      - name: Docker Login
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "test"
-          save-if: false
-
-      - name: Install nextest (should exist in cache)
-        run: |
-          cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
-          cargo clean
-
-      - name: Download archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nextest-archive
-
-      - name: Run nextest
-        # The end-to-end tests run in e2e-test.yml.
-        run: |
-          export INFRAWEAVE_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/download-cache"
-          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
-          mkdir -p "$INFRAWEAVE_DOWNLOAD_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
-          cargo nextest run --archive-file nextest-archive.tar.zst --profile ci \
-            -E "($FILTER) - ($E2E_FILTER)" -j "${{ vars.TEST_JOBS || matrix.provider.JOBS }}"
-        env: ${{ matrix.provider }}
-
-      - name: Upload JUnit report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: junit-${{ matrix.provider.PROVIDER }}-${{ matrix.shard.name }}
-          # Written under the workspace's target dir, not the extracted archive.
-          path: target/nextest/ci/junit.xml
-          if-no-files-found: warn
-
-      - name: Disk usage
-        # No disk cleanup in this job; shows the headroom left after the tests.
-        if: ${{ !cancelled() }}
-        run: |
-          df -h /
-          docker system df
+  integration-azure:
+    name: integration (azure)
+    if: ${{ contains(fromJson(inputs.suites), 'integration') }}
+    uses: ./.github/workflows/integration-test.yml
+    with:
+      platform: ${{ inputs.platform }}
+      runner: ${{ inputs.runner }}
+      provider: azure
+      provider_env: >-
+        {
+          "PROVIDER": "azure",
+          "INFRAWEAVE_ENV": "dev",
+          "INFRAWEAVE_API_FUNCTION": "function",
+          "AZURE_CLIENT_ID": "dummy",
+          "AZURE_CLIENT_SECRET": "dummy",
+          "AZURE_TENANT_ID": "dummy",
+          "REGION": "westus2",
+          "TEST_MODE": "true",
+          "CONCURRENCY_LIMIT": "1"
+        }

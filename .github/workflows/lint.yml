@@ -1,0 +1,78 @@
+name: Lint (Reusable)
+
+# Checks that give the same result on every platform, so ci.yml runs them once
+# and not in each platform leg.
+on:
+  workflow_call:
+    secrets: {}
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_VERBOSE: true
+  K8S_OPENAPI_ENABLED_VERSION: v1.33
+  # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+# runs-on: see "Runners" in .github/CI.md.
+jobs:
+  lint:
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['lint'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: ./.github/actions/setup-rust
+
+      - name: Run fmt
+        run: cargo fmt --check
+
+      - name: Check Cargo.lock up to date
+        if: ${{ !cancelled() }}
+        id: check-cargo-lock
+        run: cargo update --workspace --locked --quiet
+
+      - name: Rust Cache
+        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "lint"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      # -q: this workflow sets CARGO_TERM_VERBOSE, which would print every compiler call.
+      - name: Run clippy
+        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
+        run: cargo clippy --locked --workspace -q --no-deps --all-targets
+
+  cargo-deny:
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    env:
+      DENY_VERSION: 0.20.2
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: ./.github/actions/setup-rust
+
+      # Holds the installed cargo-deny.
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # With the version: a cache that matches exactly is not saved again, so
+          # a new version would be compiled on every run.
+          shared-key: "cargo-deny-${{ env.DENY_VERSION }}"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Install cargo-deny
+        run: cargo install "cargo-deny@$DENY_VERSION" --locked
+
+      - name: Run cargo deny check advisories
+        run: cargo deny check advisories --show-stats --hide-inclusion-graph
+
+      - name: Run cargo deny check bans licenses sources
+        run: cargo deny check bans licenses sources --show-stats --hide-inclusion-graph

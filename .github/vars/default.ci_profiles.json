@@ -1,0 +1,16 @@
+{
+    "pr": {
+        "linux-arm64": ["unit", "integration", "e2e"],
+        "linux-amd64": []
+    },
+    "build": {
+        "linux-arm64": ["unit", "integration", "e2e"],
+        "linux-amd64": [],
+        "macos-arm64": []
+    },
+    "release": {
+        "linux-arm64": ["unit", "integration", "e2e"],
+        "linux-amd64": [],
+        "macos-arm64": []
+    }
+}

@@ -1,0 +1,75 @@
+name: Build Tests (Reusable)
+
+# Called from platform.yml, once per platform that runs tests. Compiles every
+# test into one nextest archive. test.yml and e2e-test.yml run it, so each can
+# start as soon as the archive is there.
+on:
+  workflow_call:
+    secrets: {}
+    inputs:
+      platform:
+        required: true
+        type: string
+        description: Platform name from PLATFORMS, used in artifact names and RUNNERS keys
+      runner:
+        required: true
+        type: string
+        description: Runner label, unless RUNNERS or RUNNER_DEFAULT override it
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_VERBOSE: true
+  K8S_OPENAPI_ENABLED_VERSION: v1.33
+  # Keep in step with .config/nextest.toml.
+  NEXTEST_VERSION: 0.9.152
+  # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+# runs-on: as in test.yml.
+jobs:
+  build-tests:
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')[format('build-tests:{0}', inputs.platform)] || fromJson(vars.RUNNERS || '{}')['build-tests'] || vars.RUNNER_DEFAULT || inputs.runner }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free up disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          level: "standard"
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: ./.github/actions/setup-rust
+
+      - name: Check Cargo.lock up to date
+        run: cargo update --workspace --locked --quiet
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "test"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          cache-bin: ${{ runner.os != 'macOS' }}
+
+      - name: Install nextest
+        run: cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
+
+      - name: Build nextest archive
+        run: cargo nextest archive --archive-file nextest-archive.tar.zst --cargo-profile ci-tests --locked
+
+      # The jobs that run the archive use this same nextest, without Rust.
+      - name: Add nextest
+        run: cp "$(command -v cargo-nextest)" cargo-nextest
+
+      - name: Upload nextest archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-${{ inputs.platform }}
+          path: |
+            cargo-nextest
+            nextest-archive.tar.zst
+          if-no-files-found: error
+          retention-days: 7

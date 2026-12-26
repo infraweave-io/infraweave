@@ -1,0 +1,94 @@
+name: Platform (Reusable)
+
+# One os/arch from build to test. ci.yml has a job per platform that calls this,
+# so a job here only ever waits for its own platform. Every platform has the same
+# jobs; what its profile entry doesn't select is skipped. See
+# "Platforms and profiles" in .github/CI.md.
+on:
+  workflow_call:
+    secrets: {}
+    inputs:
+      version:
+        required: true
+        type: string
+        description: Version to build (e.g., 0.1.0)
+      platform:
+        required: true
+        type: string
+        description: "This platform's entry from the plan, as JSON. The keys are listed in ci_setup-plan.sh"
+      push_images:
+        required: true
+        type: boolean
+        description: Upload this platform's images by digest, for docker-publish.yml to tag. They are always built
+
+permissions: {}
+
+jobs:
+  binaries:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/binaries.yml
+    with:
+      version: ${{ inputs.version }}
+      target: ${{ toJson(fromJson(inputs.platform).binaries) }}
+
+  wheel:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wheels-maturin-action.yml
+    with:
+      version: ${{ inputs.version }}
+      target: ${{ toJson(fromJson(inputs.platform).wheel) }}
+
+  # Every suite runs from this archive.
+  build-tests:
+    if: ${{ fromJson(inputs.platform).suites[0] != null }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-tests.yml
+    with:
+      platform: ${{ fromJson(inputs.platform).name }}
+      runner: ${{ fromJson(inputs.platform).runner }}
+
+  # Unit and integration tests.
+  test:
+    needs: build-tests
+    if: ${{ contains(fromJson(inputs.platform).suites, 'unit') || contains(fromJson(inputs.platform).suites, 'integration') }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/test.yml
+    with:
+      platform: ${{ fromJson(inputs.platform).name }}
+      runner: ${{ fromJson(inputs.platform).runner }}
+      suites: ${{ toJson(fromJson(inputs.platform).suites) }}
+
+  e2e:
+    needs: [binaries, build-tests]
+    if: ${{ contains(fromJson(inputs.platform).suites, 'e2e') }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/e2e-test.yml
+    with:
+      platform: ${{ fromJson(inputs.platform).name }}
+      runner: ${{ fromJson(inputs.platform).runner }}
+      binaries_target: ${{ fromJson(inputs.platform).binaries.name }}
+
+  # The Python SDK test goes here: needs [wheel, build-tests], if the suites contain
+  # 'python'. Add 'python' to SUITES in ci_setup-plan.sh with it.
+
+  docker:
+    needs: binaries
+    if: ${{ fromJson(inputs.platform).docker != '' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      version: ${{ inputs.version }}
+      push: ${{ inputs.push_images }}
+      platform: ${{ fromJson(inputs.platform).docker }}
+      images: ${{ toJson(fromJson(inputs.platform).images) }}
+      runner: ${{ fromJson(inputs.platform).runner }}
+      binaries_target: ${{ fromJson(inputs.platform).binaries.name }}
