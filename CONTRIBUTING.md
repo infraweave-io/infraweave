@@ -128,6 +128,23 @@ If you discover a security vulnerability in Infraweave, please report it private
 
 We are committed to providing a welcoming and inclusive environment for all contributors. Please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
+
+
+
+
+
+## How work is picked
+
+Work is organised around the current milestone goal. The milestone describes the outcome we are aiming for, and its issues are the pieces of work that move us towards that outcome. If you are looking for something to do, start with the current milestone rather than picking a random open issue.
+
+Issues that are ready to be worked on are marked Ready on the project board. A Ready issue should have enough detail to start without guessing at the intended behaviour. If an issue is not Ready, or its scope is unclear, please ask a question on the issue before writing code.
+
+Before you start, comment on the issue to say you would like to take it. This avoids two people doing the same work at the same time. If someone has already claimed an issue, please choose another Ready issue or ask whether help is still needed.
+
+Small fixes, such as a typo or a broken link, do not need an issue first. For anything larger, including new features and changes to behaviour, please open or claim an issue first so the approach can be agreed before you spend time on it.
+
+If you are unsure where to start, or you cannot find a suitable Ready issue, ask in the issue tracker or in the project discussions. Tell us what you are interested in and roughly how much time you have, and we will try to point you at a good first task.
+
 ---
 
 Thank you for contributing to Infraweave!
