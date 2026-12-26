@@ -68,6 +68,12 @@ tests.
   through the API. floci's ECS records runner tasks without starting them. Where a read needs
   something the runner leaves behind (its log), the test writes it as the runner would. Running
   the runner itself is covered by the `runner::` tests.
+- `reconciler::` tests run the reconciler Lambda as its schedule would (the schedule itself is
+  set a year apart so it doesn't race them): a deployment due in each workload account gets a
+  refresh-only plan in its own account and is leased while it runs, one with `autoRemediate` an
+  apply, and one whose runner still runs is skipped with its lease renewed. As in `http::`, the
+  deployments are made through the web API and the runners only recorded; the test writes what a
+  finished apply leaves behind (status, next drift check) as the runner would.
 - `http_runner::` tests go on where `http::` stops: on a second install, whose ECS starts the
   runner image built from this checkout as a task in workload account A, as on Fargate (task role
   credentials, awslogs). The runner reaches the central tables, buckets and topic across accounts

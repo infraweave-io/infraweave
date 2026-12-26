@@ -12,7 +12,8 @@
 //! The harness installs with account-root credentials, which floci does not
 //! subject to IAM enforcement. Everything a test checks must run as a role:
 //! start from [`AwsHarness::api_role_config`], the internal-api Lambda's role,
-//! or go through the web API, where the Lambda runs as that role.
+//! or go through the web API, where the Lambda runs as that role, or run the
+//! reconciler Lambda ([`AwsHarness::run_reconciler`]), which runs as its own.
 //!
 //! floci listens on the same port inside its container as on the host, so the
 //! URLs it hands out (token issuer, API endpoint, presigned URLs, the endpoint
@@ -58,7 +59,8 @@ const INSTALL_SPEEDUP: &str = "aws=10";
 pub const API_ROLE: &str = "infraweave_api_role-dev";
 /// The internal-api Lambda behind the web API.
 pub const API_FUNCTION: &str = "infraweave-central-api-dev";
-/// Role the reconciler Lambda runs as, in the central account.
+/// The reconciler Lambda in the central account, and the role it runs as.
+pub const RECONCILER_FUNCTION: &str = "infraweave-reconciler-dev";
 pub const RECONCILER_ROLE: &str = "infraweave_reconciler_role-dev";
 /// The workload accounts' runner cluster.
 pub const RUNNER_CLUSTER: &str = "terraform-ecs-cluster-dev";
@@ -279,8 +281,44 @@ impl AwsHarness {
 
     /// Everything the internal-api Lambda has logged so far.
     pub async fn full_api_log(&self) -> String {
+        self.function_log(API_FUNCTION).await
+    }
+
+    /// One run of the reconciler, as its schedule would start it; returns
+    /// what the run reports (`found`, `started`, ...). The schedule itself is
+    /// too far apart to fire during a run (see the platform stage).
+    pub async fn run_reconciler(&self) -> serde_json::Value {
+        let lambda = aws_sdk_lambda::Client::new(&self.root_config(&self.central_account_id));
+        let response = lambda
+            .invoke()
+            .function_name(RECONCILER_FUNCTION)
+            .payload(aws_sdk_lambda::primitives::Blob::new(b"{}".to_vec()))
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("Failed to invoke the reconciler: {e:?}"));
+        let payload = response
+            .payload()
+            .map(|payload| String::from_utf8_lossy(payload.as_ref()).into_owned())
+            .unwrap_or_default();
+        if let Some(error) = response.function_error() {
+            panic!(
+                "The reconciler failed ({error}): {payload}\nReconciler log:\n{}",
+                self.reconciler_log().await
+            );
+        }
+        serde_json::from_str(&payload)
+            .unwrap_or_else(|e| panic!("The reconciler returned {payload:?}: {e}"))
+    }
+
+    /// The reconciler Lambda's log so far, for failure messages.
+    pub async fn reconciler_log(&self) -> String {
+        tail(&self.function_log(RECONCILER_FUNCTION).await, 80)
+    }
+
+    /// Everything the Lambda `function` in the central account has logged so far.
+    async fn function_log(&self, function: &str) -> String {
         let logs = aws_sdk_cloudwatchlogs::Client::new(&self.root_config(&self.central_account_id));
-        let group = format!("/aws/lambda/{API_FUNCTION}");
+        let group = format!("/aws/lambda/{function}");
         let Ok(streams) = logs
             .describe_log_streams()
             .log_group_name(&group)

@@ -136,7 +136,8 @@ module "central" {
   internal_api_telemetry_exporter = "none"
   reconciler_image_uri            = var.reconciler_image_uri
   reconciler_telemetry_exporter   = "none"
-  # Too far apart for the reconciler to run during the tests.
+  # Tests run the reconciler themselves, each when its deployments are due; a
+  # scheduled run in between would start their checks first.
   driftcheck_schedule_expression = "rate(365 days)"
   # As an operator would configure it: one named user may publish anything;
   # users named s3-publisher-* only the s3bucket module, on the dev track.
