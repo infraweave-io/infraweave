@@ -71,7 +71,7 @@ jobs:
         env:
           RELEASE_ASSETS: ${{ vars.RELEASE_ASSETS }}
         run: |
-          ASSETS="${RELEASE_ASSETS:-./binaries/cli-* ./wheels/*cp313-cp313*}"
+          ASSETS="${RELEASE_ASSETS:-./binaries/cli-* ./wheels/*cp311-abi3*}"
           # shellcheck disable=SC2086 # ASSETS holds globs to expand
           sha256sum $ASSETS | sed 's|  .*/|  |' > SHA256SUMS
           cat SHA256SUMS

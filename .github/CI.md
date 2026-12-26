@@ -38,7 +38,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
 | **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the binaries from binaries.yml. |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
-| **wheels-maturin-action.yml** | Builds Python wheels. |
+| **wheels-maturin-action.yml** | Builds one abi3 Python wheel per target (Python 3.11 and newer). |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
 
 ### Image mirror: `image_mirror.yml`
