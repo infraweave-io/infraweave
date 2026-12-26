@@ -2,10 +2,10 @@
 
 Terraform modules that install InfraWeave on AWS:
 
-- [`central`](central): the central account (API, catalog tables and buckets, the roles the
-  API assumes per request).
+- [`central`](central): the central account (API, reconciler, catalog tables and buckets, the
+  roles the API and the reconciler assume per project).
 - [`workload`](workload): each workload account (ECS cluster and runner task, the roles the
-  central API chains into, the reconciler).
+  central API and the reconciler chain into).
 
 They were copied from
 [terraform-aws-infraweave-central](https://github.com/infraweave-io/terraform-aws-infraweave-central)
