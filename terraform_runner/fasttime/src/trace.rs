@@ -3,6 +3,7 @@
 
 use crate::arch::{self, Regs};
 use crate::filter::{TRACE_EPOLL, TRACE_FUTEX};
+use crate::speedup::is_provider;
 use crate::{elf, ptrace};
 use libc::pid_t;
 use std::fs::File;
@@ -330,14 +331,6 @@ fn scale_millis(ms: i32, factor: i64) -> Option<i32> {
     (ms > 0).then(|| ((ms as i64 + factor - 1) / factor) as i32)
 }
 
-/// Whether `file_name` is the provider binary `name` (terraform-provider-NAME),
-/// with or without the version (_vX.Y.Z): `aws` is not `awscc`.
-fn is_provider(file_name: &[u8], name: &[u8]) -> bool {
-    file_name
-        .strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"_"))
-}
-
 /// A stop for a stop signal that is a group-stop rather than its delivery.
 fn is_group_stop(pid: pid_t, sig: i32) -> bool {
     matches!(
@@ -375,15 +368,6 @@ fn monotonic_ns() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn providers_match_by_name_with_or_without_the_version() {
-        let aws = b"terraform-provider-aws";
-        assert!(is_provider(b"terraform-provider-aws_v6.0.0_x5", aws));
-        assert!(is_provider(b"terraform-provider-aws", aws));
-        assert!(!is_provider(b"terraform-provider-awscc_v1.0.0", aws));
-        assert!(!is_provider(b"tofu", aws));
-    }
 
     #[test]
     fn timeouts_are_divided_and_rounded_up() {

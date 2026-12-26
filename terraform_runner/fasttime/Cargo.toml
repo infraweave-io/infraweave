@@ -9,6 +9,12 @@ publish = false
 [dependencies]
 libc = "0.2"
 
+# What the binary loads into the command on macOS; empty elsewhere.
+[lib]
+name = "fasttime_preload"
+path = "src/preload.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "e2e"
 harness = false
@@ -19,6 +25,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Not a member of the repository's workspace: it only builds for Linux, and the
-# runner image builds it on its own (../Dockerfile.fasttime.alpine).
+# Not a member of the repository's workspace: the runner image builds it on its
+# own (../Dockerfile.fasttime.alpine).
 [workspace]
