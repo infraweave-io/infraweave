@@ -136,14 +136,35 @@ impl AwsHarness {
 
     /// The internal-api Lambda's own credentials: a session of [`API_ROLE`].
     pub async fn api_role_config(&self) -> SdkConfig {
-        let root = self.root_config(&self.central_account_id);
+        self.assumed_role_config(&self.central_account_id, API_ROLE, "e2e-lambda")
+            .await
+    }
+
+    /// A session of `role_name` in `account`, standing in for the service the
+    /// role trusts (an ECS task's role, a Lambda's): the role is made to trust
+    /// the root of `account` too.
+    pub async fn service_role_config(&self, account: &str, role_name: &str) -> SdkConfig {
+        trust_harness_as(self, account, role_name).await;
+        self.assumed_role_config(account, role_name, "e2e-service")
+            .await
+    }
+
+    /// A session of `role_name` in `account`, assumed by the account's root,
+    /// which the role must trust.
+    async fn assumed_role_config(
+        &self,
+        account: &str,
+        role_name: &str,
+        session_name: &str,
+    ) -> SdkConfig {
+        let root = self.root_config(account);
         let response = aws_sdk_sts::Client::new(&root)
             .assume_role()
-            .role_arn(self.role_arn(&self.central_account_id, API_ROLE))
-            .role_session_name("e2e-lambda")
+            .role_arn(self.role_arn(account, role_name))
+            .role_session_name(session_name)
             .send()
             .await
-            .expect("Failed to assume the API role");
+            .unwrap_or_else(|e| panic!("Failed to assume {role_name} in {account}: {e:?}"));
         let config = self.config(session_credentials(response.credentials()));
 
         // Requests that only appear to run as the role prove nothing.
@@ -151,14 +172,11 @@ impl AwsHarness {
             .get_caller_identity()
             .send()
             .await
-            .expect("Failed to read the API role session's identity");
-        let expected = format!(
-            "arn:aws:sts::{}:assumed-role/{}/",
-            self.central_account_id, API_ROLE
-        );
+            .unwrap_or_else(|e| panic!("Failed to read the {role_name} session's identity: {e:?}"));
+        let expected = format!("arn:aws:sts::{account}:assumed-role/{role_name}/");
         assert!(
             identity.arn().unwrap_or_default().starts_with(&expected),
-            "Expected a session of {API_ROLE}, got {:?}",
+            "Expected a session of {role_name} in {account}, got {:?}",
             identity.arn()
         );
         config
