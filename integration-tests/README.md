@@ -76,7 +76,8 @@ incremental afterwards). To skip that, set `INFRAWEAVE_INTERNAL_API_BINARY` to a
 `internal-api-aws-unified` for the Docker host (`*-unknown-linux-musl`), or
 `INFRAWEAVE_INTERNAL_API_IMAGE` to a ready image. The Terraform roots are in
 [`tests/e2e/terraform/aws`](tests/e2e/terraform/aws); see [`tests/e2e/harness.rs`](tests/e2e/harness.rs)
-for how they are applied. In CI they run in `e2e-test.yml`, with the Lambda and runner
+for how they are applied, with the AWS provider's waits shortened by
+[`fasttime`](../terraform_runner/fasttime). In CI they run in `e2e-test.yml`, with the Lambda and runner
 binaries from `binaries.yml`. On Azure they skip.
 
 ## 🔋 What is included?
