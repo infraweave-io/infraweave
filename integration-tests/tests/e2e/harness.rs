@@ -535,8 +535,8 @@ enum Image {
     /// The internal-api Lambda, as the release builds it: the static musl
     /// binary in `internal-api/Dockerfile.lambda.debian`.
     InternalApi,
-    /// The runner, as the release builds it: the static musl binary, OpenTofu,
-    /// OPA and fasttime in `terraform_runner/Dockerfile.runner.alpine`.
+    /// The runner, as the release builds it: the static musl binary, OpenTofu
+    /// and OPA in `terraform_runner/Dockerfile.runner.alpine`.
     Runner,
 }
 
@@ -630,8 +630,8 @@ async fn shared_image(image: Image) -> String {
     tag
 }
 
-/// The runner image: the release's tofu, OPA and fasttime stages, then the
-/// runner stage on top of them.
+/// The runner image: the release's tofu and OPA stages, then the runner stage
+/// on top of them. Without fasttime, like the image that production runs.
 async fn runner_image(arch: &str, context: &Path, work_dir: &Path) -> String {
     let tofu_version = std::fs::read_to_string(workspace_dir().join(".tofu-version"))
         .expect("Failed to read .tofu-version");
@@ -660,27 +660,14 @@ async fn runner_image(arch: &str, context: &Path, work_dir: &Path) -> String {
         work_dir,
     )
     .await;
-    // Built from its sources in the workspace.
-    let fasttime = run_tag("infraweave-test/runner-fasttime");
-    docker_build(
-        arch,
-        "terraform_runner/Dockerfile.fasttime.alpine",
-        Some("fasttime"),
-        &[],
-        &fasttime,
-        &workspace_dir(),
-        work_dir,
-    )
-    .await;
     let runner = run_tag(RUNNER_IMAGE);
     docker_build(
         arch,
         "terraform_runner/Dockerfile.runner.alpine",
-        None,
+        Some("runner"),
         &[
             format!("--build-context=tofu=docker-image://{tofu}"),
             format!("--build-context=opa=docker-image://{opa}"),
-            format!("--build-context=fasttime=docker-image://{fasttime}"),
         ],
         &runner,
         context,
@@ -900,24 +887,40 @@ async fn trust_harness_as(harness: &AwsHarness, account: &str, role_name: &str) 
         .unwrap_or_else(|e| panic!("Failed to let the harness assume {role_name}: {e:?}"));
 }
 
-/// Where [`build_fasttime`] puts the runner's fasttime, built for this host.
+/// Names a ready fasttime for this machine (not for the Docker host).
+const FASTTIME_BINARY_VAR: &str = "INFRAWEAVE_FASTTIME_BINARY";
+
+/// The fasttime that runs the harness's tofu: the ready one, else the one
+/// [`build_fasttime`] builds.
 fn fasttime() -> PathBuf {
-    fasttime_target_dir().join("release").join("fasttime")
+    std::env::var_os(FASTTIME_BINARY_VAR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fasttime_target_dir().join("release").join("fasttime"))
 }
 
 fn fasttime_target_dir() -> PathBuf {
     workspace_dir().join("target").join("fasttime")
 }
 
-/// Builds fasttime, which runs the harness's tofu; seconds the first time.
+/// Builds fasttime for this machine, unless `INFRAWEAVE_FASTTIME_BINARY` names
+/// a ready one; seconds the first time.
 async fn build_fasttime(work_dir: &Path) {
+    if std::env::var_os(FASTTIME_BINARY_VAR).is_some() {
+        let ready = fasttime();
+        assert!(
+            ready.is_file(),
+            "{FASTTIME_BINARY_VAR} names {}, which is not a file",
+            ready.display()
+        );
+        return;
+    }
     run_logged(
         tokio::process::Command::new("cargo")
             .current_dir(workspace_dir().join("terraform_runner").join("fasttime"))
             .args(["build", "--release", "--locked", "--target-dir"])
             .arg(fasttime_target_dir()),
         &work_dir.join("fasttime-build.log"),
-        "build of fasttime",
+        &format!("build of fasttime (set {FASTTIME_BINARY_VAR} to skip it)"),
     )
     .await;
 }

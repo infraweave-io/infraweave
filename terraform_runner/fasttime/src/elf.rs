@@ -50,7 +50,7 @@ pub fn find_symbol(img: &[u8], name: &str) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arch::{jump, VDSO_CLOCK_GETTIME};
+    use crate::arch::{JUMP_LEN, VDSO_CLOCK_GETTIME};
 
     #[test]
     fn finds_clock_gettime_in_our_own_vdso_and_it_works() {
@@ -60,7 +60,7 @@ mod tests {
             unsafe { std::slice::from_raw_parts(start as *const u8, (end - start) as usize) };
 
         let (off, size) = find_symbol(vdso, VDSO_CLOCK_GETTIME).expect("symbol");
-        assert!(size as usize >= jump(0).len(), "{size} bytes");
+        assert!(size as usize >= JUMP_LEN, "{size} bytes");
         type ClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> i32;
         let mut ts = libc::timespec {
             tv_sec: 0,

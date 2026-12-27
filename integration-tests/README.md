@@ -83,8 +83,10 @@ incremental afterwards). To skip that, set `INFRAWEAVE_INTERNAL_API_BINARY` to a
 `INFRAWEAVE_INTERNAL_API_IMAGE` to a ready image. The Terraform roots are in
 [`tests/e2e/terraform/aws`](tests/e2e/terraform/aws); see [`tests/e2e/harness.rs`](tests/e2e/harness.rs)
 for how they are applied, with the AWS provider's waits shortened by
-[`fasttime`](../terraform_runner/fasttime). In CI they run in `e2e-test.yml`, with the Lambda and runner
-binaries from `binaries.yml`. On Azure they skip.
+[`fasttime`](../terraform_runner/fasttime). The harness builds fasttime with `cargo`, unless
+`INFRAWEAVE_FASTTIME_BINARY` names one built for this machine (on macOS, with its library next to
+it). In CI they run in `e2e-test.yml`, with the Lambda and runner binaries from `binaries.yml` and
+the fasttime from `fasttime.yml`. On Azure they skip.
 
 ## 🔋 What is included?
 

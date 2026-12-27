@@ -69,8 +69,14 @@ jobs:
       packages: read
     uses: ./.github/workflows/test.yml
 
+  # fasttime has its own workflow because it is outside the Cargo workspace.
+  fasttime:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fasttime.yml
+
   docker:
-    needs: [calculate-version, build, test]
+    needs: [calculate-version, build, fasttime, test]
     permissions:
       contents: read
       packages: write
@@ -96,11 +102,11 @@ jobs:
     with:
       version: ${{ needs.calculate-version.outputs.version }}
 
-  # The end-to-end tests run the binaries the build job made. They need only
-  # the musl build for their runner's architecture, so another target's failed
-  # build doesn't skip them.
+  # The end-to-end tests run the binaries the build and fasttime jobs made. They
+  # need only the musl builds for their runner's architecture, so another
+  # target's failed build doesn't skip them.
   e2e-test:
-    needs: [build, test]
+    needs: [build, fasttime, test]
     if: ${{ !cancelled() && needs.test.result == 'success' }}
     permissions:
       contents: read

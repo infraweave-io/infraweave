@@ -60,7 +60,8 @@ so the deployed API never links that code.
 
 Deployments (plan/apply) take the deployed path: `start_runner` assumes the
 workload roles and launches an ECS task, which floci runs as a runner container
-(`--runner-image`, defaulting to the published runner for the CLI version) on
+(`--runner-image`, defaulting to the published runner for the CLI version, or
+its `-fasttime` variant with `--speedup`) on
 the `infraweave-local` Docker network. Terraform in that container talks to
 floci. The local API seeds what the central and workload accounts would have:
 the access roles, ECS cluster, runner task definition, log group and SSM

@@ -21,9 +21,26 @@ mod imp {
     /// orig_rax: -1 while injecting, so the kernel won't restart a system call.
     pub const ORIG_NR: Option<usize> = Some(15);
 
-    /// `movabs $target, %rax; jmp *%rax`
-    pub fn jump(target: u64) -> Vec<u8> {
-        [&[0x48, 0xb8][..], &target.to_le_bytes(), &[0xff, 0xe0]].concat()
+    /// All the room there may be: some kernels' clock_gettime is only a jump.
+    pub const JUMP_LEN: usize = 5;
+
+    /// `jmp target`, to run at `from`; None if it is more than 2 GiB away.
+    pub fn jump(from: u64, target: u64) -> Option<Vec<u8>> {
+        let distance = target.wrapping_sub(from + JUMP_LEN as u64) as i64;
+        let distance = i32::try_from(distance).ok()?;
+        Some([&[0xe9][..], &distance.to_le_bytes()].concat())
+    }
+
+    /// Addresses to try to map the stub at, for `jump` to reach it from a vDSO
+    /// at `start..end`. Above it there is little but free space; far below it,
+    /// clear of the stack, in case it is at the end of the address space.
+    pub fn stub_addresses(start: u64, end: u64) -> Vec<u64> {
+        const MIB: u64 = 1 << 20;
+        [0, 1, 16, 256]
+            .map(|mib| end + mib * MIB)
+            .into_iter()
+            .chain([1024, 1536].map(|mib| start.saturating_sub(mib * MIB)))
+            .collect()
     }
 
     // SysV ABI: clockid in rdi, struct timespec * in rsi, result in rax.
@@ -86,10 +103,17 @@ mod imp {
     pub const PC: usize = 32;
     pub const ORIG_NR: Option<usize> = None;
 
-    /// `ldr x16, #8; br x16; .quad target`
-    pub fn jump(target: u64) -> Vec<u8> {
+    pub const JUMP_LEN: usize = 16;
+
+    /// `ldr x16, #8; br x16; .quad target`, which reaches any address.
+    pub fn jump(_from: u64, target: u64) -> Option<Vec<u8>> {
         let ldr_br = [0x5800_0050u32.to_le_bytes(), 0xd61f_0200u32.to_le_bytes()];
-        [ldr_br.as_flattened(), &target.to_le_bytes()].concat()
+        Some([ldr_br.as_flattened(), &target.to_le_bytes()].concat())
+    }
+
+    /// Where to map the stub: anywhere.
+    pub fn stub_addresses(_start: u64, _end: u64) -> Vec<u64> {
+        vec![0]
     }
 
     // AAPCS64: clockid in x0, struct timespec * in x1, result in x0.
@@ -218,6 +242,58 @@ mod tests {
                 t - base
             );
         });
+    }
+
+    #[test]
+    fn jump_reaches_the_stub_from_another_page() {
+        let base = now(None, CLOCK_MONOTONIC).1;
+        with_stub(base, 1, |f| {
+            let target = f as usize as u64;
+            for at in stub_addresses(target, target + 4096) {
+                // SAFETY: maps a fresh page, never over another, puts the jump
+                // in it and calls that as the function it jumps to.
+                unsafe {
+                    let fixed = if at == 0 {
+                        0
+                    } else {
+                        libc::MAP_FIXED_NOREPLACE
+                    };
+                    let page = libc::mmap(
+                        at as *mut libc::c_void,
+                        4096,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | fixed,
+                        -1,
+                        0,
+                    );
+                    if page == libc::MAP_FAILED {
+                        continue; // taken, or past the end of the address space
+                    }
+                    let code = jump(page as u64, target).expect("too far");
+                    assert_eq!(code.len(), JUMP_LEN);
+                    std::ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
+                    let rx = libc::PROT_READ | libc::PROT_EXEC;
+                    assert_eq!(libc::mprotect(page, 4096, rx), 0);
+                    let jumped = std::mem::transmute::<*mut libc::c_void, ClockGettime>(page);
+                    let (rc, t) = now(Some(jumped), CLOCK_MONOTONIC);
+                    libc::munmap(page, 4096);
+                    assert!(rc == 0 && t >= base);
+                    return;
+                }
+            }
+            panic!("no page near the stub");
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn jump_is_relative_and_refuses_what_it_cannot_reach() {
+        let from = 0x7fff_0000_0000;
+        assert_eq!(jump(from, from + 5), Some(vec![0xe9, 0, 0, 0, 0]));
+        assert_eq!(jump(from, from), Some(vec![0xe9, 0xfb, 0xff, 0xff, 0xff]));
+        assert!(jump(from, from + (1 << 31)).is_some());
+        assert_eq!(jump(from, from + (1 << 31) + 5), None);
+        assert_eq!(jump(from, from - (1 << 31)), None);
     }
 
     #[test]

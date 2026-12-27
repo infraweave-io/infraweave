@@ -44,6 +44,16 @@ fn published_image(repo: &str) -> String {
     format!("{}:{}", repo, env!("APP_VERSION").replace('+', "-"))
 }
 
+/// The published runner image. Only its -fasttime variant can speed providers up.
+fn default_runner_image(speedup: bool) -> String {
+    let image = published_image(DEFAULT_RUNNER_IMAGE_REPO);
+    if speedup {
+        format!("{image}-fasttime")
+    } else {
+        image
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn up(
     port: u16,
@@ -83,7 +93,7 @@ pub async fn up(
     }
 
     let image = image.unwrap_or_else(|| published_image(DEFAULT_IMAGE_REPO));
-    let runner_image = runner_image.unwrap_or_else(|| published_image(DEFAULT_RUNNER_IMAGE_REPO));
+    let runner_image = runner_image.unwrap_or_else(|| default_runner_image(!speedup.is_empty()));
     ensure_image(&runner_image)?;
     let floci_image = floci_image.unwrap_or_else(|| FLOCI_IMAGE.to_string());
     ensure_image(&floci_image)?;
@@ -1365,6 +1375,14 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn runner_image_has_fasttime_only_when_sped_up() {
+        let plain = default_runner_image(false);
+        assert!(plain.starts_with("ghcr.io/infraweave-io/infraweave/runner:"));
+        assert!(!plain.contains("fasttime"));
+        assert_eq!(default_runner_image(true), format!("{plain}-fasttime"));
     }
 
     #[test]

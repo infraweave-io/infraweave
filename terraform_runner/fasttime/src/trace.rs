@@ -199,24 +199,37 @@ impl Tracer {
         let symbol = arch::VDSO_CLOCK_GETTIME;
         let (off, size) =
             elf::find_symbol(&img, symbol).ok_or(format!("no {symbol} in its vDSO"))?;
-        let jump_len = arch::jump(0).len() as u64;
+        let jump_len = arch::JUMP_LEN as u64;
         // The jump must not run into the next function.
         if size < jump_len || off + jump_len > img.len() as u64 {
             return Err(format!("{symbol} is too short to patch"));
         }
 
         let prot = (libc::PROT_READ | libc::PROT_EXEC) as u64;
-        let flags = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u64;
-        let mmap = [0, 4096, prot, flags, u64::MAX, 0]; // fd -1
-        let page = self
-            .inject_syscall(pid, &saved, libc::SYS_mmap as u64, mmap, pending)
-            .ok_or("cannot run mmap in it")?;
-        if page >= -4096i64 as u64 {
-            return Err("mmap failed in it".into());
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        let mut mapped = None;
+        for at in arch::stub_addresses(start, end) {
+            // At an address, but never over something else.
+            let fixed = if at == 0 {
+                0
+            } else {
+                libc::MAP_FIXED_NOREPLACE
+            };
+            let mmap = [at, 4096, prot, (flags | fixed) as u64, u64::MAX, 0]; // fd -1
+            let page = self
+                .inject_syscall(pid, &saved, libc::SYS_mmap as u64, mmap, pending)
+                .ok_or("cannot run mmap in it")?;
+            if page < -4096i64 as u64 {
+                if let Some(jump) = arch::jump(start + off, page) {
+                    mapped = Some((page, jump));
+                    break;
+                }
+            }
         }
+        let (page, jump) = mapped.ok_or("cannot map a page near its vDSO")?;
         let stub = arch::stub(monotonic_ns(), self.factor(pid));
         ptrace::write(pid, page, &stub)
-            .and_then(|()| ptrace::write(pid, start + off, &arch::jump(page)))
+            .and_then(|()| ptrace::write(pid, start + off, &jump))
             .map_err(|_| "cannot write to its memory".into())
     }
 

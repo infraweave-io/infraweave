@@ -1,0 +1,59 @@
+name: Build fasttime
+description: >-
+  Test terraform_runner/fasttime, build it as a static musl binary, and upload
+  that as the artifact binaries-fasttime-<name>, with the file named
+  fasttime-<name>. Run it on a runner of the target's architecture: the tests
+  trace real processes.
+inputs:
+  name:
+    description: Target name, e.g. linux-arm64-musl.
+    required: true
+  rust-target:
+    description: The musl target to test and build, e.g. aarch64-unknown-linux-musl.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain (from rust-toolchain.toml)
+      uses: ./.github/actions/setup-rust
+      with:
+        targets: ${{ inputs.rust-target }}
+
+    - name: Test
+      shell: bash
+      working-directory: terraform_runner/fasttime
+      env:
+        BUILD_TARGET: ${{ inputs.rust-target }}
+      run: cargo test --release --locked --target "$BUILD_TARGET"
+
+    # Only the binary: the library is for macOS, and musl targets can't build one.
+    - name: Build
+      shell: bash
+      working-directory: terraform_runner/fasttime
+      env:
+        BUILD_TARGET: ${{ inputs.rust-target }}
+        NAME: ${{ inputs.name }}
+      run: |
+        cargo build --release --locked --bin fasttime --target "$BUILD_TARGET"
+        mkdir -p release
+        cp "target/$BUILD_TARGET/release/fasttime" "release/fasttime-$NAME"
+
+    # It runs on the Ubuntu runners and in the Alpine runner image alike.
+    - name: Check that the binary is static
+      shell: bash
+      env:
+        BINARY: terraform_runner/fasttime/release/fasttime-${{ inputs.name }}
+      run: |
+        headers=$(readelf --program-headers --wide "$BINARY")
+        if grep -q INTERP <<< "$headers"; then
+          echo "::error::$BINARY is dynamically linked"
+          exit 1
+        fi
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: binaries-fasttime-${{ inputs.name }}
+        path: terraform_runner/fasttime/release/*
+        if-no-files-found: error
+        retention-days: 14

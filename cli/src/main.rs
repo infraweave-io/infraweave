@@ -348,7 +348,8 @@ enum LocalCommands {
         #[arg(long)]
         image: Option<String>,
         /// Runner image that plan/apply jobs run in (defaults to the published
-        /// image for this CLI version). Must be pullable or already in the local daemon.
+        /// image for this CLI version). Must be pullable or already in the local
+        /// daemon, and contain fasttime to use --speedup.
         #[arg(long)]
         runner_image: Option<String>,
         /// floci image (defaults to the floci release this CLI is tested with).

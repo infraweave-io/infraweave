@@ -32,12 +32,13 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → build binaries, tests, end-to-end tests, Docker, wheels → optional release. Accepts `release_branch`, `release`, `pre_release`. |
+| **ci.yml** | Orchestrates: version calculation → build binaries, fasttime, tests, end-to-end tests, Docker, wheels → optional release. Accepts `release_branch`, `release`, `pre_release`. |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
-| **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
-| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the binaries from binaries.yml. |
-| **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
+| **fasttime.yml** | Runs cargo-deny on `terraform_runner/fasttime`, which is outside the Cargo workspace and has its own `deny.toml`, and once that passes, tests it and builds it as a static musl binary for linux amd64 and arm64. |
+| **test.yml** | Runs tests (lint, clippy, cargo-deny, build-tests, integration). |
+| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml, the binaries from binaries.yml and the fasttime from fasttime.yml. |
+| **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. A manual run takes the binaries of an earlier run (`binaries_from`); the `runner-fasttime` image needs a full CI run there, because `binaries.yml` alone doesn't build fasttime. |
 | **wheels-maturin-action.yml** | Builds Python wheels. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
 
@@ -142,7 +143,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
 ## Variables and defaults
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
-  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc.
+  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc. `DOCKER_IMAGES` replaces the whole default list, so include `runner-fasttime` if you want that image.
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
@@ -164,24 +165,26 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 ### Runners
 
-The `test.yml` jobs and the `e2e-test.yml` job default to `ubuntu-24.04-arm`; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+The `test.yml` jobs, the `e2e-test.yml` job and the cargo-deny job in `fasttime.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `test.yml` and `e2e-test.yml` job listed below, and `ubuntu-latest` on the build-matrix targets that use it. It never replaces other build-matrix runners such as `macos-latest`.
+- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `test.yml` and `e2e-test.yml` job listed below and on both cargo-deny jobs, and `ubuntu-latest` on the build-matrix targets that use it (`fasttime:linux-amd64-musl` included). It never replaces other build-matrix runners such as `macos-latest`.
 - **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
 
   | Key | Job |
   |-----|-----|
   | `lint` | `test.yml` lint (fmt, clippy) |
-  | `build-tests` | `test.yml` build-tests (cargo deny, nextest archive) |
+  | `cargo-deny` | `test.yml` and `fasttime.yml` cargo-deny |
+  | `build-tests` | `test.yml` build-tests (nextest archive) |
   | `unit-tests` | `test.yml` unit-tests |
   | `integration-test` | `test.yml` integration-test (every provider and shard) |
   | `e2e` | `e2e-test.yml` e2e (the end-to-end tests) |
+  | `fasttime:<target>` | `fasttime.yml` test and build for `linux-arm64-musl` or `linux-amd64-musl`; keep the target's architecture, because the tests run natively |
   | `binaries:<target>` | `binaries.yml` build for one target from `TARGETS`, e.g. `binaries:linux-amd64` |
   | `wheels:<target>` | `wheels-maturin-action.yml` build for one target, e.g. `wheels:linux-amd64` |
 
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml` and `e2e-test.yml`, or the target's `runner` in `TARGETS`).
+Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml`, `e2e-test.yml`, cargo-deny and `fasttime:linux-arm64-musl`, or the target's `runner` in `TARGETS`).
 
 `build-tests` compiles the test binaries that `unit-tests`, `integration-test` and `e2e` run. It uploads them as the `nextest-archive` artifact, together with the `cargo-nextest` binary, so the other three install no Rust toolchain. All four must use runners of the same architecture. To move one of them to another architecture, move all four.
 
