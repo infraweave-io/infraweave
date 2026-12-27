@@ -183,7 +183,7 @@ The `test.yml` jobs and the `e2e-test.yml` job default to `ubuntu-24.04-arm`; th
 
 Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml` and `e2e-test.yml`, or the target's `runner` in `TARGETS`).
 
-`build-tests` compiles the test binaries that `unit-tests` and `integration-test` run, so these three must use runners of the same architecture. To move one of them to another architecture, move all three.
+`build-tests` compiles the test binaries that `unit-tests`, `integration-test` and `e2e` run. It uploads them as the `nextest-archive` artifact, together with the `cargo-nextest` binary, so the other three install no Rust toolchain. All four must use runners of the same architecture. To move one of them to another architecture, move all four.
 
 Example: 4-vCPU x64 runners everywhere (the tests included), but keep lint on a standard runner and build linux-arm64 natively:
 

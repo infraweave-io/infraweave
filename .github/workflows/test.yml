@@ -100,11 +100,19 @@ jobs:
       - name: Build nextest archive
         run: cargo nextest archive --archive-file nextest-archive.tar.zst --cargo-profile ci-tests --locked
 
+      # The jobs that run the archive use this binary, so they need no Rust
+      # toolchain. Uploading drops the executable bit; they set it again.
+      - name: Add nextest to the artifact
+        run: cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" .
+
       - name: Upload nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-archive
-          path: nextest-archive.tar.zst
+          path: |
+            nextest-archive.tar.zst
+            cargo-nextest
+          if-no-files-found: error
           retention-days: 7
 
   unit-tests:
@@ -127,21 +135,7 @@ jobs:
         with:
           tofu_version: ${{ env.TOFU_VERSION }}
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "test"
-          save-if: false
-
-      - name: Install nextest (should exist in cache)
-        run: |
-          cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
-          cargo clean
-
-      - name: Download archive
+      - name: Download archive and nextest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-archive
@@ -152,9 +146,10 @@ jobs:
         env:
           # The chat eval suite talks to a stub API on loopback; keep it off any proxy.
           NO_PROXY: 127.0.0.1,localhost
-        run: >-
-          cargo nextest run --archive-file nextest-archive.tar.zst
-          -E "kind(lib) + kind(bin) + (kind(test) - package(integration-tests))"
+        run: |
+          chmod +x cargo-nextest
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst \
+            -E "kind(lib) + kind(bin) + (kind(test) - package(integration-tests))"
 
   integration-test:
     name: integration (${{ matrix.provider.PROVIDER }}, ${{ matrix.shard.name }})
@@ -222,21 +217,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "test"
-          save-if: false
-
-      - name: Install nextest (should exist in cache)
-        run: |
-          cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
-          cargo clean
-
-      - name: Download archive
+      - name: Download archive and nextest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-archive
@@ -247,7 +228,8 @@ jobs:
           export INFRAWEAVE_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/download-cache"
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
           mkdir -p "$INFRAWEAVE_DOWNLOAD_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
-          cargo nextest run --archive-file nextest-archive.tar.zst --profile ci \
+          chmod +x cargo-nextest
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
             -E "($FILTER) - ($E2E_FILTER)" -j "${{ vars.TEST_JOBS || matrix.provider.JOBS }}"
         env: ${{ matrix.provider }}
 
