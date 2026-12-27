@@ -35,13 +35,13 @@ runs:
       env:
         MANIFEST_PATH: ${{ inputs.manifest-path }}
       run: |
-        cargo deny --manifest-path "$MANIFEST_PATH" check --config "$GITHUB_WORKSPACE/deny.toml" \
-          --show-stats --hide-inclusion-graph advisories
+        cargo deny --manifest-path "$MANIFEST_PATH" --config deny.toml \
+          check --show-stats --hide-inclusion-graph advisories
 
     - name: Run cargo deny check bans licenses sources
       shell: bash
       env:
         MANIFEST_PATH: ${{ inputs.manifest-path }}
       run: |
-        cargo deny --manifest-path "$MANIFEST_PATH" check --config "$GITHUB_WORKSPACE/deny.toml" \
-          --show-stats --hide-inclusion-graph bans licenses sources
+        cargo deny --manifest-path "$MANIFEST_PATH" --config deny.toml \
+          check --show-stats --hide-inclusion-graph bans licenses sources
