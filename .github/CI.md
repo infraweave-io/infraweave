@@ -36,11 +36,13 @@ In the release modes, on `main` only, `ci_main_on_dispatch.yml` calls `release.y
 flowchart LR
   setup --> ab[arm64 binaries] & mb[amd64 binaries] & aw[arm64 wheel] & rest["amd64 wheel, sdist, macos binaries, macos wheel"]
   bt[build-tests] --> unit & integration
-  bt & ab --> e2e
+  bt & ab & af[arm64 fasttime] --> e2e
   bt & aw --> sdk[python-sdk]
   ab & aw --> docs
   deny[cargo-deny] & ab & mb --> images
   lint
+  fdeny[fasttime cargo-deny]
+  mf[amd64 fasttime]
 ```
 
 A job waits only for the jobs whose artifacts it uses; `images` also waits for `cargo-deny`. It doesn't wait for the tests, so a release or pre-release whose tests fail has already pushed and attested its versioned images. The GitHub release, PyPI and the docs do wait for everything.
@@ -49,11 +51,13 @@ A job waits only for the jobs whose artifacts it uses; `images` also waits for `
 |-----|--------------|
 | `setup` | Calculates the version, checks and lists the binaries, and decides whether images are pushed |
 | `lint`, `cargo-deny` | fmt and clippy; advisories, bans, licenses and sources |
+| `fasttime cargo-deny` | The same checks for `terraform_runner/fasttime`, which is outside the workspace and has its own `Cargo.lock` |
 | `<platform> binaries` | The binaries of one target. Linux is built with `cross`, macOS natively |
+| `<platform> fasttime` | Runs the tests of `terraform_runner/fasttime` and builds it as a static musl binary, natively on each architecture. The version is not in it, so these jobs don't wait for `setup` |
 | `<platform> wheel`, `sdist` | The Python package: one wheel per Python version, and the source distribution |
 | `build-tests` | Compiles all tests into one nextest archive, uploaded with the `cargo-nextest` that made it |
 | `unit`, `integration` | Run the archive. Integration tests run in shards, for aws and azure |
-| `e2e` | End-to-end tests with the archive and the arm64 binaries. Installs Rust, because the tests build `terraform_runner/fasttime` |
+| `e2e` | End-to-end tests with the archive, the arm64 binaries and the arm64 fasttime |
 | `python-sdk` | The Python SDK's tests with the archive and the arm64 wheels, once per Python version we release |
 | `docs` | Builds the site. See [Documentation](#documentation) |
 | `images` | Calls `docker.yml`, which builds every image for both architectures. Pushes them for releases, and for pull requests if the repository variable `PUSH_PR_IMAGE` is `true` |
@@ -62,7 +66,7 @@ Three rules keep the run fast and its graph readable:
 
 - **Need only what you use.** Every extra entry in `needs` can delay the job.
 - **No matrix over platforms.** A job that needs a matrix waits for all of it. A matrix is fine where nothing needs just one leg: the integration shards, the Python versions and the images.
-- **Share steps through composite actions** in `.github/actions/` (`build-binaries`, `build-python`, `setup-tests`, ...), not through more workflows. GitHub shortens the names of jobs in nested workflows, which hides the platform.
+- **Share steps through composite actions** in `.github/actions/` (`build-binaries`, `build-fasttime`, `build-python`, `setup-tests`, ...), not through more workflows. GitHub shortens the names of jobs in nested workflows, which hides the platform.
 
 To add a platform, add it to `default.targets.json` and `default.binaries.json`, copy the jobs you need, and add its target to `JOB_TARGETS` in `setup`.
 
@@ -202,7 +206,7 @@ Three repository variables move the jobs that compile or test to other runners, 
 | Key | Job | Default | Replaced by |
 |-----|-----|---------|-------------|
 | `lint` | `lint` | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
-| `cargo-deny` | `cargo-deny` | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
+| `cargo-deny` | `cargo-deny`, `fasttime cargo-deny` | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
 | `build-tests` | `build-tests` | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
 | `unit-tests` | `unit` | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
 | `integration-test` | `integration`, every provider and shard | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
@@ -212,11 +216,14 @@ Three repository variables move the jobs that compile or test to other runners, 
 | `wheels:linux-amd64` | `amd64 wheel` | `ubuntu-latest` | `RUNNER_AMD64` |
 | `binaries:linux-arm64-musl` | `arm64 binaries` | `ubuntu-latest` | `RUNNER_AMD64` |
 | `binaries:linux-amd64-musl` | `amd64 binaries` | `ubuntu-latest` | `RUNNER_AMD64` |
+| `fasttime:linux-arm64-musl` | `arm64 fasttime` | `ubuntu-24.04-arm` | `RUNNER_ARM64` |
+| `fasttime:linux-amd64-musl` | `amd64 fasttime` | `ubuntu-latest` | `RUNNER_AMD64` |
 | `binaries:macos-arm64`, `wheels:macos-arm64` | `macos binaries`, `macos wheel` | `macos-latest` | – |
 
 Keys that match no job are ignored. Keep the architecture of the default:
 
 - `build-tests` compiles the tests that `unit`, `integration`, `e2e` and `python-sdk` run, and the last two also use the arm64 binaries and wheels. They all need arm64.
+- Each fasttime job runs the tests for its own architecture.
 - Both Linux binaries jobs need x64, because the images `cross` builds in exist for x64 only.
 
 Example: larger runners everywhere, but keep lint on a standard one:

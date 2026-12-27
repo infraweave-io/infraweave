@@ -158,32 +158,27 @@ jobs:
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
-    env:
-      DENY_VERSION: 0.20.2
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
+      - name: Run cargo-deny
+        uses: ./.github/actions/cargo-deny
 
-      # Holds the installed cargo-deny. The version is in the key because a cache
-      # that matches exactly is not saved again: a new version would be compiled
-      # on every run.
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+  # fasttime is outside the workspace, with a Cargo.lock of its own.
+  fasttime-cargo-deny:
+    name: fasttime cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run cargo-deny
+        uses: ./.github/actions/cargo-deny
         with:
-          shared-key: "cargo-deny-${{ env.DENY_VERSION }}"
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-
-      - name: Install cargo-deny
-        run: cargo install "cargo-deny@$DENY_VERSION" --locked
-
-      - name: Run cargo deny check advisories
-        run: cargo deny check advisories --show-stats --hide-inclusion-graph
-
-      - name: Run cargo deny check bans licenses sources
-        run: cargo deny check bans licenses sources --show-stats --hide-inclusion-graph
+          manifest-path: terraform_runner/fasttime/Cargo.toml
 
   # -------------------------------------------------------------- Binaries ----
 
@@ -245,6 +240,38 @@ jobs:
           name: macos-arm64
           config: ${{ toJson(fromJson(needs.setup.outputs.binaries)['macos-arm64']) }}
           version: ${{ needs.setup.outputs.version }}
+
+  # Runs tofu with shorter waits against an emulator. Tested and built natively,
+  # without the version, so these jobs wait for nothing.
+  arm64-fasttime:
+    name: arm64 fasttime
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['fasttime:linux-arm64-musl'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build fasttime
+        uses: ./.github/actions/build-fasttime
+        with:
+          name: linux-arm64-musl
+          rust-target: aarch64-unknown-linux-musl
+
+  amd64-fasttime:
+    name: amd64 fasttime
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['fasttime:linux-amd64-musl'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build fasttime
+        uses: ./.github/actions/build-fasttime
+        with:
+          name: linux-amd64-musl
+          rust-target: x86_64-unknown-linux-musl
 
   # --------------------------------------------------------- Python package ----
 
@@ -476,7 +503,7 @@ jobs:
   # only: there is no Azure install to test yet. See integration-tests/README.md.
   e2e:
     name: e2e (aws)
-    needs: [build-tests, arm64-binaries]
+    needs: [build-tests, arm64-binaries, arm64-fasttime]
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
@@ -484,10 +511,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The tests build terraform_runner/fasttime, which is not in the archive.
-      - name: Install Rust toolchain (from rust-toolchain.toml)
-        uses: ./.github/actions/setup-rust
 
       - name: Setup tests
         uses: ./.github/actions/setup-tests
@@ -500,6 +523,16 @@ jobs:
           name: binaries-linux-arm64-musl
           path: ${{ runner.temp }}/binaries
 
+      - name: Download fasttime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-fasttime-linux-arm64-musl
+          path: ${{ runner.temp }}/binaries
+
+      # The tests run it themselves, and artifacts lose the executable bit.
+      - name: Make fasttime executable
+        run: chmod +x "$RUNNER_TEMP/binaries/fasttime-linux-arm64-musl"
+
       - name: Run nextest
         run: |
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
@@ -510,6 +543,7 @@ jobs:
           PROVIDER: aws
           INFRAWEAVE_INTERNAL_API_BINARY: ${{ runner.temp }}/binaries/internal-api-aws-unified-linux-arm64-musl
           INFRAWEAVE_RUNNER_BINARY: ${{ runner.temp }}/binaries/terraform_runner-linux-arm64-musl
+          INFRAWEAVE_FASTTIME_BINARY: ${{ runner.temp }}/binaries/fasttime-linux-arm64-musl
 
       - name: Upload JUnit report
         if: ${{ !cancelled() }}
