@@ -137,8 +137,9 @@ jobs:
           IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
           PLATFORMS: ${{ join(matrix.platforms, ',') }}
 
-      # From bake's metadata: the multi-arch index (target "*-multiarch") as step
-      # outputs, and one "<digest>  <image>" line per per-arch image.
+      # From bake's metadata: the multi-arch index (target "*-multiarch", or the
+      # only target of an image without per-arch tags) as step outputs, and one
+      # "<digest>  <image>" line per per-arch image.
       - name: Collect image digests
         id: digests
         if: ${{ inputs.push && github.event_name != 'pull_request' }}
@@ -154,14 +155,17 @@ jobs:
                   digest: .value["containerimage.digest"] } ]')
           echo "$images" | jq .
 
-          index=$(echo "$images" | jq -c '[.[] | select(.target | endswith("-multiarch"))]')
+          index=$(echo "$images" | jq -c 'if length > 1 then map(select(.target | endswith("-multiarch"))) else . end')
           test "$(echo "$index" | jq length)" -eq 1
           echo "index_name=$(echo "$index" | jq -r '.[0].name')" >> "$GITHUB_OUTPUT"
           echo "index_digest=$(echo "$index" | jq -r '.[0].digest')" >> "$GITHUB_OUTPUT"
 
-          echo "$images" | jq -r '.[] | select(.target | endswith("-multiarch") | not)
-            | "\(.digest | sub("^sha256:"; ""))  \(.name)"' > per-arch-digests.txt
-          test -s per-arch-digests.txt
+          if [ "$(echo "$images" | jq length)" -gt 1 ]; then
+            echo "$images" | jq -r '.[] | select(.target | endswith("-multiarch") | not)
+              | "\(.digest | sub("^sha256:"; ""))  \(.name)"' > per-arch-digests.txt
+            test -s per-arch-digests.txt
+            echo "per_arch=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # Signed SLSA build provenance for the multi-arch index, pushed to GHCR as
       # an OCI referrer next to the image (the index itself is not modified),
@@ -179,7 +183,7 @@ jobs:
       # Per-arch images (what Lambda/Fargate run). push-to-registry takes one
       # subject per call, so these are signed together and stored in GitHub.
       - name: Attest per-arch images
-        if: ${{ inputs.push && github.event_name != 'pull_request' }}
+        if: ${{ inputs.push && github.event_name != 'pull_request' && steps.digests.outputs.per_arch == 'true' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: per-arch-digests.txt
