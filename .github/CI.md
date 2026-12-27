@@ -18,13 +18,12 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 
 On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
 
-`ci_main.yml` does three things:
+`ci_main.yml` does two things:
 
 1. **Run CI** – Calls the reusable `ci.yml` workflow with:
    - `release_branch: main`
    - `release` / `pre_release` according to the chosen mode
-2. **Docs** – Calls `docs.yml`; it deploys to GitHub Pages only for a `release` run on `main`.
-3. **Release** (only on `main` when mode is `release` or `pre-release`) – Calls `release.yml` to create the GitHub release and optionally publish to PyPI.
+2. **Release** (only on `main` when mode is `release` or `pre-release`) – Calls `release.yml` to create the GitHub release, optionally publish to PyPI, and, for `release`, deploy the documentation to GitHub Pages.
 
 So for **this** repo, “the main branch” is `main`. In a fork, you would add a similar entry-point workflow that uses **your** default branch (see [Fork setup](#fork-setup)).
 
@@ -32,7 +31,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → build binaries, fasttime, tests, end-to-end tests, Docker, wheels, Python SDK test → optional release. Accepts `release_branch`, `release`, `pre_release`. |
+| **ci.yml** | Orchestrates: version calculation → build binaries, fasttime, tests, end-to-end tests, Docker, wheels, Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`. |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
 | **fasttime.yml** | Runs cargo-deny on `terraform_runner/fasttime`, which is outside the Cargo workspace and has its own `deny.toml`, and once that passes, tests it and builds it as a static musl binary for linux amd64 and arm64. |
@@ -41,7 +40,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. A manual run takes the binaries of an earlier run (`binaries_from`); the `runner-fasttime` image needs a full CI run there, because `binaries.yml` alone doesn't build fasttime. |
 | **wheels-maturin-action.yml** | Builds Python wheels. |
 | **python-sdk-test.yml** | Runs the Python SDK test on every Python version we release a wheel for, with the nextest archive from test.yml and the wheels from wheels-maturin-action.yml. |
-| **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
+| **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. For a full release, also builds the documentation and deploys it to GitHub Pages. |
 
 ### Image mirror: `image_mirror.yml`
 
@@ -99,13 +98,12 @@ Run this workflow manually after changing the list or `.tofu-version` (forks: al
 - Open a PR so default CI and the mirror workflow stay in sync.
 - After the PR merges, a maintainer runs **Mirror Docker Images to GHCR** (or with `from`/`to` for just the new image) so the upstream mirror has it.
 
-### Documentation: `docs.yml`
+### Documentation
 
-**Build & Deploy Documentation** is called from `ci_main.yml` after CI. It builds the MkDocs site (Rust + Python, CLI reference, MkDocs Material).
+The composite action `.github/actions/build-docs` builds the MkDocs site from the CLI binary and Python wheel built earlier in the same run. Two workflows use it:
 
-- **On a `release` run on `main`:** Builds the site, uploads the artifact, and deploys to **GitHub Pages**.
-- **On pull requests (to `main`):** Builds the site and uploads a **docs-preview** artifact (7-day retention); if the PR is from the same repo, it comments on the PR with instructions to download and view the preview.
-- **Rust cache:** Uses `save-if` on the repository default branch (see [Caching](#caching)).
+- **`ci.yml`, on every run except a full release:** Builds the site and uploads a **docs-preview** artifact (7-day retention). If the run is for a PR from the same repo, it comments on the PR with instructions to download and view the preview.
+- **`release.yml`, on a full `release`:** Builds the site after the GitHub release is created, because the changelog page is generated from the published releases, and deploys it to **GitHub Pages**. The changelog leaves out pre-releases, so a `pre-release` run doesn't deploy.
 
 ---
 
@@ -114,7 +112,7 @@ Run this workflow manually after changing the list or `.tofu-version` (forks: al
 Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured so that **cache, if saved, is only saved (written) on the repository’s default branch**. All branches can **restore** cache; only the default branch **saves** it. This avoids filling the cache with many branch-specific entries and keeps cache keys stable.
 
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
-  - **test.yml**, **docs.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
+  - **test.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
   - **docker.yml** – `cache-image` and `cache-binary` are enabled only on the default branch; Docker layer cache is written only there.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
@@ -265,6 +263,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
+      id-token: write
+      attestations: write
+      pull-requests: write
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: master   # must match the branch above
@@ -278,6 +280,8 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      attestations: write
+      pages: write
     uses: ./.github/workflows/release.yml
     with:
       base_tag: ${{ needs.run-ci.outputs.base_tag }}
@@ -295,6 +299,9 @@ Replace `master` with your actual default branch everywhere (in `on.push.branche
 
 - **Release but no PyPI**  
   In the fork’s repo variables, either leave `PYPI_PUBLISH` unset or set it to something other than `'true'`. The release job will create the GitHub Release but skip PyPI (see `release.yml`).
+
+- **Documentation**  
+  A full `release` deploys the documentation to GitHub Pages, so set the Pages source to **GitHub Actions** (Settings → Pages). Without it, the docs deployment fails, but the GitHub Release is already created by then.
 
 - **Different targets/images/wheels**  
   Set repository variables `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc., or change the JSON files under `.github/vars/` in your fork. Scripts will pick them up as documented above.
