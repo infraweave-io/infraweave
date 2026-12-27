@@ -16,10 +16,6 @@
         "to": "cc-debian12:latest"
     },
     {
-        "from": "rust:1-bookworm",
-        "to": "rust:1-bookworm"
-    },
-    {
         "from": "public.ecr.aws/awsguru/aws-lambda-adapter:1.0.0",
         "to": "aws-lambda-adapter:1.0.0"
     },

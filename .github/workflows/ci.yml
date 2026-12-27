@@ -102,6 +102,16 @@ jobs:
     with:
       version: ${{ needs.calculate-version.outputs.version }}
 
+  # Runs the Python SDK's tests with the wheel for their runner's architecture,
+  # so another target's failed wheel doesn't skip them.
+  python-sdk-test:
+    needs: [test, wheels]
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/python-sdk-test.yml
+
   # The end-to-end tests run the binaries the build and fasttime jobs made. They
   # need only the musl builds for their runner's architecture, so another
   # target's failed build doesn't skip them.

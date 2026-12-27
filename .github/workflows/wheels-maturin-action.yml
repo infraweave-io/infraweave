@@ -18,6 +18,7 @@ on:
 
 env:
   VERSION: ${{ inputs.version }}
+  # python-sdk-test.yml tests each of these; keep its matrix in step.
   PY_VERSIONS: python3.11 python3.12 python3.13
   CARGO_TERM_VERBOSE: true
   # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
