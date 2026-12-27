@@ -19,8 +19,6 @@ path = "junit.xml"
 [test-groups]
 # Privileged k3s cluster per test; heavy on CPU and memory.
 k3s = { max-threads = 2 }
-# Fixed runner container name and shared cargo volumes.
-python-sdk = { max-threads = 1 }
 
 # Tests share one binary (integration-tests/tests/it), so filters match on the
 # module path, e.g. test(/^operator::/), not binary().
@@ -49,7 +47,3 @@ priority = -10
 [[profile.default.overrides]]
 filter = 'package(integration-tests) & test(/^operator::/)'
 test-group = 'k3s'
-
-[[profile.default.overrides]]
-filter = 'package(integration-tests) & test(/^python_sdk::/)'
-test-group = 'python-sdk'

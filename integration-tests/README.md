@@ -86,6 +86,10 @@ for how they are applied, with the AWS provider's waits shortened by
 [`fasttime`](../terraform_runner/fasttime). In CI they run in `e2e-test.yml`, with the Lambda and runner
 binaries from `binaries.yml`. On Azure they skip.
 
+The Python SDK test is not part of either. It needs [uv](https://docs.astral.sh/uv/) and a built wheel, which this command takes care of:
+
+- Python SDK: `make python-sdk-integration-test`
+
 ## 🔋 What is included?
 
 Tests include:
