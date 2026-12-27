@@ -67,5 +67,14 @@
             "linux/amd64",
             "linux/arm64"
         ]
+    },
+    {
+        "name": "runner-fasttime",
+        "bin": "terraform_runner",
+        "bake-file": "terraform_runner/bake.hcl",
+        "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+        ]
     }
 ]

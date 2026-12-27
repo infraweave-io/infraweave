@@ -1,5 +1,5 @@
 ARG ALPINE_IMAGE=alpine:3.20
-FROM ${ALPINE_IMAGE}
+FROM ${ALPINE_IMAGE} AS base
 ARG TARGETOS
 ARG TARGETARCH
 ENV REGISTRY_API_HOSTNAME=registry.opentofu.org
@@ -12,7 +12,6 @@ ENV REGISTRY_API_HOSTNAME=registry.opentofu.org
 
 COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=opa /usr/local/bin/opa /usr/local/bin/opa
-COPY --from=fasttime /usr/local/bin/fasttime /usr/local/bin/fasttime
 COPY --chmod=+x binaries/terraform_runner-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/terraform_runner
 
 WORKDIR /app
@@ -26,3 +25,13 @@ RUN apk --no-cache update && \
 USER runner
 
 CMD ["terraform_runner"]
+
+# For `infraweave local up --speedup`: with fasttime, which shortens Terraform
+# providers' waits against a local emulator (see terraform_runner/fasttime/).
+FROM base AS runner-fasttime
+ARG TARGETOS
+ARG TARGETARCH
+COPY --chmod=0755 binaries/fasttime-${TARGETOS}-${TARGETARCH}-musl /usr/local/bin/fasttime
+
+# The production image. Last, so a build that names no target gets this one.
+FROM base AS runner

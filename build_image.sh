@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Script to build Linux Docker images locally (Linux or macOS)
-# Usage: ./build_image.sh [OPTIONS] [bin] [platform]
+# Usage: ./build_image.sh [OPTIONS] [image] [platform]
 # Example: ./build_image.sh cli linux/amd64
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,7 +35,9 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS] [bin] [platform]"
+            echo "Usage: $0 [OPTIONS] [image] [platform]"
+            echo ""
+            echo "image is a name from --list, or the name of its binary."
             echo ""
             echo "Options:"
             echo "  --skip-binary    Skip building the binary (use existing)"
@@ -138,20 +140,22 @@ extract_platform_arch() {
     echo "$platform" | sed 's|linux/||'
 }
 
-# Get available combinations (bin|platform; target is always musl)
+# Get available combinations (image|platform; target is always musl)
 get_combinations() {
-    jq -r '.[] | .bin as $bin | .platforms[] | "\($bin)|\(.)"' "$DOCKER_JSON"
+    jq -r '.[] | (.name // .bin) as $image | .platforms[] | "\($image)|\(.)"' "$DOCKER_JSON"
 }
 
-# Get list of binary names
-get_bins() {
-    jq -r '.[].bin' "$DOCKER_JSON"
+# Get list of image names. An image without a name goes by its binary.
+get_images() {
+    jq -r '.[] | .name // .bin' "$DOCKER_JSON"
 }
 
-# Get platforms for a given binary
-get_platforms_for_bin() {
-    local bin=$1
-    jq -r --arg bin "$bin" '.[] | select(.bin == $bin) | .platforms[]' "$DOCKER_JSON"
+# Get the configuration of an image, by its name or else by its binary (the
+# first image with it: terraform_runner is runner, not runner-fasttime)
+get_image() {
+    local image=$1
+    jq -c --arg image "$image" \
+        'first((.[] | select(.name == $image)), (.[] | select(.bin == $image)))' "$DOCKER_JSON"
 }
 
 # List all available combinations
@@ -165,46 +169,46 @@ list_combinations() {
     echo ""
     local i=1
     for combo in "${combinations[@]}"; do
-        IFS='|' read -r bin platform <<< "$combo"
-        printf "  %2d) bin=%-20s platform=%s\n" "$i" "$bin" "$platform"
+        IFS='|' read -r image platform <<< "$combo"
+        printf "  %2d) image=%-25s platform=%s\n" "$i" "$image" "$platform"
         ((i++))
     done
     echo ""
 }
 
-# Select combination interactively: first binary, then platform (only if more than one)
+# Select combination interactively: first image, then platform (only if more than one)
 select_combination() {
-    local bins=()
+    local images=()
     while IFS= read -r line; do
-        bins+=("$line")
-    done < <(get_bins)
+        images+=("$line")
+    done < <(get_images)
 
-    echo "Select binary:" >&2
+    echo "Select image:" >&2
     echo "" >&2
     local i=1
-    for b in "${bins[@]}"; do
+    for b in "${images[@]}"; do
         printf "  %2d) %s\n" "$i" "$b" >&2
         ((i++))
     done
     echo "" >&2
-    echo -n "Select binary (1-${#bins[@]}): " >&2
-    read bin_selection
+    echo -n "Select image (1-${#images[@]}): " >&2
+    read image_selection
 
-    if ! [[ "$bin_selection" =~ ^[0-9]+$ ]] || [[ "$bin_selection" -lt 1 ]] || [[ "$bin_selection" -gt "${#bins[@]}" ]]; then
+    if ! [[ "$image_selection" =~ ^[0-9]+$ ]] || [[ "$image_selection" -lt 1 ]] || [[ "$image_selection" -gt "${#images[@]}" ]]; then
         echo "Error: Invalid selection" >&2
         exit 1
     fi
 
-    local bin="${bins[$((bin_selection-1))]}"
+    local image="${images[$((image_selection-1))]}"
     local platforms=()
     while IFS= read -r line; do
         platforms+=("$line")
-    done < <(get_platforms_for_bin "$bin")
+    done < <(get_image "$image" | jq -r '.platforms[]')
 
     local platform
     if [[ "${#platforms[@]}" -gt 1 ]]; then
         echo "" >&2
-        echo "Select platform for $bin:" >&2
+        echo "Select platform for $image:" >&2
         echo "" >&2
         i=1
         for p in "${platforms[@]}"; do
@@ -226,19 +230,21 @@ select_combination() {
     fi
 
     # Output the selected combination to stdout (for capture)
-    echo "${bin}|${platform}"
+    echo "${image}|${platform}"
 }
 
 # Target is always musl for Linux Docker images
 TARGET_DEFAULT=musl
 
 # Build binary function (always uses cross for Linux musl targets)
+# workspace_dir: the directory of the binary's Cargo workspace
 build_binary() {
     local bin=$1
     local rust_target=$2
     local platform_arch=$3
+    local workspace_dir=${4:-.}
 
-    local binary_path="target/${rust_target}/release/${bin}"
+    local binary_path="${workspace_dir}/target/${rust_target}/release/${bin}"
     local binary_dest="binaries/${bin}-linux-${platform_arch}-musl"
 
     # Check if binary already exists and is up-to-date
@@ -265,7 +271,7 @@ build_binary() {
     fi
 
     # Build the binary using cross
-    if ! cross build --release --locked --target "$rust_target" --bin "$bin"; then
+    if ! (cd "$workspace_dir" && cross build --release --locked --target "$rust_target" --bin "$bin"); then
         echo "" >&2
         echo "Error: Cross compilation failed for target: $rust_target" >&2
         echo "  Suggestion: Try running 'cargo clean' and then retry the build" >&2
@@ -301,16 +307,16 @@ fi
 
 if [[ $# -eq 2 ]]; then
     # Arguments provided
-    BIN=$1
+    IMAGE=$1
     PLATFORM=$2
     TARGET=$TARGET_DEFAULT
 elif [[ $# -eq 0 ]]; then
     # Interactive selection
     SELECTED=$(select_combination)
-    IFS='|' read -r BIN PLATFORM <<< "$SELECTED"
+    IFS='|' read -r IMAGE PLATFORM <<< "$SELECTED"
     TARGET=$TARGET_DEFAULT
 else
-    echo "Usage: $0 [OPTIONS] [bin] [platform]" >&2
+    echo "Usage: $0 [OPTIONS] [image] [platform]" >&2
     echo "  Example: $0 cli linux/amd64" >&2
     echo "  Or run without arguments for interactive selection" >&2
     echo "  Use --help for more options" >&2
@@ -318,19 +324,18 @@ else
 fi
 
 # Validate the combination exists
-VALID_COMBO=$(jq -r --arg bin "$BIN" --arg platform "$PLATFORM" \
-    '[.[] | select(.bin == $bin and (.platforms | index($platform)))] | length' \
-    "$DOCKER_JSON")
-
-if [[ "$VALID_COMBO" -eq 0 ]]; then
-    echo "Error: Invalid combination: bin=$BIN, platform=$PLATFORM" >&2
+IMAGE_CONFIG=$(get_image "$IMAGE")
+if [[ -z "$IMAGE_CONFIG" ]] || ! jq -e --arg platform "$PLATFORM" \
+    '.platforms | index($platform) != null' <<< "$IMAGE_CONFIG" > /dev/null; then
+    echo "Error: Invalid combination: image=$IMAGE, platform=$PLATFORM" >&2
     exit 1
 fi
+BIN=$(jq -r '.bin' <<< "$IMAGE_CONFIG")
+# The bake group to build. Images without a name have the bake file to themselves.
+BAKE_TARGET=$(jq -r '.name // "default"' <<< "$IMAGE_CONFIG")
 
 # Get bake-file
-BAKE_FILE=$(jq -r --arg bin "$BIN" --arg platform "$PLATFORM" \
-    '[.[] | select(.bin == $bin and (.platforms | index($platform)))] | .[0]."bake-file"' \
-    "$DOCKER_JSON")
+BAKE_FILE=$(jq -r '."bake-file"' <<< "$IMAGE_CONFIG")
 
 if [[ -z "$BAKE_FILE" ]] || [[ "$BAKE_FILE" = "null" ]]; then
     echo "Error: Could not find bake-file for combination" >&2
@@ -359,6 +364,7 @@ PLATFORM_ARCH=$(extract_platform_arch "$PLATFORM")
 
 echo ""
 echo "Selected combination:"
+echo "  image: $(jq -r '.name // .bin' <<< "$IMAGE_CONFIG")"
 echo "  bin: $BIN"
 echo "  platform: $PLATFORM"
 echo "  target: $TARGET"
@@ -384,7 +390,7 @@ if [[ "$PUSH" = "true" ]] && [[ "$REGISTRY" = "localhost" ]]; then
     echo "" >&2
     echo "For example:" >&2
     echo "  REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com/<namespace> \\" >&2
-    echo "    $0 --push $BIN $PLATFORM" >&2
+    echo "    $0 --push $IMAGE $PLATFORM" >&2
     exit 1
 fi
 
@@ -403,6 +409,9 @@ cd "$SCRIPT_DIR"
 # Build the binary (unless skipped)
 if [[ "$SKIP_BINARY" = "false" ]]; then
     build_binary "$BIN" "$RUST_TARGET" "$PLATFORM_ARCH"
+    if [[ "$BAKE_TARGET" = "runner-fasttime" ]]; then
+        build_binary fasttime "$RUST_TARGET" "$PLATFORM_ARCH" terraform_runner/fasttime
+    fi
 else
     echo "Skipping binary build (--skip-binary flag set)"
     echo ""
@@ -421,7 +430,7 @@ echo ""
 if ! docker buildx bake \
     --file "$BAKE_FILE" \
     --set "*.platform=$PLATFORM" \
-    "$BAKE_OUTPUT_FLAG"; then
+    "$BAKE_OUTPUT_FLAG" "$BAKE_TARGET"; then
     echo "" >&2
     echo "Error: Docker buildx bake failed" >&2
     if [[ "$PUSH" = "true" ]]; then
@@ -447,6 +456,6 @@ fi
 # Report the tags the bake file actually produced. They don't always match
 # "$REGISTRY/$BIN:$VERSION" — some targets rename the image (terraform_runner
 # is published as runner, internal-api-aws-unified as internal-api-aws).
-docker buildx bake --file "$BAKE_FILE" --print 2>/dev/null \
+docker buildx bake --file "$BAKE_FILE" --print "$BAKE_TARGET" 2>/dev/null \
     | jq -r '.target[].tags[]? | "  " + .' 2>/dev/null \
     || echo "  ${REGISTRY}/${BIN}:${VERSION}"

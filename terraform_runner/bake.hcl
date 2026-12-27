@@ -45,24 +45,16 @@ target "opa-stage" {
   platforms = ["linux/arm64", "linux/amd64"]
 }
 
-# Shortens Terraform providers' waits against a local emulator (see terraform_runner/fasttime/).
-target "fasttime-stage" {
-  context = "."
-  dockerfile = "terraform_runner/Dockerfile.fasttime.alpine"
-  target = "fasttime"
-  platforms = ["linux/arm64", "linux/amd64"]
-}
-
 target "runner-common" {
   context = "."
   dockerfile = "terraform_runner/Dockerfile.runner.alpine"
+  target = "runner"
   args = {
     ALPINE_IMAGE = mirrored("alpine:3.20")
   }
   contexts = {
     tofu = "target:tofu-stage"
     opa = "target:opa-stage"
-    fasttime = "target:fasttime-stage"
   }
 }
 
@@ -94,7 +86,34 @@ group "runner" {
   targets = ["runner-multiarch", "runner-per-arch"]
 }
 
-# build_image.sh bakes without naming a target.
+# The runner with fasttime, for `infraweave local up --speedup`: the same image
+# plus binaries/fasttime-linux-<arch>-musl, tagged <version>-fasttime.
+target "runner-fasttime-multiarch" {
+  inherits = ["runner-multiarch"]
+  target = "runner-fasttime"
+  tags = ["${REGISTRY}/runner:${VERSION}-fasttime"]
+}
+
+target "runner-fasttime-per-arch" {
+  inherits = ["runner-common"]
+  name     = "runner-fasttime-${replace(item.platform, "linux/", "")}"
+  matrix = {
+    item = [for p in split(",", PLATFORMS) : {
+      platform = p
+      suffix   = replace(p, "linux/", "")
+    }]
+  }
+  target     = "runner-fasttime"
+  platforms  = [item.platform]
+  tags       = ["${REGISTRY}/runner:${VERSION}-fasttime-${item.suffix}"]
+  attest = []
+}
+
+group "runner-fasttime" {
+  targets = ["runner-fasttime-multiarch", "runner-fasttime-per-arch"]
+}
+
+# What a bake that names no target builds.
 group "default" {
   targets = ["runner"]
 }
