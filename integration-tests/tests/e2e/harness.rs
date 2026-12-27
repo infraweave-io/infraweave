@@ -58,6 +58,8 @@ const INSTALL_SPEEDUP: &str = "aws=10";
 pub const API_ROLE: &str = "infraweave_api_role-dev";
 /// The internal-api Lambda behind the web API.
 pub const API_FUNCTION: &str = "infraweave-central-api-dev";
+/// Role the reconciler Lambda runs as, in the central account.
+pub const RECONCILER_ROLE: &str = "infraweave_reconciler_role-dev";
 /// The workload accounts' runner cluster.
 pub const RUNNER_CLUSTER: &str = "terraform-ecs-cluster-dev";
 /// The only user the harness's publish policy lets publish.
@@ -66,6 +68,7 @@ pub const PUBLISHER: &str = "publisher";
 const PASSWORD: &str = "Harness-Passw0rd!";
 /// Images the harness builds, tagged with the run id.
 const INTERNAL_API_IMAGE: &str = "infraweave-test/internal-api";
+const RECONCILER_IMAGE: &str = "infraweave-test/reconciler";
 const RUNNER_IMAGE: &str = "infraweave-test/runner";
 
 /// What becomes of the runner tasks the internal-api Lambda starts.
@@ -400,6 +403,7 @@ async fn install(work_dir: &Path, runners: Runners) -> AwsHarness {
     tokio::fs::create_dir_all(work_dir).await.unwrap();
 
     let internal_api_image = shared_image(Image::InternalApi).await;
+    let reconciler_image = shared_image(Image::Reconciler).await;
     let runner_image = match runners {
         Runners::Real => Some(shared_image(Image::Runner).await),
         Runners::Recorded => None,
@@ -497,6 +501,7 @@ async fn install(work_dir: &Path, runners: Runners) -> AwsHarness {
         serde_json::to_string(&workload_accounts).unwrap(),
     ));
     platform_vars.push(("internal_api_image_uri", internal_api_image));
+    platform_vars.push(("reconciler_image_uri", reconciler_image));
     if let Some(runner_image) = runner_image {
         platform_vars.push(("runner_image_uri", runner_image));
         // floci starts the task for the platform its definition names.
@@ -535,6 +540,9 @@ enum Image {
     /// The internal-api Lambda, as the release builds it: the static musl
     /// binary in `internal-api/Dockerfile.lambda.debian`.
     InternalApi,
+    /// The reconciler Lambda, as the release builds it: the static musl
+    /// binary in `reconciler/Dockerfile.lambda.debian`.
+    Reconciler,
     /// The runner, as the release builds it: the static musl binary, OpenTofu,
     /// OPA and fasttime in `terraform_runner/Dockerfile.runner.alpine`.
     Runner,
@@ -544,6 +552,7 @@ impl Image {
     fn name(self) -> &'static str {
         match self {
             Image::InternalApi => "internal-api",
+            Image::Reconciler => "reconciler",
             Image::Runner => "runner",
         }
     }
@@ -551,6 +560,7 @@ impl Image {
     fn binary(self) -> &'static str {
         match self {
             Image::InternalApi => "internal-api-aws-unified",
+            Image::Reconciler => "reconciler",
             Image::Runner => "terraform_runner",
         }
     }
@@ -559,6 +569,7 @@ impl Image {
     fn ready_image_var(self) -> &'static str {
         match self {
             Image::InternalApi => "INFRAWEAVE_INTERNAL_API_IMAGE",
+            Image::Reconciler => "INFRAWEAVE_RECONCILER_IMAGE",
             Image::Runner => "INFRAWEAVE_RUNNER_IMAGE",
         }
     }
@@ -566,6 +577,7 @@ impl Image {
     fn ready_binary_var(self) -> &'static str {
         match self {
             Image::InternalApi => "INFRAWEAVE_INTERNAL_API_BINARY",
+            Image::Reconciler => "INFRAWEAVE_RECONCILER_BINARY",
             Image::Runner => "INFRAWEAVE_RUNNER_BINARY",
         }
     }
@@ -574,10 +586,11 @@ impl Image {
 /// `image`, built once per run for the Docker host's architecture, whatever
 /// the Terraform declares: floci runs images as they are.
 ///
-/// `INFRAWEAVE_INTERNAL_API_IMAGE` / `INFRAWEAVE_RUNNER_IMAGE` name a ready
-/// image instead; `INFRAWEAVE_INTERNAL_API_BINARY` / `INFRAWEAVE_RUNNER_BINARY`
-/// a ready binary. Otherwise the binary is built with `cross`, as the release
-/// does (incremental after the first time).
+/// `INFRAWEAVE_INTERNAL_API_IMAGE` / `INFRAWEAVE_RECONCILER_IMAGE` /
+/// `INFRAWEAVE_RUNNER_IMAGE` name a ready image instead;
+/// `INFRAWEAVE_INTERNAL_API_BINARY` / `INFRAWEAVE_RECONCILER_BINARY` /
+/// `INFRAWEAVE_RUNNER_BINARY` a ready binary. Otherwise the binary is built
+/// with `cross`, as the release does (incremental after the first time).
 async fn shared_image(image: Image) -> String {
     if let Ok(ready) = std::env::var(image.ready_image_var()) {
         return ready;
@@ -609,20 +622,20 @@ async fn shared_image(image: Image) -> String {
     .await
     .unwrap_or_else(|e| panic!("Failed to copy {}: {e}", binary.display()));
 
+    let lambda_image = |repository: &str, dockerfile: &'static str| {
+        let tag = run_tag(repository);
+        let (arch, context, work_dir) = (&arch, &context, &work_dir);
+        async move {
+            docker_build(arch, dockerfile, None, &[], &tag, context, work_dir).await;
+            tag
+        }
+    };
     let tag = match image {
         Image::InternalApi => {
-            let tag = run_tag(INTERNAL_API_IMAGE);
-            docker_build(
-                &arch,
-                "internal-api/Dockerfile.lambda.debian",
-                None,
-                &[],
-                &tag,
-                &context,
-                &work_dir,
-            )
-            .await;
-            tag
+            lambda_image(INTERNAL_API_IMAGE, "internal-api/Dockerfile.lambda.debian").await
+        }
+        Image::Reconciler => {
+            lambda_image(RECONCILER_IMAGE, "reconciler/Dockerfile.lambda.debian").await
         }
         Image::Runner => runner_image(&arch, &context, &work_dir).await,
     };

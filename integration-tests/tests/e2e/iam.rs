@@ -10,11 +10,16 @@
 //! The roles in a workload account reach the central account too: the runner
 //! task's role names the central tables and buckets directly, and their
 //! resource policies alone decide, since its identity policy allows anything.
-//! The reconciler chains into a central role tagged with its account.
+//!
+//! The reconciler runs in the central account and follows the internal-api's
+//! pattern with roles of its own: a central role tagged per project, then the
+//! project's runner launch role.
 
 #[cfg(test)]
 mod iam_tests {
-    use crate::harness::{aws_harness, session_credentials, AwsHarness, ENVIRONMENT, REGION};
+    use crate::harness::{
+        aws_harness, session_credentials, AwsHarness, ENVIRONMENT, RECONCILER_ROLE, REGION,
+    };
     use aws_config::SdkConfig;
     use aws_sdk_sts::error::ProvideErrorMetadata;
     use integration_tests::scaffold::is_azure;
@@ -25,10 +30,11 @@ mod iam_tests {
     const READ_LOG_ROLE: &str = "infraweave_api_read_log-dev";
     /// The runner task's role in each workload account.
     const RUNNER_ROLE: &str = "ecs-infraweave-dev-service-role";
-    /// The reconciler Lambda's role in each workload account, and the central
-    /// role it chains into.
-    const RECONCILER_ROLE: &str = "infraweave_reconciler_workload_role-dev";
-    const CENTRAL_RECONCILER_ROLE: &str = "infraweave-dev-workload-assume-role-reconciler";
+    /// The central role the reconciler assumes per project, tagged with it.
+    const RECONCILER_WORKLOAD_ROLE: &str = "infraweave-dev-workload-assume-role-reconciler";
+    /// The reconciler's role in each workload account before it moved to the
+    /// central account.
+    const FORMER_WORKLOAD_RECONCILER_ROLE: &str = "infraweave_reconciler_workload_role-dev";
     /// An account outside the Organization.
     const OUTSIDE_ACCOUNT: &str = "999999999999";
 
@@ -752,59 +758,155 @@ mod iam_tests {
         );
     }
 
-    /// The reconciler in A chains into the central reconciler role only
-    /// tagged with A, and that session reaches only A's deployments.
+    /// The reconciler tags its central workload role session with a member
+    /// account, and nothing else; tagged with A, the session reaches A's
+    /// deployments and A's runner launch role, and none of B's deployments.
     #[tokio::test]
-    async fn test_reconciler_acts_only_for_its_account() {
+    async fn test_reconciler_acts_for_one_project_at_a_time() {
         if skip() {
             return;
         }
         let harness = aws_harness().await;
         let reconciler = harness
-            .service_role_config(&harness.workload_a, RECONCILER_ROLE)
+            .service_role_config(&harness.central_account_id, RECONCILER_ROLE)
             .await;
-        let central_role = harness.role_arn(&harness.central_account_id, CENTRAL_RECONCILER_ROLE);
+        let role = harness.role_arn(&harness.central_account_id, RECONCILER_WORKLOAD_ROLE);
         let (a, b) = (&harness.workload_a, &harness.workload_b);
         let chain = |tags: Vec<(&'static str, String)>| {
-            let (harness, reconciler, central_role) = (&harness, &reconciler, &central_role);
+            let (harness, reconciler, role) = (&harness, &reconciler, &role);
             async move {
                 let tags: Vec<(&str, &str)> = tags.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                assume(
-                    harness,
-                    reconciler,
-                    central_role,
-                    "infraweave-reconciler",
-                    &tags,
-                )
-                .await
+                assume(harness, reconciler, role, "infraweave-workload", &tags).await
             }
         };
 
+        expect_denied("assume it untagged", chain(vec![]).await);
         expect_denied(
-            "assume the central reconciler role tagged for B",
-            chain(vec![("WorkloadAccount", b.clone())]).await,
+            "assume it tagged with an account outside the Organization",
+            chain(vec![("WorkloadAccount", OUTSIDE_ACCOUNT.to_string())]).await,
         );
         expect_denied(
-            "assume the central reconciler role untagged",
-            chain(vec![]).await,
+            "assume it with an extra session tag",
+            chain(vec![
+                ("WorkloadAccount", a.clone()),
+                ("Extra", "1".to_string()),
+            ])
+            .await,
         );
         let session = expect_allowed(
-            "assume the central reconciler role tagged for A",
+            "assume it tagged with A",
             chain(vec![("WorkloadAccount", a.clone())]).await,
         );
 
-        let dynamodb = aws_sdk_dynamodb::Client::new(&session);
         let table = deployments_table(&harness);
-        let query = |account: &str| {
-            dynamodb
+        let query = |config: &SdkConfig, account: &str| {
+            aws_sdk_dynamodb::Client::new(config)
                 .query()
                 .table_name(&table)
                 .key_condition_expression("PK = :pk")
                 .expression_attribute_values(":pk", record_key("DEPLOYMENT#", account))
                 .send()
         };
-        expect_allowed("query A's deployments", query(a).await);
-        expect_denied("query B's deployments", query(b).await);
+        // What the reconciler asks of each project: its due deployments.
+        let due = |account: &str| {
+            aws_sdk_dynamodb::Client::new(&session)
+                .query()
+                .table_name(&table)
+                .index_name("DriftCheckIndex")
+                .key_condition_expression(
+                    "deleted_SK_base = :base AND next_drift_check_epoch BETWEEN :start AND :now",
+                )
+                .expression_attribute_values(
+                    ":base",
+                    AttributeValue::S(format!("0|METADATA#{account}::{REGION}")),
+                )
+                .expression_attribute_values(":start", AttributeValue::N("0".into()))
+                .expression_attribute_values(":now", AttributeValue::N(i64::MAX.to_string()))
+                .send()
+        };
+        expect_allowed("query A's due deployments", due(a).await);
+        expect_denied("query B's due deployments", due(b).await);
+        expect_allowed("query A's deployments", query(&session, a).await);
+        expect_denied("query B's deployments", query(&session, b).await);
+        expect_denied(
+            "query A's deployments as the reconciler itself",
+            query(&reconciler, a).await,
+        );
+
+        expect_allowed(
+            "assume A's runner launch role",
+            assume(
+                &harness,
+                &session,
+                &harness.role_arn(a, LAUNCH_RUNNER_ROLE),
+                "CentralApiLaunchRunnerSession",
+                &[],
+            )
+            .await,
+        );
+    }
+
+    /// The reconciler no longer runs in the workload accounts: a role there of
+    /// its former name gets no central reconciler session, even for its own
+    /// account and with every permission of its own.
+    #[tokio::test]
+    async fn test_a_workload_account_reconciler_is_refused() {
+        if skip() {
+            return;
+        }
+        let harness = aws_harness().await;
+        let iam = aws_sdk_iam::Client::new(&harness.root_config(&harness.workload_a));
+        let created = iam
+            .create_role()
+            .role_name(FORMER_WORKLOAD_RECONCILER_ROLE)
+            .assume_role_policy_document(
+                serde_json::json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "Service": "lambda.amazonaws.com" },
+                        "Action": "sts:AssumeRole",
+                    }],
+                })
+                .to_string(),
+            )
+            .send()
+            .await;
+        if let Err(e) = created {
+            assert_eq!(
+                e.code(),
+                Some("EntityAlreadyExists"),
+                "Failed to create the former reconciler role: {e:?}"
+            );
+        }
+        iam.put_role_policy()
+            .role_name(FORMER_WORKLOAD_RECONCILER_ROLE)
+            .policy_name("everything")
+            .policy_document(
+                serde_json::json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{ "Effect": "Allow", "Action": "*", "Resource": "*" }],
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .expect("Failed to give the former reconciler role its policy");
+        let former = harness
+            .service_role_config(&harness.workload_a, FORMER_WORKLOAD_RECONCILER_ROLE)
+            .await;
+
+        expect_denied(
+            "assume the central reconciler role tagged with its own account",
+            assume(
+                &harness,
+                &former,
+                &harness.role_arn(&harness.central_account_id, RECONCILER_WORKLOAD_ROLE),
+                "infraweave-reconciler",
+                &[("WorkloadAccount", &harness.workload_a)],
+            )
+            .await,
+        );
     }
 
     /// The tables and the state bucket are encrypted with the central key: the

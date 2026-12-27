@@ -34,8 +34,9 @@ rather than InfraWeave's code against bare emulators, so they run on their own, 
 integration tests above. `make e2e-tests` installs InfraWeave's own AWS infrastructure
 ([`terraform/aws`](../terraform/aws)) into floci with IAM enforcement on: an Organization with
 two workload accounts, the central module (with its web API) and a workload module in each, and
-a Cognito user pool standing in for the OIDC provider. The internal-api Lambda is the image the
-release builds, built from this checkout. One install serves all of a run's tests.
+a Cognito user pool standing in for the OIDC provider. The internal-api and reconciler Lambdas
+are the images the release builds, built from this checkout. One install serves all of a run's
+tests.
 
 - `iam::` tests follow the internal-api Lambda's credential chain through the real roles and
   check what they allow, for example that a session for workload account A can't read B's
@@ -44,8 +45,12 @@ release builds, built from this checkout. One install serves all of a run's test
     policies: A's events, deployments, change records, state and lock but none of B's, and the
     catalog read-only;
   - it uses the central KMS key through the key policy, and can't list or create grants on it;
-  - the same role in an account outside the Organization gets nothing;
-  - A's reconciler chains into the central reconciler role only for A.
+  - the same role in an account outside the Organization gets nothing.
+
+  And as the reconciler's role in the central account: it gets a central workload session only
+  tagged with one member account, which reaches that account's due deployments and runner
+  launch role but none of B's; a reconciler role in a workload account, where it used to run,
+  gets nothing.
 - `http::` tests use HTTP mode as a signed-in user does: the CLI's code sends a Cognito ID token
   to API Gateway, whose JWT authorizer passes the request to the Lambda, which starts the runner
   in the workload account. They cover:
@@ -77,10 +82,11 @@ release builds, built from this checkout. One install serves all of a run's test
 
 It needs Docker, OpenTofu on the PATH, [`cross`](https://github.com/cross-rs/cross) and DNS for
 `localhost.floci.io`, floci's name that resolves every subdomain to 127.0.0.1 (S3 Control puts the
-account id in front of the host). The first run builds the Lambda with `cross` (several minutes;
-incremental afterwards). To skip that, set `INFRAWEAVE_INTERNAL_API_BINARY` to a built
-`internal-api-aws-unified` for the Docker host (`*-unknown-linux-musl`), or
-`INFRAWEAVE_INTERNAL_API_IMAGE` to a ready image. The Terraform roots are in
+account id in front of the host). The first run builds the Lambdas with `cross` (several minutes;
+incremental afterwards). To skip that, set `INFRAWEAVE_INTERNAL_API_BINARY` and
+`INFRAWEAVE_RECONCILER_BINARY` to a built `internal-api-aws-unified` and `reconciler` for the
+Docker host (`*-unknown-linux-musl`), or `INFRAWEAVE_INTERNAL_API_IMAGE` and
+`INFRAWEAVE_RECONCILER_IMAGE` to ready images. The Terraform roots are in
 [`tests/e2e/terraform/aws`](tests/e2e/terraform/aws); see [`tests/e2e/harness.rs`](tests/e2e/harness.rs)
 for how they are applied, with the AWS provider's waits shortened by
 [`fasttime`](../terraform_runner/fasttime). In CI they run in `e2e-test.yml`, with the Lambda and runner

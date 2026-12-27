@@ -98,6 +98,28 @@ variable "internal_api_image_uri" {
   description = "Container image of the internal-api (webserver-api) Lambda."
 }
 
+variable "reconciler_image_uri" {
+  type        = string
+  description = "Container image of the reconciler Lambda (infraweave/reconciler-aws), built from the same InfraWeave version as this module: the reconciler runs from central only from that code on."
+}
+
+variable "driftcheck_schedule_expression" {
+  type        = string
+  default     = "rate(2 minutes)"
+  description = "How often the reconciler starts the drift checks that are due, as an EventBridge schedule expression."
+}
+
+variable "reconciler_telemetry_exporter" {
+  type        = string
+  default     = "otlp-http"
+  description = "Telemetry exporter for the reconciler Lambda. Defaults to \"otlp-http\" because the reconciler image bundles an OpenTelemetry collector extension (localhost:4318) that forwards to X-Ray. Use \"aws\" for direct export or \"none\" to disable."
+
+  validation {
+    condition     = contains(["none", "xray", "xray-otlp", "aws", "otlp-http", "otlp-grpc"], var.reconciler_telemetry_exporter)
+    error_message = "reconciler_telemetry_exporter must be one of: none, xray, xray-otlp, aws, otlp-http, otlp-grpc."
+  }
+}
+
 variable "workload_account_ids" {
   type        = list(string)
   default     = []

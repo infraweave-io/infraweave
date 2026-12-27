@@ -54,6 +54,12 @@ locals {
       function    = "infraweave-api-${var.environment}"
       description = "Successful invocations of the project API"
     }
+    // Scheduled drift detection: how long a run takes depends on how many
+    // deployments are due, so it has no latency objective.
+    "reconciler" = {
+      function    = "infraweave-reconciler-${var.environment}"
+      description = "Successful reconciler runs"
+    }
   }
 }
 

@@ -27,9 +27,6 @@ locals {
   runner_image     = "infraweave/runner:tofu-${local.image_version}"
   runner_image_uri = "${var.central_account_id}.dkr.ecr.${var.region}.amazonaws.com/${local.pull_through_ecr}/${local.runner_image}"
 
-  reconciler_image     = "infraweave/reconciler-aws:${local.image_version}"
-  reconciler_image_uri = "${var.central_account_id}.dkr.ecr.${var.region}.amazonaws.com/${local.pull_through_ecr}/${local.reconciler_image}"
-
   # `all_workload_projects.github_repos_oidc` is a plain string list; any extra
   # claim requirements ride in on var.oidc_repo_claims and are merged onto the
   # matching repo here before handing the OIDC module a single enriched list.
@@ -67,30 +64,6 @@ module "api" {
   is_primary_region         = var.is_primary_region
   telemetry_exporter        = var.telemetry_exporter
   telemetry_environment     = var.telemetry_environment
-}
-
-module "reconciler" {
-  source = "./reconciler"
-
-  environment                    = var.environment
-  region                         = var.region
-  account_id                     = data.aws_caller_identity.current.account_id
-  events_table_name              = local.dynamodb_table_names.events
-  modules_table_name             = local.dynamodb_table_names.modules
-  deployments_table_name         = local.dynamodb_table_names.deployments
-  policies_table_name            = local.dynamodb_table_names.policies
-  change_records_table_name      = local.dynamodb_table_names.change_records
-  modules_s3_bucket              = local.bucket_names.modules
-  policies_s3_bucket             = local.bucket_names.policies
-  change_records_s3_bucket       = local.bucket_names.change_records
-  subnet_id                      = length(var.subnet_ids) > 0 ? var.subnet_ids[0] : module.vpc[0].subnet_ids[0] # TODO: use both subnets
-  security_group_id              = resource.aws_security_group.ecs_sg.id
-  central_account_id             = var.central_account_id
-  driftcheck_schedule_expression = var.driftcheck_schedule_expression
-  reconciler_image_uri           = local.reconciler_image_uri
-  is_primary_region              = var.is_primary_region
-  telemetry_exporter             = var.reconciler_telemetry_exporter
-  telemetry_environment          = var.telemetry_environment
 }
 
 module "oidc" {
@@ -571,13 +544,17 @@ resource "aws_iam_role" "api_execute_runner" {
           "sts:AssumeRole",
           "sts:TagSession",
         ]
-        # Same pattern as iam_for_lambda above.
+        # The central roles that act for workload accounts: the internal-api's
+        # and the reconciler's.
         Principal = {
           AWS = "arn:aws:iam::${var.central_account_id}:root"
         }
         Condition = {
           ArnEquals = {
-            "aws:PrincipalArn" = "arn:aws:iam::${var.central_account_id}:role/infraweave-${var.environment}-workload-assume-role-api"
+            "aws:PrincipalArn" = [
+              "arn:aws:iam::${var.central_account_id}:role/infraweave-${var.environment}-workload-assume-role-api",
+              "arn:aws:iam::${var.central_account_id}:role/infraweave-${var.environment}-workload-assume-role-reconciler",
+            ]
           }
           # Only a session tagged for this account may launch runners in it.
           StringEquals = {
