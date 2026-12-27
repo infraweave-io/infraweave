@@ -1,7 +1,6 @@
 name: CI (main) manual
 
-# Runs CI (main) by hand. pre-release and release publish only when run
-# from main.
+# Runs ci.yml by hand, and releases in the release modes.
 on:
   workflow_dispatch:
     inputs:
@@ -14,20 +13,43 @@ on:
           - pre-release
           - release
         default: build
+      macos:
+        description: "Also build for macOS (releases always do). Without it, a build runs what a pull request runs"
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
 jobs:
   ci:
     name: CI
+    # What the jobs in ci.yml may ask for. Each job gets only what it needs.
     permissions:
-      contents: write
+      contents: read
       packages: write
       actions: read
       id-token: write
       attestations: write
-      pages: write
       pull-requests: write
-    uses: ./.github/workflows/ci_main.yml
+    uses: ./.github/workflows/ci.yml
     with:
+      release_branch: main
       mode: ${{ inputs.mode }}
+      macos: ${{ inputs.macos }}
+
+  release:
+    name: Release
+    needs: ci
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.mode == 'release' || inputs.mode == 'pre-release') }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      pages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      base_tag: ${{ needs.ci.outputs.base_tag }}
+      version: ${{ needs.ci.outputs.version }}
+      release: true
+      pre_release: ${{ inputs.mode == 'pre-release' }}

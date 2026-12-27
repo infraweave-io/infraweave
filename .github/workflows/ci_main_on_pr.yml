@@ -18,17 +18,18 @@ jobs:
   ci:
     name: CI
     if: ${{ !github.event.pull_request.draft }}
+    # What the jobs in ci.yml may ask for. Each job gets only what it needs.
     permissions:
-      contents: write # ceiling for the release job, which never runs here
+      contents: read
       packages: write
       actions: read
       id-token: write
       attestations: write
-      pages: write
       pull-requests: write
-    uses: ./.github/workflows/ci_main.yml
+    uses: ./.github/workflows/ci.yml
     with:
-      mode: build
+      release_branch: main
+      macos: false
 
   merge-gate:
     name: Ok to Auto-merge
