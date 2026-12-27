@@ -27,6 +27,11 @@ variable "internal_api_image_uri" {
   type        = string
 }
 
+variable "reconciler_image_uri" {
+  description = "Image of the reconciler Lambda, built by the harness from this checkout."
+  type        = string
+}
+
 variable "runner_image_uri" {
   description = "Image of the runner task, built by the harness from this checkout; null when runner tasks are only recorded."
   type        = string
@@ -129,6 +134,11 @@ module "central" {
   }
   internal_api_image_uri          = var.internal_api_image_uri
   internal_api_telemetry_exporter = "none"
+  reconciler_image_uri            = var.reconciler_image_uri
+  reconciler_telemetry_exporter   = "none"
+  # Tests run the reconciler themselves, each when its deployments are due; a
+  # scheduled run in between would start their checks first.
+  driftcheck_schedule_expression = "rate(365 days)"
   # As an operator would configure it: one named user may publish anything;
   # users named s3-publisher-* only the s3bucket module, on the dev track.
   publish_auth_rego_policy = <<-EOT

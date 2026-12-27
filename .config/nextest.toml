@@ -21,6 +21,9 @@ path = "junit.xml"
 k3s = { max-threads = 2 }
 # Fixed runner container name and shared cargo volumes.
 python-sdk = { max-threads = 1 }
+# Each test runs the reconciler, which starts every due deployment of the shared
+# install: two runs at once can both start a check of the same one.
+reconciler = { max-threads = 1 }
 
 # Tests share one binary (integration-tests/tests/it), so filters match on the
 # module path, e.g. test(/^operator::/), not binary().
@@ -53,3 +56,7 @@ test-group = 'k3s'
 [[profile.default.overrides]]
 filter = 'package(integration-tests) & test(/^python_sdk::/)'
 test-group = 'python-sdk'
+
+[[profile.default.overrides]]
+filter = 'package(integration-tests) & binary(e2e) & test(/^reconciler::/)'
+test-group = 'reconciler'

@@ -8,7 +8,7 @@
 // There is no native AWS provider resource; the type is only reachable through
 // Cloud Control. It is FULLY_MUTABLE apart from `Name`.
 //
-// Both SLIs name CloudWatch metrics directly rather than a discovered service.
+// The SLI names a CloudWatch metric directly rather than a discovered service.
 // A KeyAttributes SLI is rejected outright when the service has not reported
 // yet, and discovery is per account *and* per region — so whether an apply
 // succeeded depended on which functions happened to have run recently. See the
@@ -21,88 +21,10 @@ locals {
   slo_environment_ecs = var.telemetry_environment != "" ? var.telemetry_environment : "ecs:default"
 
   // Put the deployment in the SLO name too. `Name` is create-only, so a hundred
-  // accounts each creating `infraweave-prod-reconciler-availability` would give
+  // accounts each creating `infraweave-prod-terraform-runner-availability` would give
   // the monitoring account a hundred identically named rows that cannot be
   // renamed without destroying and recreating every one of them.
   slo_name_suffix = var.telemetry_environment != "" ? var.telemetry_environment : var.environment
-}
-
-// Availability only. The reconciler is scheduled drift detection, so how long a
-// pass takes is not a user-visible property and a latency objective would
-// measure how much infrastructure exists rather than whether the service is
-// healthy.
-resource "aws_cloudcontrolapi_resource" "reconciler_availability" {
-  count = var.enable_service_level_objectives ? 1 : 0
-
-  // Application Signals services are regional, so the SLO has to be created in
-  // the same region as the service it names.
-  region    = var.region
-  type_name = "AWS::ApplicationSignals::ServiceLevelObjective"
-
-  desired_state = jsonencode({
-    Name        = "infraweave-${local.slo_name_suffix}-reconciler-availability"
-    Description = "Successful reconciler runs in this workload account"
-
-    Sli = {
-      SliMetric = {
-        MetricDataQueries = [
-          {
-            Id = "errors"
-            MetricStat = {
-              Metric = {
-                Namespace  = "AWS/Lambda"
-                MetricName = "Errors"
-                Dimensions = [{
-                  Name  = "FunctionName"
-                  Value = "infraweave-reconciler-${var.environment}"
-                }]
-              }
-              Period = 60
-              Stat   = "Sum"
-            }
-            ReturnData = false
-          },
-          {
-            Id = "invocations"
-            MetricStat = {
-              Metric = {
-                Namespace  = "AWS/Lambda"
-                MetricName = "Invocations"
-                Dimensions = [{
-                  Name  = "FunctionName"
-                  Value = "infraweave-reconciler-${var.environment}"
-                }]
-              }
-              Period = 60
-              Stat   = "Sum"
-            }
-            ReturnData = false
-          },
-          {
-            Id = "availability"
-            // Periods with no invocations divide by zero and yield no data,
-            // which is what we want — an idle reconciler is neither meeting nor
-            // missing its objective.
-            Expression = "100*(1-errors/invocations)"
-            ReturnData = true
-          },
-        ]
-      }
-      MetricThreshold    = var.slo_availability_threshold
-      ComparisonOperator = "GreaterThanOrEqualTo"
-    }
-
-    Goal = {
-      AttainmentGoal   = var.slo_availability_attainment
-      WarningThreshold = var.slo_availability_warning
-      Interval = {
-        RollingInterval = {
-          DurationUnit = "DAY"
-          Duration     = 28
-        }
-      }
-    }
-  })
 }
 
 // The runner is a batch ECS task, so this is availability only and deliberately
