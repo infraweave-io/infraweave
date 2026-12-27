@@ -25,6 +25,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Not a member of the repository's workspace: the runner image builds it on its
-# own (../Dockerfile.fasttime.alpine).
+# Not a member of the repository's workspace: CI checks, tests and builds it on
+# its own (.github/actions/build-fasttime), for the runner-fasttime image.
 [workspace]

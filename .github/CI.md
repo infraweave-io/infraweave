@@ -39,13 +39,11 @@ flowchart LR
   bt & ab & af[arm64 fasttime] --> e2e
   bt & aw --> sdk[python-sdk]
   ab & aw --> docs
-  deny[cargo-deny] & ab & mb --> images
+  deny[cargo-deny] & fdeny[fasttime cargo-deny] & ab & mb & af & mf[amd64 fasttime] --> images
   lint
-  fdeny[fasttime cargo-deny]
-  mf[amd64 fasttime]
 ```
 
-A job waits only for the jobs whose artifacts it uses; `images` also waits for `cargo-deny`. It doesn't wait for the tests, so a release or pre-release whose tests fail has already pushed and attested its versioned images. The GitHub release, PyPI and the docs do wait for everything.
+A job waits only for the jobs whose artifacts it uses; `images` also waits for both `cargo-deny` jobs. It doesn't wait for the tests, so a release or pre-release whose tests fail has already pushed and attested its versioned images. The GitHub release, PyPI and the docs do wait for everything.
 
 | Job | What it does |
 |-----|--------------|
@@ -60,7 +58,7 @@ A job waits only for the jobs whose artifacts it uses; `images` also waits for `
 | `e2e` | End-to-end tests with the archive, the arm64 binaries and the arm64 fasttime |
 | `python-sdk` | The Python SDK's tests with the archive and the arm64 wheels, once per Python version we release |
 | `docs` | Builds the site. See [Documentation](#documentation) |
-| `images` | Calls `docker.yml`, which builds every image for both architectures. Pushes them for releases, and for pull requests if the repository variable `PUSH_PR_IMAGE` is `true` |
+| `images` | Calls `docker.yml`, which builds every image for both architectures. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. Pushes them for releases, and for pull requests if the repository variable `PUSH_PR_IMAGE` is `true` |
 
 Three rules keep the run fast and its graph readable:
 
@@ -74,7 +72,7 @@ To add a platform, add it to `default.targets.json` and `default.binaries.json`,
 
 | Workflow | Purpose |
 |----------|---------|
-| **docker.yml** | Builds Docker images from the binaries, and with `push` pushes and attests them. Can be run by hand with the binaries of an earlier run (`binaries_from`). |
+| **docker.yml** | Builds Docker images from the binaries, and with `push` pushes and attests them. Can be run by hand with the binaries of an earlier run (`binaries_from`), which must have the fasttime binaries for the `runner-fasttime` image. |
 | **release.yml** | Creates the GitHub Release with binaries and wheels; optionally publishes wheels to PyPI; deploys the docs. |
 
 ### Image mirror: `image_mirror.yml`
@@ -174,7 +172,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
 ## Variables and defaults
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
-  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`. A target used in `BINARIES` also needs a job in `ci.yml`.
+  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`. A target used in `BINARIES` also needs a job in `ci.yml`. `DOCKER_IMAGES` replaces the whole default list, so include `runner-fasttime` if you want that image.
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `ci.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `PYPI_PUBLISH`.

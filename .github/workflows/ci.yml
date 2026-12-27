@@ -727,7 +727,14 @@ jobs:
   # tests: a release whose tests fail has pushed its images, but goes no further.
   images:
     name: images
-    needs: [setup, cargo-deny, arm64-binaries, amd64-binaries]
+    needs:
+      - setup
+      - cargo-deny
+      - fasttime-cargo-deny
+      - arm64-binaries
+      - amd64-binaries
+      - arm64-fasttime
+      - amd64-fasttime
     permissions:
       contents: read
       packages: write

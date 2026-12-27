@@ -8,7 +8,8 @@ its processes, for running `tofu` against a local emulator such as floci. See
 INFRAWEAVE_LOCAL_SPEEDUP=aws=10 fasttime tofu apply
 ```
 
-It is built into the runner image by `Dockerfile.fasttime.alpine`. It is its own
+The runner image comes with and without it: `runner:<version>-fasttime` has it, and
+`infraweave local up --speedup` uses that one; `runner:<version>` doesn't. It is its own
 crate, outside the workspace, and builds for Linux amd64 and arm64, and for macOS.
 
 On macOS it needs `libfasttime_preload.dylib`, which `cargo build` makes, next to the
@@ -30,4 +31,5 @@ docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_
 ```
 
 CI runs them on Linux amd64 and arm64, natively and against musl, and builds the static musl
-binaries there (`.github/actions/build-fasttime`).
+binaries there (`.github/actions/build-fasttime`), which the image and the end-to-end tests use.
+To build the image yourself, run `./build_image.sh runner-fasttime linux/arm64`.
