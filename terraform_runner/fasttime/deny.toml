@@ -1,0 +1,19 @@
+# For fasttime only, which has a Cargo.lock of its own. The workspace uses the
+# deny.toml in the repository root; its exceptions don't apply here.
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = ["Apache-2.0", "MIT"]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

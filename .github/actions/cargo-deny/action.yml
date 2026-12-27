@@ -1,0 +1,48 @@
+name: Run cargo-deny
+description: >-
+  Check the dependencies of one manifest: advisories, bans, licenses and
+  sources. cargo-deny uses the deny.toml nearest the manifest, in its folder or
+  one above it.
+inputs:
+  manifest-path:
+    description: The Cargo.toml to check.
+    required: false
+    default: Cargo.toml
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain (from rust-toolchain.toml)
+      uses: ./.github/actions/setup-rust
+
+    - name: Set cargo-deny version
+      shell: bash
+      run: echo "DENY_VERSION=0.20.2" >> "$GITHUB_ENV"
+
+    # Holds the installed cargo-deny. The version is in the key because a cache
+    # that matches exactly is not saved again: a new version would be compiled
+    # on every run.
+    - name: Rust Cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: "cargo-deny-${{ env.DENY_VERSION }}"
+        save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+    - name: Install cargo-deny
+      shell: bash
+      run: cargo install "cargo-deny@$DENY_VERSION" --locked
+
+    - name: Run cargo deny check advisories
+      shell: bash
+      env:
+        MANIFEST_PATH: ${{ inputs.manifest-path }}
+      run: |
+        cargo deny --manifest-path "$MANIFEST_PATH" \
+          check --show-stats --hide-inclusion-graph advisories
+
+    - name: Run cargo deny check bans licenses sources
+      shell: bash
+      env:
+        MANIFEST_PATH: ${{ inputs.manifest-path }}
+      run: |
+        cargo deny --manifest-path "$MANIFEST_PATH" \
+          check --show-stats --hide-inclusion-graph bans licenses sources

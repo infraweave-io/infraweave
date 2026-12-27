@@ -900,24 +900,40 @@ async fn trust_harness_as(harness: &AwsHarness, account: &str, role_name: &str) 
         .unwrap_or_else(|e| panic!("Failed to let the harness assume {role_name}: {e:?}"));
 }
 
-/// Where [`build_fasttime`] puts the runner's fasttime, built for this host.
+/// Names a ready fasttime for this machine (not for the Docker host).
+const FASTTIME_BINARY_VAR: &str = "INFRAWEAVE_FASTTIME_BINARY";
+
+/// The fasttime that runs the harness's tofu: the ready one, else the one
+/// [`build_fasttime`] builds.
 fn fasttime() -> PathBuf {
-    fasttime_target_dir().join("release").join("fasttime")
+    std::env::var_os(FASTTIME_BINARY_VAR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fasttime_target_dir().join("release").join("fasttime"))
 }
 
 fn fasttime_target_dir() -> PathBuf {
     workspace_dir().join("target").join("fasttime")
 }
 
-/// Builds fasttime, which runs the harness's tofu; seconds the first time.
+/// Builds fasttime for this machine, unless `INFRAWEAVE_FASTTIME_BINARY` names
+/// a ready one; seconds the first time.
 async fn build_fasttime(work_dir: &Path) {
+    if std::env::var_os(FASTTIME_BINARY_VAR).is_some() {
+        let ready = fasttime();
+        assert!(
+            ready.is_file(),
+            "{FASTTIME_BINARY_VAR} names {}, which is not a file",
+            ready.display()
+        );
+        return;
+    }
     run_logged(
         tokio::process::Command::new("cargo")
             .current_dir(workspace_dir().join("terraform_runner").join("fasttime"))
             .args(["build", "--release", "--locked", "--target-dir"])
             .arg(fasttime_target_dir()),
         &work_dir.join("fasttime-build.log"),
-        "build of fasttime",
+        &format!("build of fasttime (set {FASTTIME_BINARY_VAR} to skip it)"),
     )
     .await;
 }
