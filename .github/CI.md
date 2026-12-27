@@ -6,24 +6,19 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 
 ## Workflows
 
-### Entry-point workflow: `ci_main.yml` and its triggers
+### Entry-point workflows: `ci_main_on_*.yml`
 
-**CI (main)** (`ci_main.yml`) is the main entry point for this repository. It is a reusable workflow with one input, `mode` (`build`, `pre-release` or `release`), and no event triggers of its own. Each trigger is a small workflow that calls it, so each one can be disabled in the Actions UI or filtered on its own:
+Each trigger for `main` has its own small workflow that calls the reusable `ci.yml` with `release_branch: main`, so each one can be disabled in the Actions UI or filtered on its own:
 
 | File | Workflow | Runs on |
 |------|----------|---------|
-| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` (`mode: build`) |
-| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` (`mode: build`) |
+| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` |
+| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` |
 | `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
 
 On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
 
-`ci_main.yml` does two things:
-
-1. **Run CI** – Calls the reusable `ci.yml` workflow with:
-   - `release_branch: main`
-   - `release` / `pre_release` according to the chosen mode
-2. **Release** (only on `main` when mode is `release` or `pre-release`) – Calls `release.yml` to create the GitHub release, optionally publish to PyPI, and, for `release`, deploy the documentation to GitHub Pages.
+A manual run sets `release` / `pre_release` for `ci.yml` according to the chosen mode. When the mode is `release` or `pre-release` and the run is on `main`, `ci_main_on_dispatch.yml` then calls `release.yml` to create the GitHub release, optionally publish to PyPI, and, for `release`, deploy the documentation to GitHub Pages. It is the only workflow that calls `release.yml`, so runs for pull requests and pushes get no write access to contents or Pages.
 
 So for **this** repo, “the main branch” is `main`. In a fork, you would add a similar entry-point workflow that uses **your** default branch (see [Fork setup](#fork-setup)).
 
@@ -229,13 +224,13 @@ To run the same CI and (optionally) release flow on **your** fork with **your** 
 
 ### 1. Add an entry-point workflow for your branch
 
-`ci_main.yml` is tied to **this** repo’s `main`. In a fork, add a workflow that triggers on **your** default branch and calls the same reusable workflows with that branch name.
+The `ci_main_on_*.yml` workflows are tied to **this** repo’s `main`. In a fork, add a workflow that triggers on **your** default branch and calls the same reusable workflows with that branch name.
 
 **Option A – Same branch name (`main`)**  
-If your fork’s default branch is also `main`, you can keep using `ci_main.yml` and its trigger files as-is (they will run on your fork’s `main`). Disable the trigger files you don't want in the Actions UI.
+If your fork’s default branch is also `main`, you can keep using the `ci_main_on_*.yml` files as-is (they will run on your fork’s `main`). Disable the ones you don't want in the Actions UI.
 
 **Option B – Different branch name (e.g. `master` or `trunk`)**  
-Create a new file, e.g. `.github/workflows/ci_fork_main.yml`, modeled on `ci_main.yml` but with your branch and name:
+Create a new file, e.g. `.github/workflows/ci_fork_main.yml`, which combines the `ci_main_on_*.yml` triggers in one workflow, with your branch and name:
 
 ```yaml
 name: CI (fork main)
@@ -313,7 +308,7 @@ Replace `master` with your actual default branch everywhere (in `on.push.branche
 
 | Goal | Action |
 |------|--------|
-| Run CI on fork’s default branch | Use `ci_main.yml` if branch is `main`, else add a `ci_fork_main.yml`-style workflow with your branch. |
+| Run CI on fork’s default branch | Use the `ci_main_on_*.yml` workflows if branch is `main`, else add a `ci_fork_main.yml`-style workflow with your branch. |
 | Use same builds/tests/release flow | Call `ci.yml` with `release_branch` set to your default branch. |
 | Have cache saved on your main branch | Set your development/release branch as the repo’s **default branch** (Settings → General → Default branch). See [Caching](#caching). |
 | Disable publishing | Avoid `release`/`pre-release` mode or set `PYPI_PUBLISH != true`. |

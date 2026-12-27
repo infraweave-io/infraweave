@@ -1,6 +1,6 @@
 name: CI (main) on PR
 
-# Runs CI (main) for pull requests to main. Drafts are skipped (CI and
+# Runs ci.yml for pull requests to main. Drafts are skipped (CI and
 # Ok to Auto-merge report as skipped); marking one ready for review runs it.
 # A newer run for the same pull request cancels the one in progress.
 on:
@@ -19,16 +19,15 @@ jobs:
     name: CI
     if: ${{ !github.event.pull_request.draft }}
     permissions:
-      contents: write # ceiling for the release job, which never runs here
+      contents: read
       packages: write
       actions: read
       id-token: write
       attestations: write
-      pages: write
       pull-requests: write
-    uses: ./.github/workflows/ci_main.yml
+    uses: ./.github/workflows/ci.yml
     with:
-      mode: build
+      release_branch: main
 
   merge-gate:
     name: Ok to Auto-merge
