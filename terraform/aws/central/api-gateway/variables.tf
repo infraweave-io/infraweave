@@ -81,9 +81,18 @@ variable "m2m_bridge_client_id" {
 }
 
 variable "enable_auth_exchange" {
-  description = "Create the unauthenticated POST /api/v1/auth/exchange route. A separate flag rather than derived from m2m_bridge_client_id, which is unknown at plan time while the bridge client is being created and so cannot drive count."
+  description = "Create the POST /api/v1/auth/exchange route. A separate flag rather than derived from m2m_bridge_client_id, which is unknown at plan time while the bridge client is being created and so cannot drive count."
   type        = bool
   default     = false
+}
+
+variable "auth_exchange_authorizer" {
+  description = "JWT authorizer (issuer and audience) on POST /api/v1/auth/exchange. Null (the default) means authorization NONE. When set, clients must send the CI token as Authorization: Bearer as well as in the body. Only used when enable_auth_exchange is true."
+  type = object({
+    issuer_url = string
+    audience   = string
+  })
+  default = null
 }
 
 variable "auth_exchange_throttle_burst_limit" {

@@ -273,6 +273,7 @@ module "api_gw" {
   # From the secret parameter name, which validation requires alongside the id:
   # unlike the id, it is known at plan time while the bridge client is created.
   enable_auth_exchange               = var.m2m_bridge_client_secret_parameter_name != ""
+  auth_exchange_authorizer           = var.auth_exchange_authorizer
   auth_exchange_throttle_burst_limit = var.auth_exchange_throttle_burst_limit
   auth_exchange_throttle_rate_limit  = var.auth_exchange_throttle_rate_limit
 
