@@ -149,7 +149,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
   - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
 - **Default JSON configs** under `.github/vars/`:
-  - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
+  - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64). `"skip_on_pull_request": true` on a target leaves its binaries build out of pull request runs, so the end-to-end tests and Docker images, which wait for every target in the build matrix, don't wait for that one. Pushes, releases and manual runs still build it. Wheels are not affected.
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
 Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).

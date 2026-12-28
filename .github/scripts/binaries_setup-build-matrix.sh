@@ -24,9 +24,14 @@ if ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$RUNNERS"; then
   exit 1
 fi
 
+# Targets with skip_on_pull_request are left out of pull request runs: the jobs
+# that need the binaries wait for the whole matrix (see "Variables and defaults"
+# in .github/CI.md).
 matrix=$(echo 'null' | jq -c '
   {
-    include: ($targets | to_entries | map(.key as $target_name | {
+    include: ($targets | to_entries
+      | map(select(($event == "pull_request" and .value.skip_on_pull_request == true) | not))
+      | map(.key as $target_name | {
       name: .key,
       rust_target: .value.rust_target,
       runner: ($runners["binaries:" + $target_name]
@@ -36,7 +41,8 @@ matrix=$(echo 'null' | jq -c '
     }) | map(select((.bins | length) > 0)))
   }
 ' --argjson targets "$TARGETS" --argjson binaries "$BINARIES" \
-  --argjson runners "$RUNNERS" --arg runner_default "${RUNNER_DEFAULT:-}")
+  --argjson runners "$RUNNERS" --arg runner_default "${RUNNER_DEFAULT:-}" \
+  --arg event "${GITHUB_EVENT_NAME:-}")
 
 echo "matrix=$matrix" >> $GITHUB_OUTPUT
 
