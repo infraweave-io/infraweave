@@ -122,3 +122,70 @@ jobs:
       contents: read
       packages: read
     uses: ./.github/workflows/e2e-test.yml
+
+  # A full release builds the docs in release.yml instead, after the GitHub
+  # release is created, so that the changelog page includes it.
+  docs:
+    needs: [build, wheels]
+    if: ${{ !inputs.release || inputs.pre_release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # Fetch all history for git-based plugins
+          persist-credentials: false
+
+      - name: Build docs
+        uses: ./.github/actions/build-docs
+
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-preview
+          path: site
+          retention-days: 7
+
+  # Separate from docs, so that the job that builds the site has no write access.
+  docs-comment:
+    needs: docs
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment PR with preview link
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # Sticky comment: update the previous preview comment instead of adding a new one per run
+          marker='<!-- docs-preview -->'
+          cat > preview-comment.md <<EOF
+          ${marker}
+          ## Documentation Preview
+
+          The documentation has been built successfully!
+
+          **Preview artifact:** Download from [workflow run](${RUN_URL})
+
+          To view the preview:
+          1. Download the \`docs-preview\` artifact from the workflow run
+          2. Extract the zip file
+          3. Open \`index.html\` in your browser or serve it with \`python -m http.server\`
+
+          _Note: The live site is updated on the next release._
+          EOF
+
+          comment_id=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" \
+            | head -n1)
+
+          if [ -n "${comment_id}" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" -F body=@preview-comment.md
+          else
+            gh pr comment "${PR}" --repo "${GITHUB_REPOSITORY}" --body-file preview-comment.md
+          fi
