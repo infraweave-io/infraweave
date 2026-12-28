@@ -35,6 +35,29 @@ resource "aws_apigatewayv2_authorizer" "jwt" {
   region = var.region
 }
 
+# Optional JWT authorizer for POST /api/v1/auth/exchange only: it checks the CI
+# system's own OIDC token (e.g. GitHub Actions), not one of ours.
+resource "aws_apigatewayv2_authorizer" "auth_exchange" {
+  count = var.enable_auth_exchange && var.auth_exchange_authorizer != null ? 1 : 0
+
+  api_id           = aws_apigatewayv2_api.main.id
+  authorizer_type  = "JWT"
+  identity_sources = ["$request.header.Authorization"]
+  name             = "auth-exchange-jwt-authorizer"
+
+  jwt_configuration {
+    audience = [var.auth_exchange_authorizer.audience]
+    issuer   = var.auth_exchange_authorizer.issuer_url
+  }
+
+  # When it is removed, the route is updated to NONE before this is deleted.
+  lifecycle {
+    create_before_destroy = true
+  }
+
+  region = var.region
+}
+
 # OAuth scope each JWT route requires: exactly one per route. Names are the
 # user-pool module's resource server scopes (identifier "iw"), and the
 # same mapping the API Lambda applies (internal-api route_scopes.rs). Null, i.e.
@@ -586,10 +609,13 @@ resource "aws_apigatewayv2_route" "auth_token_post" {
   region = var.region
 }
 
-# POST /api/v1/auth/exchange Route without Authorization
+# POST /api/v1/auth/exchange Route without Authorization, unless
+# auth_exchange_authorizer is set
 # CI workload login: the caller presents its own OIDC token (e.g. GitHub
 # Actions) in the request, which the Lambda verifies against its trusted
-# issuers before minting a Cognito token. Only created with the bridge client.
+# issuers before minting a Cognito token, with or without the authorizer. No
+# authorization_scopes: a CI system's token has no iw/* scopes. Only created
+# with the bridge client.
 # Throttled separately on the stage below.
 resource "aws_apigatewayv2_route" "auth_exchange_post" {
   count = var.enable_auth_exchange ? 1 : 0
@@ -597,7 +623,8 @@ resource "aws_apigatewayv2_route" "auth_exchange_post" {
   api_id             = aws_apigatewayv2_api.main.id
   route_key          = "POST /api/v1/auth/exchange"
   target             = "integrations/${aws_apigatewayv2_integration.lambda.id}"
-  authorization_type = "NONE"
+  authorization_type = var.auth_exchange_authorizer == null ? "NONE" : "JWT"
+  authorizer_id      = one(aws_apigatewayv2_authorizer.auth_exchange[*].id)
 
   region = var.region
 }
@@ -848,8 +875,9 @@ resource "aws_apigatewayv2_stage" "default" {
     throttling_rate_limit  = var.throttle_rate_limit
   }
 
-  # The only unauthenticated routes that invoke the Lambda: meta, and the CI
-  # auth exchange when enabled.
+  # Tighter limits for the routes that invoke the Lambda without one of our
+  # tokens: meta, and the CI auth exchange when enabled (unauthenticated unless
+  # auth_exchange_authorizer is set).
   route_settings {
     route_key              = aws_apigatewayv2_route.meta_get.route_key
     throttling_burst_limit = 10

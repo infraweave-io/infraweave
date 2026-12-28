@@ -304,8 +304,25 @@ variable "auth_exchange_trusted_issuers" {
   }
 }
 
+variable "auth_exchange_authorizer" {
+  description = "JWT authorizer on POST /api/v1/auth/exchange. Null (the default) means authorization NONE: the web API alone verifies the CI token. When set, API Gateway also checks it first, so tokens from any other issuer are rejected before they reach the web API. issuer_url and audience must match an entry in auth_exchange_trusted_issuers, and API Gateway must be able to reach the issuer's OIDC discovery document. Clients must send the CI token as Authorization: Bearer as well as in the body; the infraweave CLI only does the latter, so its CI login gets 401 (see the README). Only used when m2m_bridge_client_id is set."
+  type = object({
+    issuer_url = string
+    audience   = string
+  })
+  default = null
+
+  validation {
+    condition = var.auth_exchange_authorizer == null || try(
+      var.auth_exchange_trusted_issuers[var.auth_exchange_authorizer.issuer_url].audience == var.auth_exchange_authorizer.audience,
+      false
+    )
+    error_message = "auth_exchange_authorizer must have the issuer URL and audience of an entry in auth_exchange_trusted_issuers."
+  }
+}
+
 variable "auth_exchange_throttle_burst_limit" {
-  description = "Burst limit for the unauthenticated POST /api/v1/auth/exchange route, shared by all callers. Only used when m2m_bridge_client_id is set."
+  description = "Burst limit for POST /api/v1/auth/exchange, shared by all callers. Only used when m2m_bridge_client_id is set."
   type        = number
   default     = 20
 }

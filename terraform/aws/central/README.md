@@ -71,6 +71,58 @@ independently of IAM (`access_table.tf`):
 - **One table, primary region.** Every region's web API reads the table in the primary
   region, so the other regions need `primary_region` set.
 
+## Authorizer on the CI token exchange
+
+`POST /api/v1/auth/exchange` has no API Gateway authorizer by default: the web API verifies the
+CI system's OIDC token itself. Set `auth_exchange_authorizer` to have API Gateway check the token
+first, so that requests without a valid one never invoke the Lambda:
+
+```hcl
+auth_exchange_trusted_issuers = {
+  "https://token.actions.githubusercontent.com" = { audience = "infraweave" }
+}
+auth_exchange_authorizer = {
+  issuer_url = "https://token.actions.githubusercontent.com"
+  audience   = "infraweave"
+}
+```
+
+It covers one issuer; tokens from any other trusted issuer are then rejected. The authorizer
+proves only that the issuer made the token for this audience, which anyone on a public CI system
+can obtain; `api_exchange_rego_policy` still decides who gets access.
+
+API Gateway reads the token from the `Authorization` header, but the `infraweave` CLI sends it only
+in the request body. With the authorizer on, `infraweave login --ci`, the automatic CI login and
+their renewals get 401. Do the exchange in the workflow instead, and store the result where the CLI
+reads it:
+
+```yaml
+permissions:
+  id-token: write
+steps:
+  - name: Log in to InfraWeave
+    shell: bash
+    env:
+      API: https://<api>
+    run: |
+      set -euo pipefail
+      oidc=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=infraweave" | jq -er .value)
+      echo "::add-mask::$oidc"
+      token=$(jq -n --arg t "$oidc" '{subject_token: $t}' |
+        curl -fsS "$API/api/v1/auth/exchange" -H "Authorization: Bearer $oidc" \
+          -H "Content-Type: application/json" --data @- | jq -er .access_token)
+      echo "::add-mask::$token"
+      umask 077
+      mkdir -p ~/.infraweave
+      jq -n --arg t "$token" --arg api "$API" \
+        '{access_token: $t, id_token: $t, api_endpoint: $api, method: "ci"}' \
+        > ~/.infraweave/tokens.json
+```
+
+The CLI cannot renew this token: from 60 seconds before it expires, commands fail until the step
+runs again.
+
 <!-- BEGIN_TF_DOCS -->
 
 <!-- END_TF_DOCS -->
@@ -96,7 +148,8 @@ independently of IAM (`access_table.tf`):
 | <a name="input_api_throttle_burst_limit"></a> [api\_throttle\_burst\_limit](#input\_api\_throttle\_burst\_limit) | Burst limit for the whole web API stage, shared by all callers. | `number` | `5000` | no |
 | <a name="input_api_throttle_rate_limit"></a> [api\_throttle\_rate\_limit](#input\_api\_throttle\_rate\_limit) | Steady-state requests per second for the whole web API stage, shared by all callers. Lower it so the API Lambda cannot use up the account's shared Lambda concurrency. Per-client limits are the WAF's (waf\_rate\_limit\_per\_ip, or the frontend-hosting module's). | `number` | `10000` | no |
 | <a name="input_auth_config"></a> [auth\_config](#input\_auth\_config) | Required OIDC authentication configuration for the web API. Works with any JWT-compatible provider (Cognito, Okta, Auth0, etc.) | <pre>object({<br/>    issuer_url   = string           # Full OIDC issuer URL (e.g., https://cognito-idp.us-west-2.amazonaws.com/us-west-2_xxx, https://dev-123.okta.com/oauth2/default)<br/>    client_id    = string           # OIDC client/application ID (audience for JWT validation)<br/>    domain       = optional(string) # Auth domain for frontend login redirects (e.g., myapp.auth.us-west-2.amazoncognito.com, dev-123.okta.com)<br/>    user_pool_id = optional(string) # Cognito User Pool ID — only needed when using Cognito for admin API operations<br/>  })</pre> | n/a | yes |
-| <a name="input_auth_exchange_throttle_burst_limit"></a> [auth\_exchange\_throttle\_burst\_limit](#input\_auth\_exchange\_throttle\_burst\_limit) | Burst limit for the unauthenticated POST /api/v1/auth/exchange route, shared by all callers. Only used when m2m\_bridge\_client\_id is set. | `number` | `20` | no |
+| <a name="input_auth_exchange_authorizer"></a> [auth\_exchange\_authorizer](#input\_auth\_exchange\_authorizer) | JWT authorizer on POST /api/v1/auth/exchange. Null (the default) means authorization NONE: the web API alone verifies the CI token. When set, API Gateway also checks it first, so tokens from any other issuer are rejected before they reach the web API. issuer\_url and audience must match an entry in auth\_exchange\_trusted\_issuers, and API Gateway must be able to reach the issuer's OIDC discovery document. Clients must send the CI token as Authorization: Bearer as well as in the body; the infraweave CLI only does the latter, so its CI login gets 401 (see the README). Only used when m2m\_bridge\_client\_id is set. | <pre>object({<br/>    issuer_url = string<br/>    audience   = string<br/>  })</pre> | `null` | no |
+| <a name="input_auth_exchange_throttle_burst_limit"></a> [auth\_exchange\_throttle\_burst\_limit](#input\_auth\_exchange\_throttle\_burst\_limit) | Burst limit for POST /api/v1/auth/exchange, shared by all callers. Only used when m2m\_bridge\_client\_id is set. | `number` | `20` | no |
 | <a name="input_auth_exchange_throttle_rate_limit"></a> [auth\_exchange\_throttle\_rate\_limit](#input\_auth\_exchange\_throttle\_rate\_limit) | Steady-state requests per second for POST /api/v1/auth/exchange, shared by all callers. Only used when m2m\_bridge\_client\_id is set. | `number` | `10` | no |
 | <a name="input_auth_exchange_trusted_issuers"></a> [auth\_exchange\_trusted\_issuers](#input\_auth\_exchange\_trusted\_issuers) | OIDC issuers whose tokens POST /api/v1/auth/exchange accepts, keyed by issuer URL, with the audience the token must carry and the allowed signing algorithms. E.g. { "https://token.actions.githubusercontent.com" = { audience = "infraweave" } }. Empty (the default) trusts no issuer. | <pre>map(object({<br/>    audience   = string<br/>    algorithms = optional(list(string), ["RS256"])<br/>  }))</pre> | `{}` | no |
 | <a name="input_chat_api_endpoint"></a> [chat\_api\_endpoint](#input\_chat\_api\_endpoint) | Fallback API Gateway invoke URL to set as INFRAWEAVE\_API\_ENDPOINT on the Chat Lambda when enable\_api\_gw is false. | `string` | `""` | no |
