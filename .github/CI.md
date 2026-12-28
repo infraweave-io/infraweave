@@ -140,7 +140,8 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc. `DOCKER_IMAGES` replaces the whole default list, so include `runner-fasttime` if you want that image.
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
-  - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
+  - `VERSION_STABLE`, `PYPI_PUBLISH`.
+  - **`RELEASE_ASSETS`** – The files to attach to the GitHub release, as globs separated by spaces. Default: the CLI binaries and all wheels (`./binaries/cli-* ./wheels/*.whl`). The source distribution goes to PyPI only.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
   - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
 - **Default JSON configs** under `.github/vars/`:

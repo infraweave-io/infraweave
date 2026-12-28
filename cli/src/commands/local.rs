@@ -1,7 +1,7 @@
 //! `infraweave local`: a throwaway InfraWeave backend in Docker.
 //!
 //! Two containers: floci (AWS emulator) and the local API server,
-//! internal-api-local (internal-api/Dockerfile.local.debian). The API
+//! internal-api-local (internal-api-local/Dockerfile.debian). The API
 //! joins floci's network namespace, so both it and the host reach floci at
 //! `localhost:4566`. That keeps the S3 presigned URLs the API hands out usable
 //! from the host.

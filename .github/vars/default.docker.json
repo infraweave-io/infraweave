@@ -18,6 +18,7 @@
         ]
     },
     {
+        "name": "internal-api",
         "bin": "internal-api-aws-unified",
         "bake-file": "internal-api/bake.hcl",
         "platforms": [
@@ -26,14 +27,16 @@
         ]
     },
     {
+        "name": "internal-api-local",
         "bin": "internal-api-local",
-        "bake-file": "internal-api/bake.local.hcl",
+        "bake-file": "internal-api-local/bake.hcl",
         "platforms": [
             "linux/amd64",
             "linux/arm64"
         ]
     },
     {
+        "name": "infraweave-chat",
         "bin": "infraweave-chat",
         "bake-file": "infraweave-chat/bake.hcl",
         "platforms": [
