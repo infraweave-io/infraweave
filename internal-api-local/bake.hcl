@@ -24,20 +24,43 @@ function "sbom" {
 
 # Image for `infraweave local up`: the local development server
 # (internal-api-local, auth bypassed). Never deploy it.
-target "internal-api-local" {
+target "internal-api-local-common" {
   context = "."
-  dockerfile = "internal-api/Dockerfile.local.debian"
+  dockerfile = "internal-api-local/Dockerfile.debian"
   args = {
     DISTROLESS_IMAGE = mirrored("cc-debian12:latest")
   }
-  tags = ["${REGISTRY}/internal-api-local:${VERSION}"]
+}
+
+target "internal-api-local-multiarch" {
+  inherits = ["internal-api-local-common"]
   platforms = split(",", PLATFORMS)
+  tags = ["${REGISTRY}/internal-api-local:${VERSION}"]
   attest = [
     "type=provenance,mode=max",
     sbom()
   ]
 }
 
+target "internal-api-local-per-arch" {
+  inherits = ["internal-api-local-common"]
+  name     = "internal-api-local-${replace(item.platform, "linux/", "")}"
+  matrix = {
+    item = [for p in split(",", PLATFORMS) : {
+      platform = p
+      suffix   = replace(p, "linux/", "")
+    }]
+  }
+  platforms  = [item.platform]
+  tags       = ["${REGISTRY}/internal-api-local:${VERSION}-${item.suffix}"]
+  attest = []
+}
+
+group "internal-api-local" {
+  targets = ["internal-api-local-multiarch", "internal-api-local-per-arch"]
+}
+
+# What a bake that names no target builds.
 group "default" {
   targets = ["internal-api-local"]
 }

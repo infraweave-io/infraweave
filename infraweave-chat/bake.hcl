@@ -55,6 +55,11 @@ target "infraweave-chat-per-arch" {
   attest = []
 }
 
-group "default" {
+group "infraweave-chat" {
   targets = ["infraweave-chat-multiarch", "infraweave-chat-per-arch"]
+}
+
+# What a bake that names no target builds.
+group "default" {
+  targets = ["infraweave-chat"]
 }

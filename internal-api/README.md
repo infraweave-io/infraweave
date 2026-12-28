@@ -33,7 +33,7 @@ Images are assembled from prebuilt musl binaries via the bake targets in
 
 ```bash
 # AWS Lambda (linux/arm64 or linux/amd64)
-./build_image.sh internal-api-aws-unified linux/arm64
+./build_image.sh internal-api linux/arm64
 ```
 
 The Azure Functions image is the `internal-api-azure` target in the same bake
@@ -54,7 +54,7 @@ infraweave local down    # removes both containers; all data is lost
 
 It pulls `ghcr.io/infraweave-io/infraweave/internal-api-local:<cli version>`
 (override with `--image`), which CI builds from the `internal-api-local` binary
-with `bake.local.hcl` and publishes on releases and pre-releases; other CLI
+with [`bake.hcl`](../internal-api-local/bake.hcl) and publishes on releases and pre-releases; other CLI
 builds need `--image`. The binary bypasses auth; it is a package of its own,
 so the deployed API never links that code.
 

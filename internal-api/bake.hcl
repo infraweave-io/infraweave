@@ -54,6 +54,11 @@ target "internal-api-per-arch" {
   attest = []
 }
 
-group "default" {
+group "internal-api" {
   targets = ["internal-api-multiarch", "internal-api-per-arch"]
+}
+
+# What a bake that names no target builds.
+group "default" {
+  targets = ["internal-api"]
 }
