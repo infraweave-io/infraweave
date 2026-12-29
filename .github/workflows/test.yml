@@ -14,8 +14,6 @@ env:
   # Defaults to the public upstream mirror; set the repository variable
   # IMAGE_MIRROR_REPOSITORY (lowercase owner/repo) to use your own.
   DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
-  # syft image for --generate-sbom (utils/src/terraform.rs), from the same mirror
-  INFRAWEAVE_SYFT_IMAGE: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}/syft:v1.44.0
   CARGO_TERM_VERBOSE: true
   K8S_OPENAPI_ENABLED_VERSION: v1.33
   NEXTEST_VERSION: 0.9.152
@@ -101,7 +99,7 @@ jobs:
         run: cargo nextest archive --archive-file nextest-archive.tar.zst --cargo-profile ci-tests --locked
 
       # The jobs that run the archive use this binary, so they need no Rust
-      # toolchain. Uploading drops the executable bit; they set it again.
+      # toolchain. Uploading drops the executable bit; setup-tests sets it again.
       - name: Add nextest to the artifact
         run: cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" .
 
@@ -122,23 +120,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read OpenTofu version
-        # Single source of truth: .tofu-version. Also sets the OpenTofu image
-        # for run_terraform_provider_lock, from the same mirror.
-        run: |
-          TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)
-          echo "TOFU_VERSION=${TOFU_VERSION}" >> "$GITHUB_ENV"
-          echo "INFRAWEAVE_TF_IMAGE=${DOCKER_IMAGE_MIRROR,,}/opentofu:${TOFU_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
-        with:
-          tofu_version: ${{ env.TOFU_VERSION }}
-
-      - name: Download archive and nextest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nextest-archive
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
 
       # Unit tests plus the hermetic integration-test targets of every crate
       # except integration-tests (which needs Docker and runs in its own job).
@@ -147,7 +130,6 @@ jobs:
           # The chat eval suite talks to a stub API on loopback; keep it off any proxy.
           NO_PROXY: 127.0.0.1,localhost
         run: |
-          chmod +x cargo-nextest
           ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst \
             -E "kind(lib) + kind(bin) + (kind(test) - package(integration-tests))"
 
@@ -197,30 +179,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read OpenTofu version
-        # Single source of truth: .tofu-version. Also sets the OpenTofu image
-        # for run_terraform_provider_lock, from the same mirror.
-        run: |
-          TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)
-          echo "TOFU_VERSION=${TOFU_VERSION}" >> "$GITHUB_ENV"
-          echo "INFRAWEAVE_TF_IMAGE=${DOCKER_IMAGE_MIRROR,,}/opentofu:${TOFU_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
         with:
-          tofu_version: ${{ env.TOFU_VERSION }}
-
-      - name: Docker Login
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download archive and nextest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nextest-archive
+          ghcr-login: "true"
 
       - name: Run nextest
         # The end-to-end tests run in e2e-test.yml.
@@ -228,7 +190,6 @@ jobs:
           export INFRAWEAVE_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/download-cache"
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
           mkdir -p "$INFRAWEAVE_DOWNLOAD_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
-          chmod +x cargo-nextest
           ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
             -E "($FILTER) - ($E2E_FILTER)" -j "${{ vars.TEST_JOBS || matrix.provider.JOBS }}"
         env: ${{ matrix.provider }}
