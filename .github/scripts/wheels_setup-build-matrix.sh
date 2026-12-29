@@ -15,7 +15,8 @@ if [[ -z "${PYTHON_WHEELS:-}" ]]; then
 fi
 
 # Runner overrides (see "Runners" in .github/CI.md):
-# RUNNERS["wheels:<target>"] wins, then RUNNER_DEFAULT replaces ubuntu-latest.
+# RUNNERS["wheels:<target>"] wins, then RUNNER_AMD64 replaces
+# ubuntu-latest and RUNNER_ARM64 replaces ubuntu-24.04-arm.
 if [[ -z "${RUNNERS:-}" ]]; then
   RUNNERS="{}"
 fi
@@ -30,11 +31,14 @@ matrix=$(echo 'null' | jq -c '
       name: $target_name,
       rust_target: .rust_target,
       runner: ($runners["wheels:" + $target_name]
-        // (if .runner == "ubuntu-latest" and $runner_default != "" then $runner_default else .runner end)),
+        // (if .runner == "ubuntu-latest" and $runner_amd64 != "" then $runner_amd64
+            elif .runner == "ubuntu-24.04-arm" and $runner_arm64 != "" then $runner_arm64
+            else .runner end)),
     }])
   }
 ' --argjson targets "$TARGETS" --argjson python_wheels "$PYTHON_WHEELS" \
-  --argjson runners "$RUNNERS" --arg runner_default "${RUNNER_DEFAULT:-}")
+  --argjson runners "$RUNNERS" \
+  --arg runner_amd64 "${RUNNER_AMD64:-}" --arg runner_arm64 "${RUNNER_ARM64:-}")
 
 echo "matrix=$matrix" >> $GITHUB_OUTPUT
 
