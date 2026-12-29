@@ -142,7 +142,7 @@ Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-ve
   - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
-  - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
+  - **`RUNNER_ARM64`**, **`RUNNER_AMD64`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below). The first two replace `RUNNER_DEFAULT`; `calculate-version.yml` fails if that is still set.
 - **Default JSON configs** under `.github/vars/`:
   - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
   - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
@@ -159,10 +159,11 @@ Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.T
 
 ### Runners
 
-The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the cargo-deny job in `fasttime.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the cargo-deny job in `fasttime.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the binaries and wheels builds use the target's `runner` in `TARGETS`. Three repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` job listed below and on both cargo-deny jobs, and `ubuntu-latest` on the build-matrix targets that use it (`fasttime:linux-amd64-musl` included). It never replaces other build-matrix runners such as `macos-latest`.
-- **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
+- **`RUNNER_ARM64`**: a runner label that replaces `ubuntu-24.04-arm`: on every `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` job listed below, on both cargo-deny jobs, and on the build-matrix targets that use it (`fasttime:linux-arm64-musl` included).
+- **`RUNNER_AMD64`**: a runner label that replaces `ubuntu-latest` on the build-matrix targets that use it (`fasttime:linux-amd64-musl` included). That includes the binaries for `linux-arm64-musl`, which `cross` builds on x64.
+- **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over the two above. Keys:
 
   | Key | Job |
   |-----|-----|
@@ -179,15 +180,18 @@ The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the cargo-d
 
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml`, `e2e-test.yml`, `python-sdk-test.yml`, cargo-deny and `fasttime:linux-arm64-musl`, or the target's `runner` in `TARGETS`).
+Other runners, such as `macos-latest`, change only through `RUNNERS`.
 
-`build-tests` compiles the test binaries that `unit-tests`, `integration-test`, `e2e` and `python-sdk` run. It uploads them as the `nextest-archive` artifact, together with the `cargo-nextest` binary, so the other four install no Rust toolchain. All five must use runners of the same architecture. To move one of them to another architecture, move all five. `python-sdk` also needs the wheel for that architecture (`linux-arm64` or `linux-amd64`), so keep it in `PYTHON_WHEELS` if you set that variable.
+Precedence: `RUNNERS[<key>]`, then `RUNNER_ARM64` or `RUNNER_AMD64` where the default is `ubuntu-24.04-arm` or `ubuntu-latest`, then the default (`ubuntu-24.04-arm` for `test.yml`, `e2e-test.yml`, `python-sdk-test.yml`, cargo-deny and `fasttime:linux-arm64-musl`, or the target's `runner` in `TARGETS`).
 
-Example: 4-vCPU x64 runners everywhere (the tests included), but keep lint on a standard runner and build linux-arm64 natively:
+`build-tests` compiles the test binaries that `unit-tests`, `integration-test`, `e2e` and `python-sdk` run. It uploads them as the `nextest-archive` artifact, together with the `cargo-nextest` binary, so the other four install no Rust toolchain. All five must use runners of the same architecture. To move one of them to another architecture, move all five, each with its key in `RUNNERS`. `python-sdk` also needs the wheel for that architecture (`linux-arm64` or `linux-amd64`), so keep it in `PYTHON_WHEELS` if you set that variable.
+
+Example: larger runners everywhere, but keep lint on a standard one:
 
 ```
-RUNNER_DEFAULT = ubuntu-latest-4core
-RUNNERS        = {"lint":"ubuntu-latest","binaries:linux-arm64":"ubuntu-24.04-arm-4core"}
+RUNNER_ARM64 = my-arm64-8core
+RUNNER_AMD64 = my-x64-8core
+RUNNERS      = {"lint":"ubuntu-24.04-arm"}
 ```
 
 The integration tests are tuned to the vCPU count (see **Integration-test shards** below). If the runners you choose have a different number of vCPU, set `TEST_JOBS` and `TEST_SHARDS` to match.

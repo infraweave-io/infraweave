@@ -50,7 +50,8 @@ jobs:
           TARGETS: ${{ vars.TARGETS }}
           BINARIES: ${{ vars.BINARIES }}
           RUNNERS: ${{ vars.RUNNERS }}
-          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
+          RUNNER_ARM64: ${{ vars.RUNNER_ARM64 }}
+          RUNNER_AMD64: ${{ vars.RUNNER_AMD64 }}
         run: .github/scripts/binaries_setup-build-matrix.sh
         shell: bash
 

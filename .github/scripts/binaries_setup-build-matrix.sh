@@ -15,7 +15,8 @@ if [[ -z "${BINARIES:-}" ]]; then
 fi
 
 # Runner overrides (see "Runners" in .github/CI.md):
-# RUNNERS["binaries:<target>"] wins, then RUNNER_DEFAULT replaces ubuntu-latest.
+# RUNNERS["binaries:<target>"] wins, then RUNNER_AMD64 replaces
+# ubuntu-latest and RUNNER_ARM64 replaces ubuntu-24.04-arm.
 if [[ -z "${RUNNERS:-}" ]]; then
   RUNNERS="{}"
 fi
@@ -30,13 +31,16 @@ matrix=$(echo 'null' | jq -c '
       name: .key,
       rust_target: .value.rust_target,
       runner: ($runners["binaries:" + $target_name]
-        // (if .value.runner == "ubuntu-latest" and $runner_default != "" then $runner_default else .value.runner end)),
+        // (if .value.runner == "ubuntu-latest" and $runner_amd64 != "" then $runner_amd64
+            elif .value.runner == "ubuntu-24.04-arm" and $runner_arm64 != "" then $runner_arm64
+            else .value.runner end)),
       bins: [$binaries[] | select(.targets | index($target_name)) | .bin],
       cross: (if (.value | has("cross")) then .value.cross else true end)
     }) | map(select((.bins | length) > 0)))
   }
 ' --argjson targets "$TARGETS" --argjson binaries "$BINARIES" \
-  --argjson runners "$RUNNERS" --arg runner_default "${RUNNER_DEFAULT:-}")
+  --argjson runners "$RUNNERS" \
+  --arg runner_amd64 "${RUNNER_AMD64:-}" --arg runner_arm64 "${RUNNER_ARM64:-}")
 
 echo "matrix=$matrix" >> $GITHUB_OUTPUT
 

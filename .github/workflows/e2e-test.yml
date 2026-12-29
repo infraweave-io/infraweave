@@ -30,7 +30,7 @@ jobs:
     # The runner must have the nextest archive's architecture, so it is picked
     # as test.yml picks the runner of build-tests, which makes the archive. The
     # binaries downloaded below follow the runner.
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

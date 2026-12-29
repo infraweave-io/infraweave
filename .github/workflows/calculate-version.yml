@@ -58,6 +58,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check for variables that are no longer used
+        if: ${{ vars.RUNNER_DEFAULT != '' }}
+        run: |
+          echo "::error::The repository variable RUNNER_DEFAULT is no longer used. Delete it, and set RUNNER_ARM64 and RUNNER_AMD64 instead. See Runners in .github/CI.md"
+          exit 1
+
       - name: Checkout code (shallow, no blobs)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

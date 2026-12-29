@@ -25,7 +25,7 @@ jobs:
     # The runner must have the nextest archive's architecture, so it is picked
     # as test.yml picks the runner of build-tests, which makes the archive. The
     # wheels downloaded below follow the runner.
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['python-sdk'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['python-sdk'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     strategy:
       fail-fast: false
       matrix:

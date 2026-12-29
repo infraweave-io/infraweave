@@ -50,7 +50,8 @@ jobs:
           TARGETS: ${{ vars.TARGETS }}
           PYTHON_WHEELS: ${{ vars.PYTHON_WHEELS }}
           RUNNERS: ${{ vars.RUNNERS }}
-          RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT }}
+          RUNNER_ARM64: ${{ vars.RUNNER_ARM64 }}
+          RUNNER_AMD64: ${{ vars.RUNNER_AMD64 }}
         run: .github/scripts/wheels_setup-build-matrix.sh
         shell: bash
   

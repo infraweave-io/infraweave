@@ -26,13 +26,13 @@ env:
   CARGO_TERM_COLOR: always
 
 # runs-on: the repository variable RUNNERS (JSON object, keyed by job id)
-# picks the runner for one job, else RUNNER_DEFAULT, else ubuntu-24.04-arm.
+# picks the runner for one job, else RUNNER_ARM64, else ubuntu-24.04-arm.
 # build-tests, unit-tests, integration-test and e2e-test.yml's e2e share one
 # nextest archive, so their runners must have the same architecture. See
 # "Runners" in .github/CI.md.
 jobs:
   lint:
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['lint'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['lint'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,7 +61,7 @@ jobs:
         run: cargo clippy --locked --workspace -q --no-deps --all-targets
 
   cargo-deny:
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,7 +70,7 @@ jobs:
         uses: ./.github/actions/cargo-deny
 
   build-tests:
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['build-tests'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['build-tests'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,7 +115,7 @@ jobs:
 
   unit-tests:
     needs: build-tests
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['unit-tests'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['unit-tests'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +136,7 @@ jobs:
   integration-test:
     name: integration (${{ matrix.provider.PROVIDER }}, ${{ matrix.shard.name }})
     needs: [build-tests]
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['integration-test'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['integration-test'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     env:
       FILTER: ${{ matrix.shard.filter }}
     strategy:
