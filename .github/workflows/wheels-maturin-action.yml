@@ -17,7 +17,6 @@ on:
         default: 0.0.0-manual
 
 env:
-  VERSION: ${{ inputs.version }}
   # python-sdk-test.yml tests each of these; keep its matrix in step.
   PY_VERSIONS: python3.11 python3.12 python3.13
   CARGO_TERM_VERBOSE: true
@@ -70,13 +69,10 @@ jobs:
       - name: Install Rust toolchain (from rust-toolchain.toml)
         uses: ./.github/actions/setup-rust
 
-      - name: Set version in Cargo.toml
-        shell: bash
-        run: |
-          cargo update --workspace --locked --quiet
-          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-          rm -f Cargo.toml.bak
-          cargo update --workspace --offline
+      - name: Set version
+        uses: ./.github/actions/set-version
+        with:
+          version: ${{ inputs.version }}
 
       - name: Update pyproject.toml
         shell: bash
@@ -118,13 +114,10 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
-      - name: Set version in Cargo.toml
-        shell: bash
-        run: |
-          cargo update --workspace --locked --quiet
-          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-          rm -f Cargo.toml.bak
-          cargo update --workspace --offline
+      - name: Set version
+        uses: ./.github/actions/set-version
+        with:
+          version: ${{ inputs.version }}
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
