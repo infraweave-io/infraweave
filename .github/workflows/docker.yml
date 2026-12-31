@@ -28,7 +28,7 @@ on:
       binaries_from:
         required: false
         type: string
-        description: Run_id of workflow that produced binaries
+        description: Run ID of the CI run to take the binaries from
 
 permissions:
   contents: read

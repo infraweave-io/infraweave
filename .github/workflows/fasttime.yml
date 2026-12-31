@@ -2,8 +2,9 @@ name: fasttime (Reusable)
 
 # Everything about terraform_runner/fasttime, which runs tofu with shorter
 # waits against a local emulator. It is outside the Cargo workspace, with a
-# Cargo.lock of its own, so test.yml and binaries.yml don't cover it. The
-# end-to-end tests and the runner-fasttime image use the binaries built here.
+# Cargo.lock of its own, so test.yml and the binaries jobs in ci.yml don't cover
+# it. The end-to-end tests and the runner-fasttime image use the binaries built
+# here.
 on:
   workflow_call:
     secrets: {}
@@ -22,7 +23,7 @@ env:
 jobs:
   cargo-deny:
     name: fasttime cargo-deny
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,7 +35,7 @@ jobs:
 
   # Once the dependencies are checked, since this compiles and runs them. Each
   # target on a runner of its own architecture: the tests trace real processes.
-  # RUNNER_DEFAULT only replaces ubuntu-latest, as in binaries.yml.
+  # RUNNER_AMD64 replaces ubuntu-latest and RUNNER_ARM64 ubuntu-24.04-arm.
   build:
     name: fasttime (${{ matrix.name }})
     needs: cargo-deny
@@ -48,7 +49,7 @@ jobs:
           - name: linux-amd64-musl
             rust-target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')[format('fasttime:{0}', matrix.name)] || (matrix.runner == 'ubuntu-latest' && vars.RUNNER_DEFAULT) || matrix.runner }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')[format('fasttime:{0}', matrix.name)] || (matrix.runner == 'ubuntu-latest' && vars.RUNNER_AMD64) || (matrix.runner == 'ubuntu-24.04-arm' && vars.RUNNER_ARM64) || matrix.runner }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
