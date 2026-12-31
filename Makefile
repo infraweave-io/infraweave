@@ -89,7 +89,7 @@ PY_WHEELS := $(CURDIR)/target/py-wheels
 # Builds the infraweave wheel for this machine, then runs pytest with it against
 # a local backend (floci via testcontainers, seeded with a provider + module).
 # Requires Docker and uv (https://docs.astral.sh/uv/), which downloads Python.
-# maturin: the version CI uses (.github/workflows/wheels-maturin-action.yml).
+# maturin: the version CI uses (.github/actions/build-python).
 # For another Python: make python-sdk-integration-test PY=3.13
 python-sdk-integration-test:
 	@echo "Running Python SDK integration test (wheel against local backend, Python $(PY))..."
