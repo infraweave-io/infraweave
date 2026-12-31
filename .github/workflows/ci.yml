@@ -180,14 +180,59 @@ jobs:
       packages: read
     uses: ./.github/workflows/test.yml
 
-  # fasttime has its own workflow because it is outside the Cargo workspace.
-  fasttime:
+  # terraform_runner/fasttime runs tofu with shorter waits against a local
+  # emulator. It is outside the Cargo workspace, with a Cargo.lock of its own, so
+  # test.yml and the binaries jobs don't cover it.
+  fasttime-cargo-deny:
+    name: fasttime cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
-    uses: ./.github/workflows/fasttime.yml
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run cargo-deny
+        uses: ./.github/actions/cargo-deny
+        with:
+          manifest-path: terraform_runner/fasttime/Cargo.toml
+
+  # Once the dependencies are checked, since this compiles and runs them. Each
+  # target on a runner of its own architecture: the tests trace real processes.
+  arm64-fasttime:
+    name: arm64 fasttime
+    needs: fasttime-cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['fasttime:linux-arm64-musl'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test and build fasttime
+        uses: ./.github/actions/build-fasttime
+        with:
+          name: linux-arm64-musl
+          rust-target: aarch64-unknown-linux-musl
+
+  amd64-fasttime:
+    name: amd64 fasttime
+    needs: fasttime-cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['fasttime:linux-amd64-musl'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test and build fasttime
+        uses: ./.github/actions/build-fasttime
+        with:
+          name: linux-amd64-musl
+          rust-target: x86_64-unknown-linux-musl
 
   docker:
-    needs: [setup, arm64-binaries, amd64-binaries, fasttime, test]
+    needs: [setup, arm64-binaries, amd64-binaries, arm64-fasttime, amd64-fasttime, test]
     permissions:
       contents: read
       packages: write
@@ -284,7 +329,7 @@ jobs:
 
   # The end-to-end tests run the arm64 binaries and fasttime, on an arm64 runner.
   e2e-test:
-    needs: [arm64-binaries, fasttime, test]
+    needs: [arm64-binaries, arm64-fasttime, test]
     permissions:
       contents: read
       packages: read

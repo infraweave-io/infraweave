@@ -85,8 +85,8 @@ incremental afterwards). To skip that, set `INFRAWEAVE_INTERNAL_API_BINARY` to a
 for how they are applied, with the AWS provider's waits shortened by
 [`fasttime`](../terraform_runner/fasttime). The harness builds fasttime with `cargo`, unless
 `INFRAWEAVE_FASTTIME_BINARY` names one built for this machine (on macOS, with its library next to
-it). In CI they run in `e2e-test.yml`, with the Lambda and runner binaries from `ci.yml` and
-the fasttime from `fasttime.yml`. On Azure they skip.
+it). In CI they run in `e2e-test.yml`, with the Lambda and runner binaries and
+the fasttime from `ci.yml`. On Azure they skip.
 
 The Python SDK test is not part of either. It needs [uv](https://docs.astral.sh/uv/) and a built wheel, which this command takes care of:
 

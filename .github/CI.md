@@ -28,13 +28,14 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → binaries (one job per platform), fasttime, tests, end-to-end tests, Docker, wheels (one job per platform), Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`, and `macos` (default `true`; `false` skips the macOS jobs, except in a release or pre-release). Its `setup` job calculates the semantic version from tags and commits, and lists the binaries to build with `binaries_list.sh`; outputs `version`, `base_tag`. |
-| **fasttime.yml** | Runs cargo-deny on `terraform_runner/fasttime`, which is outside the Cargo workspace and has its own `deny.toml`, and once that passes, tests it and builds it as a static musl binary for linux amd64 and arm64. |
+| **ci.yml** | Orchestrates: version calculation → binaries (one job per platform), fasttime (see below), tests, end-to-end tests, Docker, wheels (one job per platform), Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`, and `macos` (default `true`; `false` skips the macOS jobs, except in a release or pre-release). Its `setup` job calculates the semantic version from tags and commits, and lists the binaries to build with `binaries_list.sh`; outputs `version`, `base_tag`. |
 | **test.yml** | Runs tests (lint, clippy, cargo-deny, build-tests, integration). |
-| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml, the arm64 binaries from ci.yml and the fasttime from fasttime.yml. |
+| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the arm64 binaries and fasttime from ci.yml. |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. A manual run takes the binaries of an earlier CI run (`binaries_from`). |
 | **python-sdk-test.yml** | Runs the Python SDK test on every Python version we release a wheel for, with the nextest archive from test.yml and the arm64 wheels from ci.yml. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. For a full release, also builds the documentation and deploys it to GitHub Pages. |
+
+`terraform_runner/fasttime` is outside the Cargo workspace and has its own `deny.toml`, so it has its own jobs in `ci.yml`: `fasttime cargo-deny`, and once that passes, `arm64 fasttime` and `amd64 fasttime`, which test it and build it as a static musl binary. The end-to-end tests wait only for the arm64 one.
 
 ### Image mirror: `image_mirror.yml`
 
@@ -158,7 +159,7 @@ Workflows pass these vars into the scripts (see e.g. the `setup` job in `ci.yml`
 
 ### Runners
 
-The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the cargo-deny job in `fasttime.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the wheels are built on a runner of their own platform; the Linux binaries default to `ubuntu-latest` and the macOS ones to `macos-latest`. Three repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the `fasttime cargo-deny` job in `ci.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the wheels are built on a runner of their own platform; the Linux binaries default to `ubuntu-latest` and the macOS ones to `macos-latest`. Three repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
 
 - **`RUNNER_ARM64`**: a runner label that replaces `ubuntu-24.04-arm`: on every `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` job listed below, on both cargo-deny jobs, `wheels:linux-arm64` and `fasttime:linux-arm64-musl`.
 - **`RUNNER_AMD64`**: a runner label that replaces `ubuntu-latest`: on both Linux binaries jobs, `wheels:linux-amd64` and `fasttime:linux-amd64-musl`. Both Linux binaries jobs need x64, because the images `cross` builds in exist for x64 only.
@@ -167,13 +168,13 @@ The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the cargo-d
   | Key | Job |
   |-----|-----|
   | `lint` | `test.yml` lint (fmt, clippy) |
-  | `cargo-deny` | `test.yml` and `fasttime.yml` cargo-deny |
+  | `cargo-deny` | `test.yml` cargo-deny and `ci.yml` fasttime cargo-deny |
   | `build-tests` | `test.yml` build-tests (nextest archive) |
   | `unit-tests` | `test.yml` unit-tests |
   | `integration-test` | `test.yml` integration-test (every provider and shard) |
   | `e2e` | `e2e-test.yml` e2e (the end-to-end tests) |
   | `python-sdk` | `python-sdk-test.yml` python-sdk (every Python version) |
-  | `fasttime:<target>` | `fasttime.yml` test and build for `linux-arm64-musl` or `linux-amd64-musl`; keep the target's architecture, because the tests run natively |
+  | `fasttime:<target>` | `ci.yml` fasttime job (test and build) for `linux-arm64-musl` or `linux-amd64-musl`; keep the target's architecture, because the tests run natively |
   | `binaries:<target>` | `ci.yml` binaries job for `linux-arm64-musl`, `linux-amd64-musl` or `macos-arm64` |
   | `wheels:<target>` | `ci.yml` wheel job for `linux-arm64`, `linux-amd64` or `macos-arm64` |
 

@@ -2,8 +2,8 @@ name: E2E Test (Reusable)
 
 # Called from ci.yml once the build and test jobs are done. Runs the end-to-end
 # tests (integration-tests/tests/e2e) with the nextest archive (and the nextest
-# binary shipped with it) that build-tests in test.yml made and the binaries from
-# ci.yml and fasttime.yml, so nothing is compiled here and the binaries
+# binary shipped with it) that build-tests in test.yml made and the binaries and
+# fasttime from ci.yml, so nothing is compiled here and the binaries
 # tested are the ones a release ships. See integration-tests/README.md.
 on:
   workflow_call:
