@@ -17,7 +17,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # python-sdk-test.yml tests each of these; keep its matrix in step.
+    # The python-sdk job in ci.yml tests each of these; keep its matrix in step.
     - name: Set Python versions
       if: ${{ inputs.rust-target != '' }}
       shell: bash

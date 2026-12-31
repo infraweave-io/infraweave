@@ -1,7 +1,7 @@
 name: Set up tests
 description: >-
   Prepare a job that runs tests from the nextest archive that build-tests in
-  test.yml made: install OpenTofu, point the OpenTofu and syft images at the
+  ci.yml made: install OpenTofu, point the OpenTofu and syft images at the
   GHCR mirror, optionally log in to GHCR, and download the archive with its
   nextest binary. Check out the repository first, and set DOCKER_IMAGE_MIRROR
   (ghcr.io/owner/repo) in the calling workflow's env.

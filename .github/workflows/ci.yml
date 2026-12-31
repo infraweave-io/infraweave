@@ -61,6 +61,13 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
   K8S_OPENAPI_ENABLED_VERSION: v1.33
+  # GHCR mirror the tests pull images from (pull only, never pushed to from here).
+  # Defaults to the public upstream mirror; set the repository variable
+  # IMAGE_MIRROR_REPOSITORY (lowercase owner/repo) to use your own.
+  DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
+  # The end-to-end tests: the integration-tests crate's e2e binary. The e2e job
+  # runs them, the integration shards leave them out.
+  E2E_FILTER: "package(integration-tests) & binary(e2e)"
 
 jobs:
   setup:
@@ -174,15 +181,204 @@ jobs:
           config: ${{ toJson(fromJson(needs.setup.outputs.binaries)['macos-arm64']) }}
           version: ${{ needs.setup.outputs.version }}
 
-  test:
+  lint:
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['lint'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: ./.github/actions/setup-rust
+
+      - name: Run fmt
+        run: cargo fmt --check
+
+      - name: Check Cargo.lock up to date
+        if: ${{ !cancelled() }}
+        id: check-cargo-lock
+        run: cargo update --workspace --locked --quiet
+
+      - name: Rust Cache
+        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "lint"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      # -q: this workflow sets CARGO_TERM_VERBOSE, which would print every compiler call.
+      - name: Run clippy
+        if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
+        run: cargo clippy --locked --workspace -q --no-deps --all-targets
+
+  cargo-deny:
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run cargo-deny
+        uses: ./.github/actions/cargo-deny
+
+  # Compiles every test into one nextest archive. unit, integration, e2e and
+  # python-sdk run it, so their runners must have the same architecture: arm64,
+  # since e2e runs the arm64 binaries and python-sdk the arm64 wheels.
+  build-tests:
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['build-tests'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    env:
+      NEXTEST_VERSION: 0.9.152
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free up disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          level: "standard"
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: ./.github/actions/setup-rust
+
+      - name: Check Cargo.lock up to date
+        run: cargo update --workspace --locked --quiet
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "test"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Install nextest
+        run: cargo install cargo-nextest --version ${{ env.NEXTEST_VERSION }} --locked
+
+      - name: Build nextest archive
+        run: cargo nextest archive --archive-file nextest-archive.tar.zst --cargo-profile ci-tests --locked
+
+      # The jobs that run the archive use this binary, so they need no Rust
+      # toolchain. Uploading drops the executable bit; setup-tests sets it again.
+      - name: Add nextest to the artifact
+        run: cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" .
+
+      - name: Upload nextest archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive
+          path: |
+            nextest-archive.tar.zst
+            cargo-nextest
+          if-no-files-found: error
+          retention-days: 7
+
+  unit:
+    needs: build-tests
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['unit-tests'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
+
+      # Unit tests plus the hermetic integration-test targets of every crate
+      # except integration-tests (which needs Docker and runs in its own job).
+      - name: Run unit tests
+        env:
+          # The chat eval suite talks to a stub API on loopback; keep it off any proxy.
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst \
+            -E "kind(lib) + kind(bin) + (kind(test) - package(integration-tests))"
+
+  integration:
+    name: integration (${{ matrix.provider.PROVIDER }}, ${{ matrix.shard.name }})
+    needs: build-tests
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['integration-test'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/test.yml
+    env:
+      FILTER: ${{ matrix.shard.filter }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split by test module so the heavy tests divide evenly and each shared
+        # fixture (one per module) is seeded on one runner only.
+        # The repository variable TEST_SHARDS (JSON array of {name, filter})
+        # replaces this default split, e.g. more shards on smaller runners.
+        # Its filters together must select every integration test exactly
+        # once; see .github/CI.md.
+        shard: >-
+          ${{ fromJson(vars.TEST_SHARDS || '[
+            {"name":"operator-runner","filter":"package(integration-tests) & (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"},
+            {"name":"stack-module","filter":"package(integration-tests) - (test(/^operator::/) | test(/^runner::/) | test(/^cli_http::/) | test(/deprecation/))"}
+          ]') }}
+        provider:
+          - PROVIDER: aws
+            INFRAWEAVE_ENV: dev
+            INFRAWEAVE_API_FUNCTION: function
+            AWS_ACCESS_KEY_ID: dummy
+            AWS_SECRET_ACCESS_KEY: dummy
+            AWS_REGION: us-west-2
+            TEST_MODE: true
+            CONCURRENCY_LIMIT: 1
+            # One job per vCPU; more only slows every test down
+            JOBS: 4
+          - PROVIDER: azure
+            INFRAWEAVE_ENV: dev
+            INFRAWEAVE_API_FUNCTION: function
+            AZURE_CLIENT_ID: dummy
+            AZURE_CLIENT_SECRET: dummy
+            AZURE_TENANT_ID: dummy
+            REGION: westus2
+            TEST_MODE: true
+            CONCURRENCY_LIMIT: 1
+            # Each Azure test also runs a Python test API container
+            JOBS: 4
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
+        with:
+          ghcr-login: "true"
+
+      - name: Run nextest
+        # The end-to-end tests run in the e2e job.
+        run: |
+          export INFRAWEAVE_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/download-cache"
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
+          mkdir -p "$INFRAWEAVE_DOWNLOAD_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
+            -E "($FILTER) - ($E2E_FILTER)" -j "${{ vars.TEST_JOBS || matrix.provider.JOBS }}"
+        env: ${{ matrix.provider }}
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-${{ matrix.provider.PROVIDER }}-${{ matrix.shard.name }}
+          # Written under the workspace's target dir, not the extracted archive.
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+
+      - name: Disk usage
+        # No disk cleanup in this job; shows the headroom left after the tests.
+        if: ${{ !cancelled() }}
+        run: |
+          df -h /
+          docker system df
 
   # terraform_runner/fasttime runs tofu with shorter waits against a local
   # emulator. It is outside the Cargo workspace, with a Cargo.lock of its own, so
-  # test.yml and the binaries jobs don't cover it.
+  # the other test and binaries jobs don't cover it.
   fasttime-cargo-deny:
     name: fasttime cargo-deny
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
@@ -232,7 +428,17 @@ jobs:
           rust-target: x86_64-unknown-linux-musl
 
   docker:
-    needs: [setup, arm64-binaries, amd64-binaries, arm64-fasttime, amd64-fasttime, test]
+    needs:
+      - setup
+      - lint
+      - cargo-deny
+      - build-tests
+      - unit
+      - integration
+      - arm64-binaries
+      - amd64-binaries
+      - arm64-fasttime
+      - amd64-fasttime
     permissions:
       contents: read
       packages: write
@@ -319,21 +525,122 @@ jobs:
           name: sdist
           version: ${{ needs.setup.outputs.version }}
 
-  # Runs the Python SDK's tests with the arm64 wheels, on an arm64 runner.
-  python-sdk-test:
-    needs: [test, arm64-wheel]
+  # The Python SDK's tests, with the wheels a release ships. Nothing is compiled
+  # here.
+  python-sdk:
+    name: python-sdk (${{ matrix.python }})
+    needs: [build-tests, arm64-wheel]
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['python-sdk'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/python-sdk-test.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every version in PY_VERSIONS in .github/actions/build-python.
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-  # The end-to-end tests run the arm64 binaries and fasttime, on an arm64 runner.
-  e2e-test:
-    needs: [arm64-binaries, arm64-fasttime, test]
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
+        with:
+          ghcr-login: "true"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.2
+          require-checksums: true
+          enable-cache: false
+
+      - name: Download wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-maturin-action-linux-arm64
+          path: ${{ runner.temp }}/wheels
+
+      # One Rust test runs all the Python tests. Show its output even when it
+      # passes, so the log lists each Python test.
+      # The test is ignored by default, since it needs the wheel.
+      - name: Run Python SDK test
+        env:
+          INFRAWEAVE_PY_WHEEL_DIR: ${{ runner.temp }}/wheels
+          INFRAWEAVE_PY_VERSION: ${{ matrix.python }}
+          # Read by pytest: one JUnit entry per Python test.
+          PYTEST_ADDOPTS: --junitxml=${{ github.workspace }}/target/nextest/ci/pytest-junit.xml
+        run: |
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
+            --run-ignored only --success-output immediate \
+            -E "package(integration-tests) & test(/^python_sdk::/)"
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-python-sdk-${{ matrix.python }}
+          # Written under the workspace's target dir, not the extracted archive.
+          path: |
+            target/nextest/ci/junit.xml
+            target/nextest/ci/pytest-junit.xml
+          if-no-files-found: warn
+
+  # InfraWeave's own Terraform (terraform/aws) installed into floci with IAM
+  # enforcement on, and tested end to end with the binaries a release ships, so
+  # nothing is compiled here. AWS only: there is no Azure install to test yet.
+  # See integration-tests/README.md.
+  e2e:
+    name: e2e (aws)
+    needs: [build-tests, arm64-binaries, arm64-fasttime]
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/e2e-test.yml
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
+        with:
+          ghcr-login: "true"
+
+      - name: Download binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-linux-arm64-musl
+          path: ${{ runner.temp }}/binaries
+
+      - name: Download fasttime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-fasttime-linux-arm64-musl
+          path: ${{ runner.temp }}/binaries
+
+      # The tests run it themselves, and artifacts lose the executable bit.
+      - name: Make fasttime executable
+        run: chmod +x "$RUNNER_TEMP/binaries/fasttime-linux-arm64-musl"
+
+      - name: Run nextest
+        run: |
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
+            -E "$E2E_FILTER" -j 4
+        env:
+          PROVIDER: aws
+          INFRAWEAVE_INTERNAL_API_BINARY: ${{ runner.temp }}/binaries/internal-api-aws-unified-linux-arm64-musl
+          INFRAWEAVE_RUNNER_BINARY: ${{ runner.temp }}/binaries/terraform_runner-linux-arm64-musl
+          INFRAWEAVE_FASTTIME_BINARY: ${{ runner.temp }}/binaries/fasttime-linux-arm64-musl
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-e2e-aws
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
 
   # A full release builds the docs in release.yml instead, after the GitHub
   # release is created, so that the changelog page includes it.
