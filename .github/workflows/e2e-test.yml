@@ -3,7 +3,7 @@ name: E2E Test (Reusable)
 # Called from ci.yml once the build and test jobs are done. Runs the end-to-end
 # tests (integration-tests/tests/e2e) with the nextest archive (and the nextest
 # binary shipped with it) that build-tests in test.yml made and the binaries from
-# binaries.yml and fasttime.yml, so nothing is compiled here and the binaries
+# ci.yml and fasttime.yml, so nothing is compiled here and the binaries
 # tested are the ones a release ships. See integration-tests/README.md.
 on:
   workflow_call:
@@ -14,7 +14,8 @@ permissions:
   packages: read
 
 env:
-  DOCKER_IMAGE_MIRROR: ghcr.io/${{ github.repository }}
+  # Same mirror as test.yml.
+  DOCKER_IMAGE_MIRROR: ghcr.io/${{ vars.IMAGE_MIRROR_REPOSITORY || 'infraweave-io/infraweave' }}
   # The integration-tests crate's e2e binary; test.yml's shards leave it out.
   E2E_FILTER: "package(integration-tests) & binary(e2e)"
   # nextest reads this too.
@@ -26,42 +27,25 @@ jobs:
   # to test yet.
   e2e:
     name: e2e (aws)
-    # The runner must have the nextest archive's architecture, so it is picked
-    # as test.yml picks the runner of build-tests, which makes the archive. The
-    # binaries downloaded below follow the runner.
-    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_DEFAULT || 'ubuntu-24.04-arm' }}
+    # An arm64 runner, for the arm64 binaries. The nextest archive must be arm64
+    # too, so the runner is picked as test.yml picks the one of build-tests,
+    # which makes the archive.
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read OpenTofu version
-        run: echo "TOFU_VERSION=$(tr -d '[:space:]' < .tofu-version)" >> "$GITHUB_ENV"
-
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+      - name: Set up tests
+        uses: ./.github/actions/setup-tests
         with:
-          tofu_version: ${{ env.TOFU_VERSION }}
+          ghcr-login: "true"
 
-      - name: Docker Login
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download archive and nextest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nextest-archive
-
-      # The musl build for the runner's architecture, which must be among the
-      # targets binaries.yml builds (vars.TARGETS). fasttime.yml builds both.
+      # ci.yml waits only for the arm64 binaries before it calls this workflow.
       - name: Pick the binaries for this runner
         run: |
           case "$RUNNER_ARCH" in
             ARM64) target=linux-arm64-musl ;;
-            X64) target=linux-amd64-musl ;;
-            *) echo "::error::No binaries for runner architecture $RUNNER_ARCH"; exit 1 ;;
+            *) echo "::error::The end-to-end tests need an arm64 runner, not $RUNNER_ARCH. See Runners in .github/CI.md"; exit 1 ;;
           esac
           echo "BINARIES_TARGET=$target" >> "$GITHUB_ENV"
 
@@ -85,7 +69,6 @@ jobs:
         run: |
           export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          chmod +x cargo-nextest
           ./cargo-nextest nextest run --archive-file nextest-archive.tar.zst --profile ci \
             -E "$E2E_FILTER" -j 4
         env:
