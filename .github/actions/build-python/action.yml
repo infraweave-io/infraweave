@@ -65,15 +65,8 @@ runs:
         rust-toolchain: ${{ steps.rust.outputs.toolchain }}
         target: ${{ inputs.rust-target }}
         args: --release --out dist -i ${{ env.PY_VERSIONS }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
-        manylinux: ${{ endsWith(inputs.rust-target, 'musl') && 'musllinux_1_2' || '2_28' }}
+        manylinux: "2_28"
         before-script-linux: which yum &> /dev/null && yum install -y perl-core
-
-    - name: Build wheels (windows)
-      if: ${{ inputs.rust-target != '' && runner.os == 'Windows' }}
-      uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
-      with:
-        target: ${{ inputs.rust-target }}
-        args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
 
     - name: Build wheels (macos)
       if: ${{ inputs.rust-target != '' && runner.os == 'macOS' }}

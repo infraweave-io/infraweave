@@ -63,9 +63,9 @@ jobs:
       binaries: ${{ steps.binaries.outputs.binaries }}
     steps:
       - name: Check for variables that are no longer used
-        if: ${{ vars.RUNNER_DEFAULT != '' }}
+        if: ${{ vars.RUNNER_DEFAULT != '' || vars.PYTHON_WHEELS != '' }}
         run: |
-          echo "::error::The repository variable RUNNER_DEFAULT is no longer used. Delete it, and set RUNNER_ARM64 and RUNNER_AMD64 instead. See Runners in .github/CI.md"
+          echo "::error::The repository variables RUNNER_DEFAULT and PYTHON_WHEELS are no longer used. Delete them. RUNNER_ARM64 and RUNNER_AMD64 replace RUNNER_DEFAULT. See Variables and defaults in .github/CI.md"
           exit 1
 
       # Before the history checkout: a checkout in the root would delete it.
@@ -194,19 +194,77 @@ jobs:
             && vars.PUSH_PR_IMAGE == 'true')
         }}
 
-  wheels:
+  # One wheel per Python version, for one platform per job, as the binaries.
+  arm64-wheel:
+    name: arm64 wheel
     needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:linux-arm64'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
-    uses: ./.github/workflows/wheels-maturin-action.yml
-    with:
-      version: ${{ needs.setup.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-  # Runs the Python SDK's tests with the wheel for their runner's architecture,
-  # so another target's failed wheel doesn't skip them.
+      - name: Build wheels
+        uses: ./.github/actions/build-python
+        with:
+          name: linux-arm64
+          rust-target: aarch64-unknown-linux-gnu
+          version: ${{ needs.setup.outputs.version }}
+
+  amd64-wheel:
+    name: amd64 wheel
+    needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:linux-amd64'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build wheels
+        uses: ./.github/actions/build-python
+        with:
+          name: linux-amd64
+          rust-target: x86_64-unknown-linux-gnu
+          version: ${{ needs.setup.outputs.version }}
+
+  # No other job needs these, as with macos-binaries.
+  macos-wheel:
+    name: macos wheel
+    needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:macos-arm64'] || 'macos-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build wheels
+        uses: ./.github/actions/build-python
+        with:
+          name: macos-arm64
+          rust-target: aarch64-apple-darwin
+          version: ${{ needs.setup.outputs.version }}
+
+  sdist:
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build source distribution
+        uses: ./.github/actions/build-python
+        with:
+          name: sdist
+          version: ${{ needs.setup.outputs.version }}
+
+  # Runs the Python SDK's tests with the arm64 wheels, on an arm64 runner.
   python-sdk-test:
-    needs: [test, wheels]
-    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    needs: [test, arm64-wheel]
     permissions:
       contents: read
       packages: read
@@ -223,7 +281,7 @@ jobs:
   # A full release builds the docs in release.yml instead, after the GitHub
   # release is created, so that the changelog page includes it.
   docs:
-    needs: [amd64-binaries, wheels]
+    needs: [amd64-binaries, amd64-wheel]
     if: ${{ !inputs.release || inputs.pre_release }}
     runs-on: ubuntu-latest
     permissions:

@@ -1,10 +1,9 @@
 name: Python SDK Test (Reusable)
 
-# Called from ci.yml after the test and wheels jobs. Runs the Python SDK
+# Called from ci.yml after the test and arm64-wheel jobs. Runs the Python SDK
 # integration test with the nextest archive (and the nextest binary shipped with
-# it) that build-tests in test.yml made and the wheels from
-# wheels-maturin-action.yml, so nothing is compiled here and the wheels tested
-# are the ones a release ships.
+# it) that build-tests in test.yml made and the wheels from ci.yml, so nothing is
+# compiled here and the wheels tested are the ones a release ships.
 on:
   workflow_call:
     secrets: {}
@@ -22,9 +21,9 @@ env:
 jobs:
   python-sdk:
     name: python-sdk (${{ matrix.python }})
-    # The runner must have the nextest archive's architecture, so it is picked
-    # as test.yml picks the runner of build-tests, which makes the archive. The
-    # wheels downloaded below follow the runner.
+    # An arm64 runner, for the arm64 wheels. The nextest archive must be arm64
+    # too, so the runner is picked as test.yml picks the one of build-tests,
+    # which makes the archive.
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['python-sdk'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     strategy:
       fail-fast: false
@@ -47,14 +46,12 @@ jobs:
           require-checksums: true
           enable-cache: false
 
-      # The wheels for the runner's architecture, which must be among the
-      # targets wheels-maturin-action.yml builds (vars.PYTHON_WHEELS).
+      # ci.yml waits only for the arm64 wheels before it calls this workflow.
       - name: Pick the wheels for this runner
         run: |
           case "$RUNNER_ARCH" in
             ARM64) target=linux-arm64 ;;
-            X64) target=linux-amd64 ;;
-            *) echo "::error::No wheels for runner architecture $RUNNER_ARCH"; exit 1 ;;
+            *) echo "::error::The Python SDK test needs an arm64 runner, not $RUNNER_ARCH. See Runners in .github/CI.md"; exit 1 ;;
           esac
           echo "WHEELS_TARGET=$target" >> "$GITHUB_ENV"
 
