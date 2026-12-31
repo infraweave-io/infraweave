@@ -1,7 +1,7 @@
 name: Build binaries
 description: >-
   Build the binaries of one target and upload them as the artifact
-  binaries-<name>, each file named <bin>-<name>, with .exe added on Windows.
+  binaries-<name>, each file named <bin>-<name>.
   Check out the repository first, and set K8S_OPENAPI_ENABLED_VERSION in the
   calling workflow's env.
 inputs:
@@ -9,7 +9,7 @@ inputs:
     description: Target name, a key in .github/vars/default.targets.json.
     required: true
   config:
-    description: The target's rust_target, cross and bins as JSON.
+    description: The target's rust_target, cross and bins as JSON, from binaries_list.sh.
     required: true
   version:
     description: Version to build.
@@ -46,14 +46,13 @@ runs:
         BUILD_TARGET: ${{ fromJson(inputs.config).rust_target }}
         BINS: ${{ join(fromJson(inputs.config).bins, ' ') }}
         NAME: ${{ inputs.name }}
-        EXT: ${{ runner.os == 'Windows' && '.exe' || '' }}
       run: |
         args=()
         for bin in $BINS; do args+=(--bin "$bin"); done
         "$BUILD_TOOL" build --release --locked --target "$BUILD_TARGET" "${args[@]}"
         mkdir -p release
         for bin in $BINS; do
-          cp "target/$BUILD_TARGET/release/$bin$EXT" "release/$bin-$NAME$EXT"
+          cp "target/$BUILD_TARGET/release/$bin" "release/$bin-$NAME"
         done
 
     - name: Upload artifact

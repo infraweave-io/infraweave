@@ -3,7 +3,7 @@ name: E2E Test (Reusable)
 # Called from ci.yml once the build and test jobs are done. Runs the end-to-end
 # tests (integration-tests/tests/e2e) with the nextest archive (and the nextest
 # binary shipped with it) that build-tests in test.yml made and the binaries from
-# binaries.yml and fasttime.yml, so nothing is compiled here and the binaries
+# ci.yml and fasttime.yml, so nothing is compiled here and the binaries
 # tested are the ones a release ships. See integration-tests/README.md.
 on:
   workflow_call:
@@ -27,9 +27,9 @@ jobs:
   # to test yet.
   e2e:
     name: e2e (aws)
-    # The runner must have the nextest archive's architecture, so it is picked
-    # as test.yml picks the runner of build-tests, which makes the archive. The
-    # binaries downloaded below follow the runner.
+    # An arm64 runner, for the arm64 binaries. The nextest archive must be arm64
+    # too, so the runner is picked as test.yml picks the one of build-tests,
+    # which makes the archive.
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['e2e'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
@@ -40,14 +40,12 @@ jobs:
         with:
           ghcr-login: "true"
 
-      # The musl build for the runner's architecture, which must be among the
-      # targets binaries.yml builds (vars.TARGETS). fasttime.yml builds both.
+      # ci.yml waits only for the arm64 binaries before it calls this workflow.
       - name: Pick the binaries for this runner
         run: |
           case "$RUNNER_ARCH" in
             ARM64) target=linux-arm64-musl ;;
-            X64) target=linux-amd64-musl ;;
-            *) echo "::error::No binaries for runner architecture $RUNNER_ARCH"; exit 1 ;;
+            *) echo "::error::The end-to-end tests need an arm64 runner, not $RUNNER_ARCH. See Runners in .github/CI.md"; exit 1 ;;
           esac
           echo "BINARIES_TARGET=$target" >> "$GITHUB_ENV"
 

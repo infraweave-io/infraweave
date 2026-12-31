@@ -2,8 +2,9 @@ name: fasttime (Reusable)
 
 # Everything about terraform_runner/fasttime, which runs tofu with shorter
 # waits against a local emulator. It is outside the Cargo workspace, with a
-# Cargo.lock of its own, so test.yml and binaries.yml don't cover it. The
-# end-to-end tests and the runner-fasttime image use the binaries built here.
+# Cargo.lock of its own, so test.yml and the binaries jobs in ci.yml don't cover
+# it. The end-to-end tests and the runner-fasttime image use the binaries built
+# here.
 on:
   workflow_call:
     secrets: {}
