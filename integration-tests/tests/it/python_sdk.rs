@@ -12,8 +12,8 @@
 //! checks its payload, and marks it Successful so the SDK call returns.
 //!
 //! Ignored by default, since it needs a wheel. Locally:
-//! `make python-sdk-integration-test`. In CI: python-sdk-test.yml, with
-//! the wheels a release ships.
+//! `make python-sdk-integration-test`. In CI: the python-sdk job in
+//! ci.yml, with the wheels a release ships.
 //!
 //! - `INFRAWEAVE_PY_WHEEL_DIR`: directory holding the wheel to test, and possibly
 //!   wheels for other Python versions.
