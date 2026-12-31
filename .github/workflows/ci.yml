@@ -20,11 +20,11 @@ on:
         type: string
     outputs:
       version:
-        description: "Calculated version from calculate-version job"
-        value: ${{ jobs.calculate-version.outputs.version }}
+        description: "Calculated version from the setup job"
+        value: ${{ jobs.setup.outputs.version }}
       base_tag:
-        description: "Base tag from calculate-version job"
-        value: ${{ jobs.calculate-version.outputs.base_tag }}
+        description: "Base tag from the setup job"
+        value: ${{ jobs.setup.outputs.base_tag }}
   workflow_dispatch:
     inputs:
       release:
@@ -46,22 +46,52 @@ on:
 permissions: {}
 
 jobs:
-  calculate-version:
+  setup:
+    runs-on: ubuntu-slim
     permissions:
       contents: read
-    uses: ./.github/workflows/calculate-version.yml
-    with:
-      release: ${{ inputs.release || false }}
-      pre_release: ${{ inputs.pre_release || false }}
-      release_branch: ${{ inputs.release_branch }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      base_tag: ${{ steps.version.outputs.base_tag }}
+    steps:
+      - name: Check for variables that are no longer used
+        if: ${{ vars.RUNNER_DEFAULT != '' }}
+        run: |
+          echo "::error::The repository variable RUNNER_DEFAULT is no longer used. Delete it, and set RUNNER_ARM64 and RUNNER_AMD64 instead. See Runners in .github/CI.md"
+          exit 1
+
+      # In its own folder: on a pull request this is the head commit, while
+      # everything that is built comes from the merge commit.
+      - name: Checkout code (history, no blobs)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: history
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none  # Don't fetch file contents, only commits
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Calculate version and count commits
+        id: version
+        working-directory: history
+        env:
+          VERSION_STABLE: ${{ vars.VERSION_STABLE || 'false' }}
+          IS_FORK: ${{ github.repository != 'infraweave-io/infraweave'}}
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          IS_RELEASE: ${{ inputs.release }}
+          IS_PRE_RELEASE: ${{ inputs.pre_release }}
+          CURRENT_BRANCH: ${{ github.ref_name }}
+          RELEASE_BRANCH: ${{ inputs.release_branch != '' && inputs.release_branch || github.event.repository.default_branch }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/calculate-version.sh
 
   build:
-    needs: calculate-version
+    needs: setup
     permissions:
       contents: read
     uses: ./.github/workflows/binaries.yml
     with:
-      version: ${{ needs.calculate-version.outputs.version }}
+      version: ${{ needs.setup.outputs.version }}
 
   test:
     permissions:
@@ -76,7 +106,7 @@ jobs:
     uses: ./.github/workflows/fasttime.yml
 
   docker:
-    needs: [calculate-version, build, fasttime, test]
+    needs: [setup, build, fasttime, test]
     permissions:
       contents: read
       packages: write
@@ -85,7 +115,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/docker.yml
     with:
-      version: ${{ needs.calculate-version.outputs.version }}
+      version: ${{ needs.setup.outputs.version }}
       push: >-
         ${{
           ((inputs.release || inputs.pre_release)
@@ -95,12 +125,12 @@ jobs:
         }}
 
   wheels:
-    needs: [calculate-version]
+    needs: setup
     permissions:
       contents: read
     uses: ./.github/workflows/wheels-maturin-action.yml
     with:
-      version: ${{ needs.calculate-version.outputs.version }}
+      version: ${{ needs.setup.outputs.version }}
 
   # Runs the Python SDK's tests with the wheel for their runner's architecture,
   # so another target's failed wheel doesn't skip them.
