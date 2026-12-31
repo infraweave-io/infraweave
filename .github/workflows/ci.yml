@@ -14,6 +14,11 @@ on:
         required: false
         type: boolean
         default: false
+      macos:
+        description: "Also build for macOS. Releases always do"
+        required: false
+        type: boolean
+        default: true
       release_branch:
         description: "Branch to treat as the release branch (e.g. main, master)"
         required: true
@@ -37,6 +42,11 @@ on:
         required: false
         type: boolean
         default: false
+      macos:
+        description: "Also build for macOS. Releases always do"
+        required: false
+        type: boolean
+        default: true
       release_branch:
         description: "Branch to treat as the release branch (e.g. main, master)"
         required: false
@@ -145,10 +155,11 @@ jobs:
           version: ${{ needs.setup.outputs.version }}
 
   # No other job needs these, so a missing macOS runner holds up nothing else.
+  # Pull requests skip both macOS jobs.
   macos-binaries:
     name: macos binaries
     needs: setup
-    if: ${{ fromJson(needs.setup.outputs.binaries)['macos-arm64'] }}
+    if: ${{ (inputs.macos || inputs.release || inputs.pre_release) && fromJson(needs.setup.outputs.binaries)['macos-arm64'] }}
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['binaries:macos-arm64'] || 'macos-latest' }}
     permissions:
       contents: read
@@ -233,6 +244,7 @@ jobs:
   macos-wheel:
     name: macos wheel
     needs: setup
+    if: ${{ inputs.macos || inputs.release || inputs.pre_release }}
     runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:macos-arm64'] || 'macos-latest' }}
     permissions:
       contents: read

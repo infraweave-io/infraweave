@@ -10,13 +10,15 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 
 Each trigger for `main` has its own small workflow that calls the reusable `ci.yml` with `release_branch: main`, so each one can be disabled in the Actions UI or filtered on its own:
 
-| File | Workflow | Runs on |
-|------|----------|---------|
-| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` |
-| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` |
-| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
+| File | Workflow | Runs on | macOS |
+|------|----------|---------|-------|
+| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` | No |
+| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` | Yes |
+| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` | Your choice (default yes); releases always |
 
 On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
+
+Pull requests skip `macos binaries` and `macos wheel`, because macOS runners are often scarce. A change that breaks only macOS therefore shows up after the merge, as a failed run on `main`, and no release can go out until it is fixed. To check macOS before merging, run **CI (main) manual** on the branch with mode `build`.
 
 A manual run sets `release` / `pre_release` for `ci.yml` according to the chosen mode. When the mode is `release` or `pre-release` and the run is on `main`, `ci_main_on_dispatch.yml` then calls `release.yml` to create the GitHub release, optionally publish to PyPI, and, for `release`, deploy the documentation to GitHub Pages. It is the only workflow that calls `release.yml`, so runs for pull requests and pushes get no write access to contents or Pages.
 
@@ -26,7 +28,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → binaries (one job per platform), fasttime, tests, end-to-end tests, Docker, wheels (one job per platform), Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`. Its `setup` job calculates the semantic version from tags and commits, and lists the binaries to build with `binaries_list.sh`; outputs `version`, `base_tag`. |
+| **ci.yml** | Orchestrates: version calculation → binaries (one job per platform), fasttime, tests, end-to-end tests, Docker, wheels (one job per platform), Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`, and `macos` (default `true`; `false` skips the macOS jobs, except in a release or pre-release). Its `setup` job calculates the semantic version from tags and commits, and lists the binaries to build with `binaries_list.sh`; outputs `version`, `base_tag`. |
 | **fasttime.yml** | Runs cargo-deny on `terraform_runner/fasttime`, which is outside the Cargo workspace and has its own `deny.toml`, and once that passes, tests it and builds it as a static musl binary for linux amd64 and arm64. |
 | **test.yml** | Runs tests (lint, clippy, cargo-deny, build-tests, integration). |
 | **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml, the arm64 binaries from ci.yml and the fasttime from fasttime.yml. |
@@ -266,6 +268,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: master   # must match the branch above
+      macos: ${{ github.event_name != 'pull_request' }}
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
 
