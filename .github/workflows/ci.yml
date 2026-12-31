@@ -14,17 +14,22 @@ on:
         required: false
         type: boolean
         default: false
+      macos:
+        description: "Also build for macOS. Releases always do"
+        required: false
+        type: boolean
+        default: true
       release_branch:
         description: "Branch to treat as the release branch (e.g. main, master)"
         required: true
         type: string
     outputs:
       version:
-        description: "Calculated version from calculate-version job"
-        value: ${{ jobs.calculate-version.outputs.version }}
+        description: "Calculated version from the setup job"
+        value: ${{ jobs.setup.outputs.version }}
       base_tag:
-        description: "Base tag from calculate-version job"
-        value: ${{ jobs.calculate-version.outputs.base_tag }}
+        description: "Base tag from the setup job"
+        value: ${{ jobs.setup.outputs.base_tag }}
   workflow_dispatch:
     inputs:
       release:
@@ -37,6 +42,11 @@ on:
         required: false
         type: boolean
         default: false
+      macos:
+        description: "Also build for macOS. Releases always do"
+        required: false
+        type: boolean
+        default: true
       release_branch:
         description: "Branch to treat as the release branch (e.g. main, master)"
         required: false
@@ -45,23 +55,124 @@ on:
 
 permissions: {}
 
-jobs:
-  calculate-version:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/calculate-version.yml
-    with:
-      release: ${{ inputs.release || false }}
-      pre_release: ${{ inputs.pre_release || false }}
-      release_branch: ${{ inputs.release_branch }}
+env:
+  CARGO_TERM_VERBOSE: true
+  # Previously exported by dtolnay/rust-toolchain; set explicitly now that we install via rustup.
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  K8S_OPENAPI_ENABLED_VERSION: v1.33
 
-  build:
-    needs: calculate-version
+jobs:
+  setup:
+    runs-on: ubuntu-slim
     permissions:
       contents: read
-    uses: ./.github/workflows/binaries.yml
-    with:
-      version: ${{ needs.calculate-version.outputs.version }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      base_tag: ${{ steps.version.outputs.base_tag }}
+      binaries: ${{ steps.binaries.outputs.binaries }}
+    steps:
+      - name: Check for variables that are no longer used
+        if: ${{ vars.RUNNER_DEFAULT != '' || vars.PYTHON_WHEELS != '' }}
+        run: |
+          echo "::error::The repository variables RUNNER_DEFAULT and PYTHON_WHEELS are no longer used. Delete them. RUNNER_ARM64 and RUNNER_AMD64 replace RUNNER_DEFAULT. See Variables and defaults in .github/CI.md"
+          exit 1
+
+      # Before the history checkout: a checkout in the root would delete it.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: List binaries
+        id: binaries
+        env:
+          TARGETS: ${{ vars.TARGETS }}
+          BINARIES: ${{ vars.BINARIES }}
+          JOB_TARGETS: linux-arm64-musl linux-amd64-musl macos-arm64
+          REQUIRED_TARGETS: linux-arm64-musl linux-amd64-musl
+        run: .github/scripts/binaries_list.sh
+
+      # In its own folder: on a pull request this is the head commit, while
+      # everything that is built comes from the merge commit.
+      - name: Checkout code (history, no blobs)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: history
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none  # Don't fetch file contents, only commits
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Calculate version and count commits
+        id: version
+        working-directory: history
+        env:
+          VERSION_STABLE: ${{ vars.VERSION_STABLE || 'false' }}
+          IS_FORK: ${{ github.repository != 'infraweave-io/infraweave'}}
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          IS_RELEASE: ${{ inputs.release }}
+          IS_PRE_RELEASE: ${{ inputs.pre_release }}
+          CURRENT_BRANCH: ${{ github.ref_name }}
+          RELEASE_BRANCH: ${{ inputs.release_branch != '' && inputs.release_branch || github.event.repository.default_branch }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/calculate-version.sh
+
+  # One job per platform, not a matrix: a job that needs a matrix waits for all
+  # of it. runs-on: see "Runners" in .github/CI.md.
+
+  # On x64 although it builds for arm64: the images cross builds in are x64 only.
+  arm64-binaries:
+    name: arm64 binaries
+    needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['binaries:linux-arm64-musl'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build binaries
+        uses: ./.github/actions/build-binaries
+        with:
+          name: linux-arm64-musl
+          config: ${{ toJson(fromJson(needs.setup.outputs.binaries)['linux-arm64-musl']) }}
+          version: ${{ needs.setup.outputs.version }}
+
+  amd64-binaries:
+    name: amd64 binaries
+    needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['binaries:linux-amd64-musl'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build binaries
+        uses: ./.github/actions/build-binaries
+        with:
+          name: linux-amd64-musl
+          config: ${{ toJson(fromJson(needs.setup.outputs.binaries)['linux-amd64-musl']) }}
+          version: ${{ needs.setup.outputs.version }}
+
+  # No other job needs these, so a missing macOS runner holds up nothing else.
+  # Pull requests skip both macOS jobs.
+  macos-binaries:
+    name: macos binaries
+    needs: setup
+    if: ${{ (inputs.macos || inputs.release || inputs.pre_release) && fromJson(needs.setup.outputs.binaries)['macos-arm64'] }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['binaries:macos-arm64'] || 'macos-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build binaries
+        uses: ./.github/actions/build-binaries
+        with:
+          name: macos-arm64
+          config: ${{ toJson(fromJson(needs.setup.outputs.binaries)['macos-arm64']) }}
+          version: ${{ needs.setup.outputs.version }}
 
   test:
     permissions:
@@ -69,14 +180,59 @@ jobs:
       packages: read
     uses: ./.github/workflows/test.yml
 
-  # fasttime has its own workflow because it is outside the Cargo workspace.
-  fasttime:
+  # terraform_runner/fasttime runs tofu with shorter waits against a local
+  # emulator. It is outside the Cargo workspace, with a Cargo.lock of its own, so
+  # test.yml and the binaries jobs don't cover it.
+  fasttime-cargo-deny:
+    name: fasttime cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['cargo-deny'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
-    uses: ./.github/workflows/fasttime.yml
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run cargo-deny
+        uses: ./.github/actions/cargo-deny
+        with:
+          manifest-path: terraform_runner/fasttime/Cargo.toml
+
+  # Once the dependencies are checked, since this compiles and runs them. Each
+  # target on a runner of its own architecture: the tests trace real processes.
+  arm64-fasttime:
+    name: arm64 fasttime
+    needs: fasttime-cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['fasttime:linux-arm64-musl'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test and build fasttime
+        uses: ./.github/actions/build-fasttime
+        with:
+          name: linux-arm64-musl
+          rust-target: aarch64-unknown-linux-musl
+
+  amd64-fasttime:
+    name: amd64 fasttime
+    needs: fasttime-cargo-deny
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['fasttime:linux-amd64-musl'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test and build fasttime
+        uses: ./.github/actions/build-fasttime
+        with:
+          name: linux-amd64-musl
+          rust-target: x86_64-unknown-linux-musl
 
   docker:
-    needs: [calculate-version, build, fasttime, test]
+    needs: [setup, arm64-binaries, amd64-binaries, arm64-fasttime, amd64-fasttime, test]
     permissions:
       contents: read
       packages: write
@@ -85,7 +241,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/docker.yml
     with:
-      version: ${{ needs.calculate-version.outputs.version }}
+      version: ${{ needs.setup.outputs.version }}
       push: >-
         ${{
           ((inputs.release || inputs.pre_release)
@@ -94,30 +250,86 @@ jobs:
             && vars.PUSH_PR_IMAGE == 'true')
         }}
 
-  wheels:
-    needs: [calculate-version]
+  # One wheel per Python version, for one platform per job, as the binaries.
+  arm64-wheel:
+    name: arm64 wheel
+    needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:linux-arm64'] || vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
-    uses: ./.github/workflows/wheels-maturin-action.yml
-    with:
-      version: ${{ needs.calculate-version.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-  # Runs the Python SDK's tests with the wheel for their runner's architecture,
-  # so another target's failed wheel doesn't skip them.
+      - name: Build wheels
+        uses: ./.github/actions/build-python
+        with:
+          name: linux-arm64
+          rust-target: aarch64-unknown-linux-gnu
+          version: ${{ needs.setup.outputs.version }}
+
+  amd64-wheel:
+    name: amd64 wheel
+    needs: setup
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:linux-amd64'] || vars.RUNNER_AMD64 || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build wheels
+        uses: ./.github/actions/build-python
+        with:
+          name: linux-amd64
+          rust-target: x86_64-unknown-linux-gnu
+          version: ${{ needs.setup.outputs.version }}
+
+  # No other job needs these, as with macos-binaries.
+  macos-wheel:
+    name: macos wheel
+    needs: setup
+    if: ${{ inputs.macos || inputs.release || inputs.pre_release }}
+    runs-on: ${{ fromJson(vars.RUNNERS || '{}')['wheels:macos-arm64'] || 'macos-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build wheels
+        uses: ./.github/actions/build-python
+        with:
+          name: macos-arm64
+          rust-target: aarch64-apple-darwin
+          version: ${{ needs.setup.outputs.version }}
+
+  sdist:
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build source distribution
+        uses: ./.github/actions/build-python
+        with:
+          name: sdist
+          version: ${{ needs.setup.outputs.version }}
+
+  # Runs the Python SDK's tests with the arm64 wheels, on an arm64 runner.
   python-sdk-test:
-    needs: [test, wheels]
-    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    needs: [test, arm64-wheel]
     permissions:
       contents: read
       packages: read
     uses: ./.github/workflows/python-sdk-test.yml
 
-  # The end-to-end tests run the binaries the build and fasttime jobs made. They
-  # need only the musl builds for their runner's architecture, so another
-  # target's failed build doesn't skip them.
+  # The end-to-end tests run the arm64 binaries and fasttime, on an arm64 runner.
   e2e-test:
-    needs: [build, fasttime, test]
-    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    needs: [arm64-binaries, arm64-fasttime, test]
     permissions:
       contents: read
       packages: read
@@ -126,7 +338,7 @@ jobs:
   # A full release builds the docs in release.yml instead, after the GitHub
   # release is created, so that the changelog page includes it.
   docs:
-    needs: [build, wheels]
+    needs: [amd64-binaries, amd64-wheel]
     if: ${{ !inputs.release || inputs.pre_release }}
     runs-on: ubuntu-latest
     permissions:

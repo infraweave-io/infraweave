@@ -10,13 +10,15 @@ This document describes the CI/CD layout under `.github/`, how workflows and scr
 
 Each trigger for `main` has its own small workflow that calls the reusable `ci.yml` with `release_branch: main`, so each one can be disabled in the Actions UI or filtered on its own:
 
-| File | Workflow | Runs on |
-|------|----------|---------|
-| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` |
-| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` |
-| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
+| File | Workflow | Runs on | macOS |
+|------|----------|---------|-------|
+| `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` | No |
+| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` | Yes |
+| `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` | Your choice (default yes); releases always |
 
 On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
+
+Pull requests skip `macos binaries` and `macos wheel`, because macOS runners are often scarce. A change that breaks only macOS therefore shows up after the merge, as a failed run on `main`, and no release can go out until it is fixed. To check macOS before merging, run **CI (main) manual** on the branch with mode `build`.
 
 A manual run sets `release` / `pre_release` for `ci.yml` according to the chosen mode. When the mode is `release` or `pre-release` and the run is on `main`, `ci_main_on_dispatch.yml` then calls `release.yml` to create the GitHub release, optionally publish to PyPI, and, for `release`, deploy the documentation to GitHub Pages. It is the only workflow that calls `release.yml`, so runs for pull requests and pushes get no write access to contents or Pages.
 
@@ -26,16 +28,14 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → build binaries, fasttime, tests, end-to-end tests, Docker, wheels, Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`. |
-| **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
-| **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
-| **fasttime.yml** | Runs cargo-deny on `terraform_runner/fasttime`, which is outside the Cargo workspace and has its own `deny.toml`, and once that passes, tests it and builds it as a static musl binary for linux amd64 and arm64. |
+| **ci.yml** | Orchestrates: version calculation → binaries (one job per platform), fasttime (see below), tests, end-to-end tests, Docker, wheels (one job per platform), Python SDK test, documentation preview. Accepts `release_branch`, `release`, `pre_release`, and `macos` (default `true`; `false` skips the macOS jobs, except in a release or pre-release). Its `setup` job calculates the semantic version from tags and commits, and lists the binaries to build with `binaries_list.sh`; outputs `version`, `base_tag`. |
 | **test.yml** | Runs tests (lint, clippy, cargo-deny, build-tests, integration). |
-| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml, the binaries from binaries.yml and the fasttime from fasttime.yml. |
-| **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. A manual run takes the binaries of an earlier run (`binaries_from`); the `runner-fasttime` image needs a full CI run there, because `binaries.yml` alone doesn't build fasttime. |
-| **wheels-maturin-action.yml** | Builds Python wheels. |
-| **python-sdk-test.yml** | Runs the Python SDK test on every Python version we release a wheel for, with the nextest archive from test.yml and the wheels from wheels-maturin-action.yml. |
+| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml and the arm64 binaries and fasttime from ci.yml. |
+| **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. A manual run takes the binaries of an earlier CI run (`binaries_from`). |
+| **python-sdk-test.yml** | Runs the Python SDK test on every Python version we release a wheel for, with the nextest archive from test.yml and the arm64 wheels from ci.yml. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. For a full release, also builds the documentation and deploys it to GitHub Pages. |
+
+`terraform_runner/fasttime` is outside the Cargo workspace and has its own `deny.toml`, so it has its own jobs in `ci.yml`: `fasttime cargo-deny`, and once that passes, `arm64 fasttime` and `amd64 fasttime`, which test it and build it as a static musl binary. The end-to-end tests wait only for the arm64 one.
 
 ### Image mirror: `image_mirror.yml`
 
@@ -43,20 +43,20 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 CI pulls from the **public upstream mirror `ghcr.io/infraweave-io/infraweave`** by default, so a fork works without mirroring anything itself. The mirror is **pull only**: built images are always pushed to `ghcr.io/${{ github.repository }}`, and `image_mirror.yml` always copies into `ghcr.io/${{ github.repository }}`.
 
-To use your own mirror instead (e.g. to try a new image before it is in upstream), run **Mirror Docker Images to GHCR** on your fork and set the repository variable **`IMAGE_MIRROR_REPOSITORY`** to your lowercase `owner/repo`. The host is always `ghcr.io`. `test.yml` and `docker.yml` then pull from `ghcr.io/<IMAGE_MIRROR_REPOSITORY>`.
+To use your own mirror instead (e.g. to try a new image before it is in upstream), run **Mirror Docker Images to GHCR** on your fork and set the repository variable **`IMAGE_MIRROR_REPOSITORY`** to your lowercase `owner/repo`. The host is always `ghcr.io`. `test.yml`, `e2e-test.yml`, `python-sdk-test.yml` and `docker.yml` then pull from `ghcr.io/<IMAGE_MIRROR_REPOSITORY>`.
 
 #### How it works in integration tests
 
 Integration tests start several container images (floci, floci-az, Python for the Azure test API, k3s, Jaeger, OpenTofu, syft, the testcontainers ryuk reaper). To avoid Docker Hub throttling, CI pulls those images from the GHCR mirror instead.
 
-- **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. `.github/workflows/test.yml` sets it to `ghcr.io/<IMAGE_MIRROR_REPOSITORY>` (default `ghcr.io/infraweave-io/infraweave`). For local runs, export the same shape if you want mirrored pulls.
+- **Environment variable:** `DOCKER_IMAGE_MIRROR` must be a **registry prefix only** (no JSON), for example `ghcr.io/owner/repo`. `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` set it to `ghcr.io/<IMAGE_MIRROR_REPOSITORY>` (default `ghcr.io/infraweave-io/infraweave`). For local runs, export the same shape if you want mirrored pulls.
 - **Code:** `integration-tests/src/scaffold.rs` defines a helper `get_image_name(original_image, tag)`.
   - If `DOCKER_IMAGE_MIRROR` is unset or empty, it returns `(original_image, tag)` unchanged (upstream image references).
   - If it is set, it matches `original_image` against a fixed list of upstream names (for example `floci/floci`, `rancher/k3s`) and maps each to a **short mirror basename** (for example `floci`, `k3s`). That basename must match the image part of the `to` field in `.github/vars/default.image_mirror.json` (e.g. `to: "floci:2.5.0"` → basename `floci`). It then returns `(format!("{prefix}/{basename}"), tag)`.
   - Any upstream image **not** handled in that `match` is left as the original reference even when the prefix is set, so new services need an explicit mapping in code.
-- **OpenTofu:** module/stack publishes run the OpenTofu image for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. `test.yml` sets it to `<DOCKER_IMAGE_MIRROR>/opentofu:<version>`, with the version read from `.tofu-version` (see **OpenTofu version** below).
-- **syft:** module/stack builds with `--generate-sbom` run `anchore/syft:v1.44.0` to produce the providers SBOM (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_SYFT_IMAGE`. `test.yml` sets it to the mirror's `syft:v1.44.0`.
-- **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu and syft images, and the Python base image of the Azure test API that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `test.yml` logs in to GHCR before the tests, so private GHCR packages work as long as the repository has read access to them.
+- **OpenTofu:** module/stack publishes run the OpenTofu image for the provider lock (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_TF_IMAGE`. The composite action `.github/actions/setup-tests`, which every job that runs the nextest archive uses, sets it to `<DOCKER_IMAGE_MIRROR>/opentofu:<version>`, with the version read from `.tofu-version` (see **OpenTofu version** below).
+- **syft:** module/stack builds with `--generate-sbom` run `anchore/syft:v1.44.0` to produce the providers SBOM (`utils/src/terraform.rs`), overridable with `INFRAWEAVE_SYFT_IMAGE`. `setup-tests` sets it to the mirror's `syft:v1.44.0`.
+- **Private mirrors:** testcontainers reads the `docker login` credentials itself. The pulls that go through bollard directly (the OpenTofu and syft images, and the Python base image of the Azure test API that is pulled before the testcontainers BuildKit build) use `env_utils::pull_image`, which reads the same credentials from the docker config (`$DOCKER_CONFIG` or `~/.docker/config.json`). `setup-tests` logs in to GHCR before the tests when its input `ghcr-login` is `"true"` (every job but unit-tests, which pulls no images), so private GHCR packages work as long as the repository has read access to them.
 
 #### Base images in Docker builds
 
@@ -107,7 +107,7 @@ The composite action `.github/actions/build-docs` builds the MkDocs site from th
 Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured so that **cache, if saved, is only saved (written) on the repository’s default branch**. All branches can **restore** cache; only the default branch **saves** it. This avoids filling the cache with many branch-specific entries and keeps cache keys stable.
 
 - **Where this is used:** `save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}` (or equivalent) appears in:
-  - **test.yml**, **binaries.yml**, **wheels-maturin-action.yml** – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
+  - **test.yml**, and the actions **build-binaries** and **build-python** (used by **ci.yml**) – Rust cache (`Swatinem/rust-cache`) only saves on the default branch.
   - **docker.yml** – `cache-image` and `cache-binary` are enabled only on the default branch; Docker layer cache is written only there.
 
 **Implication for forks:** If your fork uses a **different** branch as its development or release branch (e.g. `master` or `trunk`), you should **set that branch as the repository’s default branch** in GitHub (Settings → General → Default branch). Then cache will be saved on your main branch and reused across runs. If you keep the upstream default (e.g. `main`) but do most work on another branch, that other branch will never save cache and will always do cold builds.
@@ -121,73 +121,77 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | Script | Purpose |
 |--------|---------|
 | **calculate-version.sh** | Derives semantic version from last tag and commits (conventional commits); writes `version`, `base_tag`, `commit_count` to `GITHUB_OUTPUT`. |
-| **binaries_validate-targets.sh** | Ensures all targets referenced in `BINARIES` exist in `TARGETS`. |
-| **binaries_setup-build-matrix.sh** | Builds the build-matrix JSON from `TARGETS` and `BINARIES`. |
+| **binaries_list.sh** | Lists what each binaries job in `ci.yml` builds, from `TARGETS` and `BINARIES`. Fails if a target is missing in `TARGETS`, has no job, or is needed by other jobs but has no binaries. |
 | **docker_validate-binaries.sh** | Validates that Docker image configs have required linux-musl binaries. |
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
-| **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
-| **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
-Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_*_setup-build-matrix.sh`).
+Tests for these scripts live in `.github/scripts_test/` (e.g. `test_calculate-version.sh`, `test_binaries_list.sh`).
 
 ---
 
 ## Variables and defaults
 
 - **Repository / organization variables** (e.g. in GitHub Settings → Secrets and variables → Actions) can override defaults:
-  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc. `DOCKER_IMAGES` replaces the whole default list, so include `runner-fasttime` if you want that image.
+  - `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, etc. `DOCKER_IMAGES` replaces the whole default list, so include `runner-fasttime` if you want that image.
   - **`IMAGE_MIRROR_REPOSITORY`** – Optional lowercase `owner/repo` of the GHCR mirror CI pulls from (default `infraweave-io/infraweave`). See **Which mirror is used** above.
-  - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
+  - **`DOCKER_IMAGE_MIRROR`** – Optional **JSON array** for `image_mirror.yml` only: merged into `.github/vars/default.image_mirror.json` by `image_mirror_list.sh` (details under **Image mirror** above). Integration tests use the **same name as an environment variable** with a different meaning (GHCR prefix); in this repo that env is set in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` from `IMAGE_MIRROR_REPOSITORY`, not from this var.
   - `VERSION_STABLE`, `RELEASE_ASSETS`, `PYPI_PUBLISH`.
   - **`TEST_SHARDS`**, **`TEST_JOBS`**: integration-test sharding and parallelism in `test.yml` (see **Integration-test shards** below).
-  - **`RUNNER_DEFAULT`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below).
+  - **`RUNNER_ARM64`**, **`RUNNER_AMD64`**, **`RUNNERS`**: runners for the build and test jobs (see **Runners** below). The first two replace `RUNNER_DEFAULT`.
+  - `RUNNER_DEFAULT` and `PYTHON_WHEELS` are no longer used; the `setup` job in `ci.yml` fails if one is still set.
 - **Default JSON configs** under `.github/vars/`:
-  - `default.targets.json` – Rust/runner targets (e.g. linux-amd64, macos-arm64).
-  - `default.binaries.json`, `default.docker.json`, `default.python_wheels.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
+  - `default.targets.json` – Rust targets, and whether `cross` builds them (e.g. linux-amd64-musl, macos-arm64).
+  - `default.binaries.json`, `default.docker.json`, `default.image_mirror.json` – used when the corresponding vars are not set.
 
-Workflows pass these vars into the scripts (see e.g. `binaries.yml` with `vars.TARGETS`, `vars.BINARIES`).
+To build binaries for another platform, add it to `default.targets.json` and `default.binaries.json`, copy a binaries job in `ci.yml`, and add its target to `JOB_TARGETS` in `setup`. For wheels, copy a wheel job; it names its Rust target itself.
+
+Workflows pass these vars into the scripts (see e.g. the `setup` job in `ci.yml` with `vars.TARGETS`, `vars.BINARIES`).
 
 ### OpenTofu version
 
 `.tofu-version` in the repo root is the single source for the OpenTofu version. To upgrade, change it and run **Mirror Docker Images to GHCR** so the mirror has the new `opentofu:<version>` tag before CI needs it. It is read by:
 
-- `test.yml` – `setup-opentofu` in the unit-test and integration-test jobs, and the `INFRAWEAVE_TF_IMAGE` tag.
+- `.github/actions/setup-tests` – `setup-opentofu` in the unit-test, integration-test, end-to-end and Python SDK test jobs, and the `INFRAWEAVE_TF_IMAGE` tag.
 - `docker.yml` and `build_image.sh` – passed as `TOFU_VERSION` to `terraform_runner/bake.hcl`, which sets the build arg of `terraform_runner/Dockerfile.tofu.alpine` (the build fails if it is empty).
 - `image_mirror_list.sh` – mirrors `ghcr.io/opentofu/opentofu:<version>`.
 
 ### Runners
 
-The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the cargo-deny job in `fasttime.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the binaries and wheels builds use the target's `runner` in `TARGETS`. Two repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
+The jobs in `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` and the `fasttime cargo-deny` job in `ci.yml` default to `ubuntu-24.04-arm`; fasttime is tested and built on a runner of each target's architecture; the wheels are built on a runner of their own platform; the Linux binaries default to `ubuntu-latest` and the macOS ones to `macos-latest`. Three repository variables switch the jobs that build or run tests to other runners, for example larger runners with more vCPU. Light jobs (`ubuntu-slim`, docs, release, the Docker packaging job) are not affected.
 
-- **`RUNNER_DEFAULT`**: a runner label that replaces the default on every `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` job listed below and on both cargo-deny jobs, and `ubuntu-latest` on the build-matrix targets that use it (`fasttime:linux-amd64-musl` included). It never replaces other build-matrix runners such as `macos-latest`.
-- **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over `RUNNER_DEFAULT`. Keys:
+- **`RUNNER_ARM64`**: a runner label that replaces `ubuntu-24.04-arm`: on every `test.yml`, `e2e-test.yml` and `python-sdk-test.yml` job listed below, on both cargo-deny jobs, `wheels:linux-arm64` and `fasttime:linux-arm64-musl`.
+- **`RUNNER_AMD64`**: a runner label that replaces `ubuntu-latest`: on both Linux binaries jobs, `wheels:linux-amd64` and `fasttime:linux-amd64-musl`. Both Linux binaries jobs need x64, because the images `cross` builds in exist for x64 only.
+- **`RUNNERS`**: a JSON object that sets the runner for one job. A key here wins over the two above. Keys:
 
   | Key | Job |
   |-----|-----|
   | `lint` | `test.yml` lint (fmt, clippy) |
-  | `cargo-deny` | `test.yml` and `fasttime.yml` cargo-deny |
+  | `cargo-deny` | `test.yml` cargo-deny and `ci.yml` fasttime cargo-deny |
   | `build-tests` | `test.yml` build-tests (nextest archive) |
   | `unit-tests` | `test.yml` unit-tests |
   | `integration-test` | `test.yml` integration-test (every provider and shard) |
   | `e2e` | `e2e-test.yml` e2e (the end-to-end tests) |
   | `python-sdk` | `python-sdk-test.yml` python-sdk (every Python version) |
-  | `fasttime:<target>` | `fasttime.yml` test and build for `linux-arm64-musl` or `linux-amd64-musl`; keep the target's architecture, because the tests run natively |
-  | `binaries:<target>` | `binaries.yml` build for one target from `TARGETS`, e.g. `binaries:linux-amd64` |
-  | `wheels:<target>` | `wheels-maturin-action.yml` build for one target, e.g. `wheels:linux-amd64` |
+  | `fasttime:<target>` | `ci.yml` fasttime job (test and build) for `linux-arm64-musl` or `linux-amd64-musl`; keep the target's architecture, because the tests run natively |
+  | `binaries:<target>` | `ci.yml` binaries job for `linux-arm64-musl`, `linux-amd64-musl` or `macos-arm64` |
+  | `wheels:<target>` | `ci.yml` wheel job for `linux-arm64`, `linux-amd64` or `macos-arm64` |
 
   Keys that match no job are ignored.
 
-Precedence: `RUNNERS[<key>]`, then `RUNNER_DEFAULT` (for build-matrix targets, only where the target's `runner` is `ubuntu-latest`), then the default (`ubuntu-24.04-arm` for `test.yml`, `e2e-test.yml`, `python-sdk-test.yml`, cargo-deny and `fasttime:linux-arm64-musl`, or the target's `runner` in `TARGETS`).
+Other runners, such as `macos-latest`, change only through `RUNNERS`.
 
-`build-tests` compiles the test binaries that `unit-tests`, `integration-test`, `e2e` and `python-sdk` run. It uploads them as the `nextest-archive` artifact, together with the `cargo-nextest` binary, so the other four install no Rust toolchain. All five must use runners of the same architecture. To move one of them to another architecture, move all five. `python-sdk` also needs the wheel for that architecture (`linux-arm64` or `linux-amd64`), so keep it in `PYTHON_WHEELS` if you set that variable.
+Precedence: `RUNNERS[<key>]`, then `RUNNER_ARM64` or `RUNNER_AMD64` where the default is `ubuntu-24.04-arm` or `ubuntu-latest`, then the default (`ubuntu-24.04-arm` for `test.yml`, `e2e-test.yml`, `python-sdk-test.yml`, cargo-deny, `wheels:linux-arm64` and `fasttime:linux-arm64-musl`; `ubuntu-latest` for the Linux binaries, `wheels:linux-amd64` and `fasttime:linux-amd64-musl`; `macos-latest` for the macOS binaries and wheels).
 
-Example: 4-vCPU x64 runners everywhere (the tests included), but keep lint on a standard runner and build linux-arm64 natively:
+`build-tests` compiles the test binaries that `unit-tests`, `integration-test`, `e2e` and `python-sdk` run. It uploads them as the `nextest-archive` artifact, together with the `cargo-nextest` binary, so the other four install no Rust toolchain. All five need arm64 runners, because `e2e` runs the arm64 binaries and `python-sdk` the arm64 wheels.
+
+Example: larger runners everywhere, but keep lint on a standard one:
 
 ```
-RUNNER_DEFAULT = ubuntu-latest-4core
-RUNNERS        = {"lint":"ubuntu-latest","binaries:linux-arm64":"ubuntu-24.04-arm-4core"}
+RUNNER_ARM64 = my-arm64-8core
+RUNNER_AMD64 = my-x64-8core
+RUNNERS      = {"lint":"ubuntu-24.04-arm"}
 ```
 
 The integration tests are tuned to the vCPU count (see **Integration-test shards** below). If the runners you choose have a different number of vCPU, set `TEST_JOBS` and `TEST_SHARDS` to match.
@@ -265,6 +269,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: master   # must match the branch above
+      macos: ${{ github.event_name != 'pull_request' }}
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
 
@@ -298,11 +303,11 @@ Replace `master` with your actual default branch everywhere (in `on.push.branche
 - **Documentation**  
   A full `release` deploys the documentation to GitHub Pages, so set the Pages source to **GitHub Actions** (Settings → Pages). Without it, the docs deployment fails, but the GitHub Release is already created by then.
 
-- **Different targets/images/wheels**  
-  Set repository variables `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, `PYTHON_WHEELS`, etc., or change the JSON files under `.github/vars/` in your fork. Scripts will pick them up as documented above.
+- **Different targets/images**  
+  Set repository variables `TARGETS`, `BINARIES`, `DOCKER_IMAGES`, etc., or change the JSON files under `.github/vars/` in your fork. Scripts will pick them up as documented above.
 
 - **Version calculation**  
-  `calculate-version.yml` and `calculate-version.sh` use `release_branch` to decide release vs dev versions. Passing your default branch as `release_branch` (as in the example) keeps behavior consistent.
+  `ci.yml` and `calculate-version.sh` use `release_branch` to decide release vs dev versions. Passing your default branch as `release_branch` (as in the example) keeps behavior consistent.
 
 ### 3. Summary
 

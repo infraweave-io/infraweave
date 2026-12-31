@@ -28,6 +28,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: main
+      macos: false
 
   merge-gate:
     name: Ok to Auto-merge
