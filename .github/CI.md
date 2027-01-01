@@ -30,7 +30,7 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
 | **fasttime.yml** | Runs cargo-deny on `terraform_runner/fasttime`, which is outside the Cargo workspace and has its own `deny.toml`, and once that passes, tests it and builds it as a static musl binary for linux amd64 and arm64. |
-| **test.yml** | Runs tests (lint, clippy, cargo-deny, build-tests, integration). |
+| **test.yml** | Runs tests (lint, clippy, the [release profile](#release-profile) check, cargo-deny, build-tests, integration). |
 | **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml, the binaries from binaries.yml and the fasttime from fasttime.yml. |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. The runner comes as `runner:<version>`, for production, and `runner:<version>-fasttime`, for `infraweave local up --speedup`. A manual run takes the binaries of an earlier run (`binaries_from`); the `runner-fasttime` image needs a full CI run there, because `binaries.yml` alone doesn't build fasttime. |
 | **wheels-maturin-action.yml** | Builds Python wheels. |
@@ -114,6 +114,20 @@ Caching (Rust cache, Docker layer cache, cibuildwheel cache, etc.) is configured
 
 ---
 
+## Release profile
+
+Release builds compile our own crates with `opt-level = "s"` and dependencies with the default, 3. Most of the time of a warm build goes to generating code for our own crates, and `"s"` needs much less of it: warm builds took about half the time.
+
+The root `Cargo.toml` lists every workspace member by package name, as `[profile.release.package.<name>]`. A `"*"` entry would be shorter, but it also raises proc macros and build scripts from 0 to 3, which cancels the gain on cold builds.
+
+The `lint` job runs `release_profile_check.sh`, which fails if a member is missing from the list. So when you:
+
+- **add a crate**, add an entry for it with `opt-level = "s"`;
+- **rename or remove a crate**, do the same with its entry;
+- **find a crate that is too slow**, set its entry to `3`, with a comment that says why. Generic library code, such as JSON parsing, is compiled in the crate that uses it, so it follows that crate's level.
+
+---
+
 ## Scripts
 
 Scripts under `.github/scripts/` are used by the workflows. They rely on repository defaults (e.g. `vars/`) when corresponding env/vars are not set.
@@ -127,6 +141,7 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
+| **release_profile_check.sh** | Fails if a workspace member has no `opt-level` of its own in the release profile. See [Release profile](#release-profile). |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
