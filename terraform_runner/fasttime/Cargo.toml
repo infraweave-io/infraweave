@@ -26,5 +26,5 @@ panic = "abort"
 strip = true
 
 # Not a member of the repository's workspace: CI checks, tests and builds it on
-# its own (.github/workflows/fasttime.yml), for the runner-fasttime image.
+# its own (the fasttime jobs in .github/workflows/ci.yml), for the runner-fasttime image.
 [workspace]

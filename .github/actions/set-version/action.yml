@@ -1,0 +1,18 @@
+name: Set version
+description: Write the calculated version to Cargo.toml and Cargo.lock.
+inputs:
+  version:
+    description: Version without a leading "v", e.g. 0.1.0.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set version in Cargo.toml
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        cargo update --workspace --locked --quiet
+        sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+        rm -f Cargo.toml.bak
+        cargo update --workspace --offline

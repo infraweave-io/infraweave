@@ -14,6 +14,11 @@ on:
           - pre-release
           - release
         default: build
+      macos:
+        description: "Also build for macOS. Releases always do"
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -30,6 +35,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release_branch: main
+      macos: ${{ inputs.macos }}
       release: ${{ inputs.mode == 'release' || inputs.mode == 'pre-release' }}
       pre_release: ${{ inputs.mode == 'pre-release' }}
 

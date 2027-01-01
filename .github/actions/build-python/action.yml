@@ -1,0 +1,84 @@
+name: Build Python package
+description: >-
+  Build the Python package and upload it. With a rust-target: one wheel per
+  Python version, as the artifact wheels-maturin-action-<name>. Without: the
+  source distribution, as wheels-<name>. Check out the repository first.
+inputs:
+  name:
+    description: Target name, e.g. linux-arm64, or sdist.
+    required: true
+  rust-target:
+    description: Rust target to build wheels for. Empty builds the source distribution.
+    required: false
+    default: ""
+  version:
+    description: Version to build.
+    required: true
+runs:
+  using: composite
+  steps:
+    # The python-sdk job in ci.yml tests each of these; keep its matrix in step.
+    - name: Set Python versions
+      if: ${{ inputs.rust-target != '' }}
+      shell: bash
+      run: echo "PY_VERSIONS=python3.11 python3.12 python3.13" >> "$GITHUB_ENV"
+
+    - name: Install Rust toolchain (from rust-toolchain.toml)
+      id: rust
+      uses: ./.github/actions/setup-rust
+      with:
+        targets: ${{ inputs.rust-target }}
+
+    - name: Set version
+      uses: ./.github/actions/set-version
+      with:
+        version: ${{ inputs.version }}
+
+    - name: Cache Rust dependencies
+      if: ${{ inputs.rust-target != '' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: "wheels-${{ inputs.rust-target }}"
+        save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        cache-bin: ${{ runner.os != 'macOS' }}
+
+    - name: Update pyproject.toml
+      shell: bash
+      run: |
+        sed -i.bak 's/maturin==[0-9][0-9.]*/maturin==1.11.5/' infraweave_py/pyproject.toml
+        sed -i.bak 's/^version = ".*"/dynamic = ["version"]/' infraweave_py/pyproject.toml
+        rm -f infraweave_py/pyproject.toml.bak
+
+    - name: Build sdist
+      if: ${{ inputs.rust-target == '' }}
+      uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
+      with:
+        command: sdist
+        args: --out dist --manifest-path infraweave_py/Cargo.toml
+
+    # The manylinux container installs its own Rust. Name the version, so it
+    # does not install from rust-toolchain.toml with the developer profile.
+    - name: Build wheels (linux)
+      if: ${{ inputs.rust-target != '' && runner.os == 'Linux' }}
+      uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
+      with:
+        rust-toolchain: ${{ steps.rust.outputs.toolchain }}
+        target: ${{ inputs.rust-target }}
+        args: --release --out dist -i ${{ env.PY_VERSIONS }} --auditwheel repair --manifest-path infraweave_py/Cargo.toml
+        manylinux: "2_28"
+        before-script-linux: which yum &> /dev/null && yum install -y perl-core
+
+    - name: Build wheels (macos)
+      if: ${{ inputs.rust-target != '' && runner.os == 'macOS' }}
+      uses: PyO3/maturin-action@777bae81f5815a42f801f333e24216de636a5001
+      with:
+        target: ${{ inputs.rust-target }}
+        args: --release --out dist -i ${{ env.PY_VERSIONS }} --manifest-path infraweave_py/Cargo.toml
+
+    - name: Upload package
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.rust-target != '' && 'wheels-maturin-action-' || 'wheels-' }}${{ inputs.name }}
+        path: dist
+        if-no-files-found: error
+        retention-days: 14

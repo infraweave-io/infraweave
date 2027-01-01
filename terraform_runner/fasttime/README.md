@@ -30,6 +30,6 @@ docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_
   -v "$PWD/terraform_runner/fasttime:/src:ro" -w /src rust:1.99.1-alpine cargo test --release --locked
 ```
 
-CI (`fasttime.yml`) runs them on Linux amd64 and arm64, natively and against musl, and builds the
+CI (`ci.yml`) runs them on Linux amd64 and arm64, natively and against musl, and builds the
 static musl binaries there, which the image and the end-to-end tests use. To build the image
 yourself, run `./build_image.sh runner-fasttime linux/arm64`.
