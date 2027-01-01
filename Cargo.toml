@@ -109,3 +109,75 @@ split-debuginfo = "packed"
 [profile.ci-tests.package."*"]
 debug = false
 opt-level = 1
+
+# Our own crates are optimised for size: most of the time of a warm CI build goes
+# to generating their code, and "s" needs much less of it. Dependencies come from
+# the cache and stay at 3.
+#
+# Every workspace member is listed by name, checked by
+# .github/scripts/release_profile_check.sh. Don't replace the list with
+# `opt-level = "s"` for the profile and 3 for package."*": that also raises
+# proc macros and build scripts from 0 to 3, which cancels the gain on cold builds.
+# A crate that gets too slow can be set to 3 here.
+[profile.release.package.cli]
+opt-level = "s"
+
+[profile.release.package.crd_templator]
+opt-level = "s"
+
+[profile.release.package.env_aws_direct]
+opt-level = "s"
+
+[profile.release.package.env_azure]
+opt-level = "s"
+
+[profile.release.package.env_azure_direct]
+opt-level = "s"
+
+[profile.release.package.env_common]
+opt-level = "s"
+
+[profile.release.package.env_defs]
+opt-level = "s"
+
+[profile.release.package.env_utils]
+opt-level = "s"
+
+[profile.release.package.gitops]
+opt-level = "s"
+
+[profile.release.package.graph]
+opt-level = "s"
+
+[profile.release.package.http_client]
+opt-level = "s"
+
+[profile.release.package.infraweave-chat]
+opt-level = "s"
+
+[profile.release.package.infraweave-mcp]
+opt-level = "s"
+
+[profile.release.package.infraweave-tools]
+opt-level = "s"
+
+[profile.release.package.infraweave_py]
+opt-level = "s"
+
+[profile.release.package.integration-tests]
+opt-level = "s"
+
+[profile.release.package.internal-api]
+opt-level = "s"
+
+[profile.release.package.internal-api-local]
+opt-level = "s"
+
+[profile.release.package.operator]
+opt-level = "s"
+
+[profile.release.package.reconciler]
+opt-level = "s"
+
+[profile.release.package.terraform_runner]
+opt-level = "s"
