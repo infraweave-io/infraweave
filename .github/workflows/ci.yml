@@ -427,14 +427,14 @@ jobs:
           name: linux-amd64-musl
           rust-target: x86_64-unknown-linux-musl
 
-  docker:
+  # Doesn't wait for lint and the tests: a release whose tests fail has already
+  # pushed and attested its images, but goes no further. No image ships
+  # dependencies that fail a cargo-deny job, though: the fasttime jobs wait for
+  # theirs.
+  images:
     needs:
       - setup
-      - lint
       - cargo-deny
-      - build-tests
-      - unit
-      - integration
       - arm64-binaries
       - amd64-binaries
       - arm64-fasttime
@@ -512,7 +512,7 @@ jobs:
 
   sdist:
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
@@ -645,9 +645,9 @@ jobs:
   # A full release builds the docs in release.yml instead, after the GitHub
   # release is created, so that the changelog page includes it.
   docs:
-    needs: [amd64-binaries, amd64-wheel]
+    needs: [arm64-binaries, arm64-wheel]
     if: ${{ !inputs.release || inputs.pre_release }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
