@@ -1,7 +1,12 @@
 name: CI (main) on PR
 
-# Runs ci.yml for pull requests to main. Drafts are skipped (CI and
-# Ok to Auto-merge report as skipped); marking one ready for review runs it.
+# Runs ci.yml for pull requests to main, and tests the build image if something
+# that goes into it changed. The changes job decides which of the two run. A
+# paths filter would skip the whole workflow, and Ok to Auto-merge would then
+# never report, which blocks the pull request if that check is required.
+#
+# Drafts are skipped (every job reports as skipped); marking one ready for review
+# runs it.
 # A newer run for the same pull request cancels the one in progress.
 on:
   pull_request:
@@ -15,9 +20,37 @@ concurrency:
 permissions: {}
 
 jobs:
+  changes:
+    name: Changes
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      ci: ${{ steps.changes.outputs.ci }}
+      build_image: ${{ steps.changes.outputs.build_image }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide what to run
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
+          .github/scripts/pr_changes.sh < "$RUNNER_TEMP/files"
+
   ci:
     name: CI
-    if: ${{ !github.event.pull_request.draft }}
+    needs: changes
+    if: ${{ needs.changes.outputs.ci == 'true' }}
     permissions:
       contents: read
       packages: write
@@ -29,15 +62,58 @@ jobs:
     with:
       release_branch: main
 
+  # Builds the image and the cli in it. Nothing is pushed: build-image.yml does
+  # that on main.
+  build-image:
+    name: Build image (${{ matrix.arch }})
+    needs: changes
+    if: ${{ needs.changes.outputs.build_image == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: amd64, runner: ubuntu-latest }
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        id: build
+        uses: ./.github/build-image/build
+        with:
+          image: build-image
+
+      - name: Test the image
+        uses: ./.github/build-image/test
+        with:
+          ref: ${{ steps.build.outputs.ref }}
+
+  # A job may be skipped only if the changes job said that it isn't needed.
   merge-gate:
     name: Ok to Auto-merge
-    needs: ci
+    needs: [changes, ci, build-image]
     if: ${{ always() && !github.event.pull_request.draft }}
     permissions: {}
     runs-on: ubuntu-slim
     steps:
-      - name: Fail if any dependency failed, was cancelled, or was skipped
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        run: exit 1
+      - name: Fail unless every job that is needed succeeded
+        if: >-
+          ${{
+            needs.changes.result != 'success'
+            || needs.ci.result != (needs.changes.outputs.ci == 'true' && 'success' || 'skipped')
+            || needs.build-image.result != (needs.changes.outputs.build_image == 'true' && 'success' || 'skipped')
+          }}
+        env:
+          RESULTS: "changes: ${{ needs.changes.result }}, CI: ${{ needs.ci.result }}, build image: ${{ needs.build-image.result }}"
+        run: |
+          echo "::error::$RESULTS"
+          exit 1
       - name: Auto-merge allowed
         run: echo "Auto-merge allowed"

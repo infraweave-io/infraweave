@@ -1,0 +1,78 @@
+name: Build the build image
+description: >-
+  Build .github/build-image/Dockerfile for the runner's own architecture, and
+  load it into the runner's Docker or push it. Check out the repository first,
+  and to push, log in to the registry.
+inputs:
+  image:
+    description: Image name without a tag, e.g. ghcr.io/owner/repo/build.
+    required: true
+  push:
+    description: >-
+      "true" pushes the image as <image>:<tag>-<arch>, unless it exists. "false"
+      loads it into the runner's Docker instead.
+    required: false
+    default: "false"
+outputs:
+  tag:
+    description: <rust version>-<hash>, without the architecture.
+    value: ${{ steps.tag.outputs.tag }}
+  rust-version:
+    description: The Rust version in the image, from rust-toolchain.toml.
+    value: ${{ steps.tag.outputs.rust }}
+  ref:
+    description: The image that was built, <image>:<tag>-<arch>.
+    value: ${{ steps.tag.outputs.ref }}
+runs:
+  using: composite
+  steps:
+    # A hash of what goes into the image: the same tag always means the same
+    # Dockerfile and Rust version.
+    - name: Calculate the tag
+      id: tag
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        rust=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)
+        if [[ -z "$rust" ]]; then
+          echo "::error file=rust-toolchain.toml::no channel found in rust-toolchain.toml"
+          exit 1
+        fi
+        hash=$({ echo "$rust"; cat .github/build-image/Dockerfile; } | sha256sum | cut -c1-16)
+        case "$(uname -m)" in
+          aarch64) arch=arm64 ;;
+          x86_64) arch=amd64 ;;
+          *) echo "::error::unsupported architecture: $(uname -m)"; exit 1 ;;
+        esac
+        {
+          echo "rust=$rust"
+          echo "tag=$rust-$hash"
+          echo "ref=${IMAGE,,}:$rust-$hash-$arch"
+        } | tee -a "$GITHUB_OUTPUT"
+
+    - name: "Build, push: ${{ inputs.push }}"
+      shell: bash
+      env:
+        PUSH: ${{ inputs.push }}
+        REF: ${{ steps.tag.outputs.ref }}
+        RUST_VERSION: ${{ steps.tag.outputs.rust }}
+        TAG: ${{ steps.tag.outputs.tag }}
+        SOURCE: ${{ github.server_url }}/${{ github.repository }}
+      run: |
+        if [[ "$PUSH" == true ]]; then
+          if docker buildx imagetools inspect "$REF" > /dev/null 2>&1; then
+            echo "$REF exists"
+            exit 0
+          fi
+          # zstd is smaller than the default gzip, and faster to unpack.
+          output="type=image,name=$REF,push=true,oci-mediatypes=true,compression=zstd,force-compression=true"
+        else
+          output="type=docker,name=$REF"
+        fi
+        docker buildx build \
+          --build-arg RUST_VERSION="$RUST_VERSION" \
+          --build-arg BUILD_IMAGE_TAG="$TAG" \
+          --label "org.opencontainers.image.source=$SOURCE" \
+          --output "$output" \
+          .github/build-image
