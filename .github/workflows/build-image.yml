@@ -1,0 +1,127 @@
+name: Build image
+
+# Publishes the image that the Linux binaries are built in, when something that
+# goes into it changes on main. Pull requests only test it, in ci_main_on_pr.yml.
+# Nothing uses a new image until a pull request names it: the job summary has the
+# text to copy.
+on:
+  push:
+    branches: [main]
+    paths:
+      - rust-toolchain.toml
+      - .github/build-image/**
+
+permissions: {}
+
+# One at a time, so that two pushes never write the same tag at once.
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: amd64, runner: ubuntu-latest }
+    outputs:
+      # The same for both architectures.
+      tag: ${{ steps.build.outputs.tag }}
+      rust-version: ${{ steps.build.outputs.rust-version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log into GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        id: build
+        uses: ./.github/build-image/build
+        with:
+          image: ghcr.io/${{ github.repository }}/build
+          push: "true"
+
+  publish:
+    name: Publish multi-arch image
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log into GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Combine the two images
+        id: publish
+        env:
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}/build"
+          ref="$image:$TAG"
+          is_new=false
+          if ! docker buildx imagetools inspect "$ref" > /dev/null 2>&1; then
+            is_new=true
+            docker buildx imagetools create -t "$ref" "$ref-amd64" "$ref-arm64"
+          fi
+          digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" == sha256:* ]]
+
+          sizes=()
+          for arch in amd64 arm64; do
+            manifest=$(docker buildx imagetools inspect --raw "$ref" \
+              | jq -r --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch) | .digest')
+            size=$(docker buildx imagetools inspect --raw "$image@$manifest" | jq '[.layers[].size] | add / 1e6 | floor')
+            sizes+=("$arch: $size MB")
+          done
+          {
+            echo "image=$image"
+            echo "digest=$digest"
+            echo "is-new=$is_new"
+            echo "sizes=${sizes[0]}, ${sizes[1]}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      # Verify with: gh attestation verify oci://<image>@<digest> --repo <owner>/<repo>
+      - name: Attest the image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.publish.outputs.image }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Write the instructions for using it
+        env:
+          IMAGE: ${{ steps.publish.outputs.image }}
+          TAG: ${{ needs.build.outputs.tag }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+          RUST_VERSION: ${{ needs.build.outputs.rust-version }}
+          IS_NEW: ${{ steps.publish.outputs.is-new }}
+          SIZES: ${{ steps.publish.outputs.sizes }}
+        run: .github/build-image/summary.sh >> "$GITHUB_STEP_SUMMARY"

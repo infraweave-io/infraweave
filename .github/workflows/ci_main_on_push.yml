@@ -1,9 +1,12 @@
 name: CI (main) on push
 
-# Runs ci.yml for every push to main.
+# Runs ci.yml for every push to main, except those that only change the build
+# image: nothing in ci.yml uses a new image until a later commit names it.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - .github/build-image/**
 
 permissions: {}
 

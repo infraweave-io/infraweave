@@ -1,0 +1,42 @@
+name: Test the build image
+description: >-
+  Build the cli in the image, as a release does, and check the binary. Takes an
+  image from the runner's Docker, so that it can be tested before it is pushed.
+  Check out the repository first.
+inputs:
+  ref:
+    description: The image to test, the ref output of ../build.
+    required: true
+runs:
+  using: composite
+  steps:
+    # A cold build, on purpose: cached dependencies would hide that the image
+    # can't compile them. It runs as the runner's user, who owns the checkout,
+    # and CARGO_HOME moves there because that user can't write to the image's.
+    - name: Build cli
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+      run: |
+        docker run --rm \
+          --user "$(id -u):$(id -g)" \
+          --env HOME=/tmp \
+          --env CARGO_HOME=/work/target/build-image/cargo-home \
+          --env CARGO_TARGET_DIR=/work/target/build-image \
+          --env CARGO_TERM_COLOR=always \
+          --volume "$PWD:/work" \
+          "$REF" \
+          cargo build --release --locked --target "$(uname -m)-unknown-linux-musl" --bin cli
+
+    # The binaries go into distroless and Alpine images, so they must not need a
+    # dynamic loader.
+    - name: Check that cli is static and starts
+      shell: bash
+      run: |
+        binary="target/build-image/$(uname -m)-unknown-linux-musl/release/cli"
+        headers=$(readelf --program-headers --wide "$binary")
+        if grep -q INTERP <<< "$headers"; then
+          echo "::error::$binary is dynamically linked"
+          exit 1
+        fi
+        "$binary" --version

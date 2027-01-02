@@ -13,10 +13,20 @@ Each trigger for `main` has its own small workflow that calls the reusable `ci.y
 | File | Workflow | Runs on |
 |------|----------|---------|
 | `ci_main_on_pr.yml` | **CI (main) on PR** | Pull requests to `main` |
-| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main` |
+| `ci_main_on_push.yml` | **CI (main) on push** | Pushes to `main`, unless they only change `.github/build-image/` |
 | `ci_main_on_dispatch.yml` | **CI (main) manual** | `workflow_dispatch` with a mode: `build`, `pre-release`, or `release` |
 
 On pull requests, drafts are skipped (CI and **Ok to Auto-merge** report as skipped) and marking one ready for review runs it. A newer run for the same pull request cancels the one in progress. **Ok to Auto-merge** lives in `ci_main_on_pr.yml`.
+
+The `changes` job in `ci_main_on_pr.yml` runs first and decides, with `pr_changes.sh`, what a pull request needs:
+
+| Changed files | `ci.yml` | Build image test |
+|---------------|----------|------------------|
+| Only `.github/build-image/` | Skipped | Runs |
+| `rust-toolchain.toml`, or `.github/build-image/` and other files | Runs | Runs |
+| Anything else | Runs | Skipped |
+
+**Ok to Auto-merge** always reports, and accepts a skipped job only if `changes` said that it isn't needed. Don't replace this with a `paths` filter on the workflow: the check would never report, and if it is required, the pull request could not be merged.
 
 A manual run sets `release` / `pre_release` for `ci.yml` according to the chosen mode. When the mode is `release` or `pre-release` and the run is on `main`, `ci_main_on_dispatch.yml` then calls `release.yml` to create the GitHub release, optionally publish to PyPI, and, for `release`, deploy the documentation to GitHub Pages. It is the only workflow that calls `release.yml`, so runs for pull requests and pushes get no write access to contents or Pages.
 
@@ -36,6 +46,24 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 | **wheels-maturin-action.yml** | Builds Python wheels. |
 | **python-sdk-test.yml** | Runs the Python SDK test on every Python version we release a wheel for, with the nextest archive from test.yml and the wheels from wheels-maturin-action.yml. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. For a full release, also builds the documentation and deploys it to GitHub Pages. |
+
+### Build image: `build-image.yml`
+
+`.github/build-image/` holds an Ubuntu image with everything needed to build the Linux binaries: the Rust version from `rust-toolchain.toml`, a C compiler for musl, and the linker settings. It exists for arm64 and amd64, and builds static musl binaries for its own architecture. It lets CI and local builds use exactly the same tools. Nothing uses it yet: the Linux binaries are still built with `cross`.
+
+| In `.github/build-image/` | Purpose |
+|------|---------|
+| `Dockerfile` | The image |
+| `build/action.yml` | Builds the image for the runner's architecture, and loads or pushes it |
+| `test/action.yml` | Builds the CLI in the image, without any cache, and checks that the binary is static |
+| `summary.sh` | Writes the instructions for using a new image to the job summary |
+
+- **On a pull request**, `ci_main_on_pr.yml` builds and tests the image on both architectures. It pushes nothing.
+- **On `main`**, `build-image.yml` publishes and attests `ghcr.io/<owner>/<repo>/build:<Rust version>-<hash>`. It runs only when `rust-toolchain.toml` or `.github/build-image/` changes. The hash covers the Dockerfile and the Rust version, so other changes give no new image.
+
+A published image is not used until it is named, by its digest. The job summary of **Build image** has the text to copy, for CI and for `build_image.sh`. Change both in the same pull request.
+
+The package must be public, so that forks and local builds can pull it. Check this after the first run in a repository: **Packages → build → Package settings**.
 
 ### Image mirror: `image_mirror.yml`
 
@@ -127,6 +155,7 @@ Scripts under `.github/scripts/` are used by the workflows. They rely on reposit
 | **docker_setup-build-matrix.sh** | Builds Docker build matrix from `DOCKER_IMAGES` (or default). |
 | **wheels_validate-targets.sh** | Validates wheel targets against `TARGETS`. |
 | **wheels_setup-build-matrix.sh** | Builds wheel build matrix from `TARGETS` and `PYTHON_WHEELS`. |
+| **pr_changes.sh** | Decides from the changed files whether a pull request needs `ci.yml`, the build image test, or both. |
 | **image_mirror_list.sh** | Builds the image-mirror list from the `from`/`to` inputs, or from default + `.tofu-version` + JSON in `DOCKER_IMAGE_MIRROR`. |
 | **image_mirror_copy.sh** | Copies the listed images to GHCR one at a time and writes a summary table. |
 
@@ -230,7 +259,7 @@ The `ci_main_on_*.yml` workflows are tied to **this** repo’s `main`. In a fork
 If your fork’s default branch is also `main`, you can keep using the `ci_main_on_*.yml` files as-is (they will run on your fork’s `main`). Disable the ones you don't want in the Actions UI.
 
 **Option B – Different branch name (e.g. `master` or `trunk`)**  
-Create a new file, e.g. `.github/workflows/ci_fork_main.yml`, which combines the `ci_main_on_*.yml` triggers in one workflow, with your branch and name:
+Create a new file, e.g. `.github/workflows/ci_fork_main.yml`, which combines the `ci_main_on_*.yml` triggers in one workflow, with your branch and name. It runs `ci.yml` for every change and leaves out the build image:
 
 ```yaml
 name: CI (fork main)
